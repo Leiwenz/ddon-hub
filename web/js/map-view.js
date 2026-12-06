@@ -11,6 +11,7 @@ import {
   mapImageUrls,
   monsterDisplayName,
   stageDisplayName,
+  walletLabel,
 } from "./store.js";
 
 let activeMap = null;
@@ -26,7 +27,7 @@ export function destroyActiveMap() {
   }
 }
 
-const CONTINENT_ORDER = ["雷斯塔尼亞", "魔赤島", "芬迪姆", "阿克塞爾隆德", "苦澀黑迷宮", "其他"];
+const CONTINENT_ORDER = ["雷斯塔尼亞", "魔赤島", "芬迪姆", "阿克塞爾隆德", "黒咒迷宮", "其他"];
 
 function toPx(wx, wz, block) {
   const sc = block.scale;
@@ -53,9 +54,9 @@ function spawnColor(flags) {
 function spawnFlagLabels(flags) {
   const arr = [];
   if (flags & 1) arr.push("Boss");
-  if (flags & 2) arr.push("区域强敌");
-  if (flags & 4) arr.push("血晶(BO)");
-  if (flags & 8) arr.push("高阶血晶(HO)");
+  if (flags & 2) arr.push("目標BOSS");
+  if (flags & 4) arr.push(walletLabel(3));
+  if (flags & 8) arr.push(walletLabel(9));
   return arr;
 }
 
@@ -113,7 +114,11 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
   const qLv = query.get("lv") ? Number(query.get("lv")) : null;
   const qGatherItem = query.get("gatherItem") || "";
   const qBlock = query.get("block") || "";
+  const qShop = query.get("shop") || "";
   const qVar = query.get("variant") || "";
+  const qQuest = serverKey === "legacy" && qVar === "quest" ? query.get("quest") || "" : "";
+  const normalizeArea = (value) => value?.replace("Plataeu", "Plateau").replace("BloodbaneIsland", "BloodbaneIsle");
+  const qQuestArea = qQuest ? normalizeArea(query.get("area")) : "";
 
   const initVariant =
     Object.hasOwn(variants, qVar)
@@ -144,6 +149,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
     lvMin: qLv !== null && Number.isFinite(qLv) ? String(qLv) : "",
     lvMax: qLv !== null && Number.isFinite(qLv) ? String(qLv) : "",
     highlightEnemy: qEnemy,
+    highlightQuest: qQuest,
     highlightLv: qLv,
     highlightGatherItem: qGatherItem,
     highlightStage: targetStage,
@@ -156,7 +162,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
       <button type="button" id="toggleLeftBtn">🗺️ 区域与图层</button>
       <button type="button" id="toggleRightBtn">🔍 刷点检索</button>
       <span class="spacer"></span>
-      <span class="tag" id="mobBlockTag">${esc(blocks[state.blockId]?.name_jp || state.blockId)}</span>
+      <span class="tag" id="mobBlockTag">${esc(blocks[state.blockId]?.name_zh || blocks[state.blockId]?.name_jp || state.blockId)}</span>
     </div>
     <div class="mapShell">
       <aside class="mapPane left" id="mapLeftPane">
@@ -224,7 +230,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
             <b style="font-size:13.5px">刷点检索 (Spot Search)</b>
             <span class="spacer"></span>
             ${
-              state.highlightEnemy || state.highlightGatherItem
+              state.highlightEnemy || state.highlightQuest || state.highlightGatherItem
                 ? `<button type="button" id="clearHighlightBtn" style="padding:2px 7px;font-size:11px">清除高亮</button>`
                 : ""
             }
@@ -289,7 +295,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
           const sd = stageDisplayName(meta, st.sid);
           return `${sd.zh} ${sd.ja} ${st.stageKey}`;
         });
-        const hay = foldText(`${b.id} ${b.name_jp} ${b.name_en} ${stageNames.join(" ")}`, meta.charMap);
+        const hay = foldText(`${grp.continent} ${b.id} ${b.name_zh} ${b.name_jp} ${b.name_en} ${stageNames.join(" ")}`, meta.charMap);
         if (q && !hay.includes(q)) continue;
         matchedBlocks.push(b);
       }
@@ -305,9 +311,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
           <div class="treeList" style="display:${expanded ? "flex" : "none"}">
             ${matchedBlocks
               .map((b) => {
-                const firstSid = b.stages?.[0]?.sid;
-                const firstStageZh = firstSid ? stageDisplayName(meta, firstSid).zh : "";
-                const title = firstStageZh && firstStageZh !== b.name_jp ? `${b.name_jp} · ${firstStageZh}` : b.name_jp || b.name_en || b.id;
+                const title = b.name_zh || b.name_jp || b.name_en || b.id;
                 return `
                   <div class="treeItem ${b.id === state.blockId ? "on" : ""}" data-select-block="${esc(b.id)}">
                     <span>${esc(title)}</span>
@@ -343,8 +347,9 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
     const block = blocks[state.blockId];
     if (!block) return;
 
-    root.querySelector("#mobBlockTag").textContent = block.name_jp || state.blockId;
-    root.querySelector("#mapTitleBadge").textContent = `${block.continent || ""} · ${block.name_jp || block.name_en || state.blockId}`;
+    const title = block.name_zh || block.name_jp || block.name_en || state.blockId;
+    root.querySelector("#mobBlockTag").textContent = title;
+    root.querySelector("#mapTitleBadge").textContent = title;
     const summaryEl = root.querySelector("#mapRenderSummary");
     summaryEl.textContent = "正在加载地图与刷点坐标…";
 
@@ -383,7 +388,8 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
       for (const c of mapMeta.connections?.[state.blockId] || []) {
         const [wx, wz, toMap, jp, sid] = c;
         const [lat, lng, gx, gy] = toLatLng(wx, wz, block);
-        const stName = sid ? stageDisplayName(meta, sid).label : jp || toMap;
+        const destination = sid ? stageDisplayName(meta, sid) : {};
+        const stName = destination.zh || blocks[toMap]?.name_zh || jp || destination.label || toMap;
         const marker = L.circleMarker([lat, lng], {
           radius: 5,
           color: "#57c08a",
@@ -403,6 +409,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
     }
 
     if (state.layers.shops) {
+      let targetShop;
       for (const sh of mapMeta.shops || []) {
         if (sh[0] !== state.blockId) continue;
         const [, wx, wz, npc, shopId] = sh;
@@ -417,7 +424,9 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
         marker.bindPopup(
           `<div><b>商店 NPC：${esc(npc)}</b><div class="cardSub">Shop #${esc(String(shopId))} · 坐标 (${gx}, ${gy})</div></div>`
         );
+        if (!targetShop && String(shopId) === qShop) targetShop = marker;
       }
+      targetShop?.openPopup();
     }
 
     // 2. Gather points in this block
@@ -491,16 +500,17 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
     if (mapSpawnVar) {
       if (isDirectCoord) {
         for (const sp of mapSpawnVar.spawns || []) {
-          const [mid, sid, lv, tid, wx, wz, flags, label] = sp;
+          const [mid, sid, lv, tid, wx, wz, flags, label, questId, area] = sp;
           if (!blockStages.has(String(sid))) continue;
           const [px, py] = toPx(wx, wz, block);
           if (!inBlockBounds(px, py, block)) continue;
           const [lat, lng, gx, gy] = toLatLng(wx, wz, block);
-          const matchesHighlight =
-            state.highlightEnemy &&
-            mid === state.highlightEnemy &&
-            (state.highlightLv === null || lv === state.highlightLv) &&
-            (!state.highlightStage || String(sid) === state.highlightStage);
+          const matchesStage = !state.highlightStage || String(sid) === state.highlightStage;
+          const matchesQuest = state.highlightQuest && state.variant === "quest" && String(questId) === state.highlightQuest &&
+            (!qQuestArea || normalizeArea(area) === qQuestArea);
+          const matchesEnemy = state.highlightEnemy && mid === state.highlightEnemy &&
+            (state.highlightLv === null || lv === state.highlightLv);
+          const matchesHighlight = matchesStage && (matchesQuest || matchesEnemy);
           enemyPins.push({
             mid,
             sid: String(sid),
@@ -915,6 +925,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
     if (blk) {
       state.blockId = blk.getAttribute("data-select-block");
       state.highlightEnemy = "";
+      state.highlightQuest = "";
       state.highlightGatherItem = "";
       state.highlightStage = "";
       renderTree();
@@ -965,6 +976,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
   });
   root.querySelector("#clearHighlightBtn")?.addEventListener("click", (ev) => {
     state.highlightEnemy = "";
+    state.highlightQuest = "";
     state.highlightLv = null;
     state.highlightGatherItem = "";
     state.highlightStage = "";
@@ -991,5 +1003,5 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
   });
 
   renderTree();
-  await loadAndRenderBlock(Boolean(state.highlightEnemy || state.highlightGatherItem));
+  await loadAndRenderBlock(Boolean(state.highlightEnemy || state.highlightQuest || state.highlightGatherItem));
 }

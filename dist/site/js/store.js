@@ -6,6 +6,8 @@ const cache = {
   mapMeta: null,
   craft: null,
   skills: null,
+  equipment: null,
+  quests: null,
   servers: new Map(),
   enemyPos: new Map(),
 };
@@ -60,6 +62,25 @@ export async function loadSkills() {
   return cache.skills;
 }
 
+export async function loadEquipment() {
+  if (!cache.equipment) {
+    const data = await fetchJsonOnce("equipment", "./data/equipment.json");
+    if (cache.equipment) return cache.equipment;
+    const byId = new Map();
+    for (const item of data.items) {
+      byId.set(item.id, item);
+      for (const { id } of item.tiers) byId.set(id, item);
+    }
+    cache.equipment = { ...data, byId };
+  }
+  return cache.equipment;
+}
+
+export async function loadQuests() {
+  if (!cache.quests) cache.quests = await fetchJsonOnce("quests", "./data/quests.json");
+  return cache.quests;
+}
+
 export async function loadEnemyPositions(stageNo) {
   const key = String(stageNo);
   if (cache.enemyPos.has(key)) return cache.enemyPos.get(key);
@@ -83,12 +104,64 @@ export async function loadEnemyPositions(stageNo) {
   return data;
 }
 
-export function mapImageUrls(imgFile) {
-  const subPath = `images/maps/${imgFile}`;
+function assetUrls(subPath) {
   return {
     primary: `/api/map-asset/${subPath}`,
     fallback: `${RAW_ASSET_BASE}${subPath}`,
   };
+}
+
+export function mapImageUrls(imgFile) {
+  return assetUrls(`images/maps/${imgFile}`);
+}
+
+export function equipIconUrls(iconId, size = "large") {
+  const id = Number(iconId);
+  if (!Number.isSafeInteger(id) || id <= 0 || id >= 1000000) return null;
+  const directory = size === "small" ? "small" : "large";
+  return assetUrls(`images/icons/${directory}/ii${String(id).padStart(6, "0")}.png`);
+}
+
+const JOB_ICON_KEYS = new Set([
+  "fighter", "warrior", "hunter", "priest", "shieldsage", "sorcerer", "seeker", "elementarcher",
+  "alchemist", "spiritlancer", "highscepter",
+]);
+
+export function jobIconUrls(jobKey) {
+  const slug = String(jobKey || "").replace(/_/g, "").toLowerCase();
+  return JOB_ICON_KEYS.has(slug) ? assetUrls(`images/icon-job_${slug}.png`) : null;
+}
+
+// Error events on images are captured so lazily created rows share one fallback handler.
+if (typeof document !== "undefined") {
+  document.addEventListener("error", (event) => {
+    const img = event.target;
+    if (!(img instanceof HTMLImageElement) || !img.hasAttribute("data-game-icon")) return;
+    const fallback = img.dataset.fallback;
+    if (fallback) {
+      delete img.dataset.fallback;
+      img.src = fallback;
+    } else {
+      img.hidden = true;
+      img.parentElement.classList.add("iconUnavailable");
+    }
+  }, true);
+}
+
+function gameIcon(urls, className, size, label = "") {
+  const accessible = label ? ` role="img" aria-label="${esc(label)}" title="${esc(label)}"` : ' aria-hidden="true"';
+  return `<span class="${className}${urls ? "" : " iconUnavailable"}"${accessible}>${urls ?
+    `<img data-game-icon data-fallback="${esc(urls.fallback)}" src="${esc(urls.primary)}" width="${size}" height="${size}" alt="" loading="lazy" decoding="async">` : ""}</span>`;
+}
+
+export function equipIconHtml(item, size = 36) {
+  const urls = equipIconUrls(item?.iconId, size === 24 && item?.smallIcon ? "small" : "large");
+  const classes = size === 48 ? "itemIcon itemIconLg" : size === 24 ? "itemIcon itemIconSm" : "itemIcon";
+  return gameIcon(urls, classes, size);
+}
+
+export function jobIconHtml(key, label) {
+  return gameIcon(jobIconUrls(key), "jobIcon", 18, label);
 }
 
 export function esc(value) {
@@ -99,16 +172,17 @@ export function esc(value) {
     .replace(/"/g, "&quot;");
 }
 
-export function foldText(text, charMap) {
+export function simplifyText(text, charMap) {
   if (!text) return "";
-  const s = String(text);
-  if (!charMap) return s.toLowerCase();
+  const s = String(text).normalize("NFKC");
+  if (!charMap) return s;
   let out = "";
-  for (let i = 0; i < s.length; i++) {
-    const ch = s.charAt(i);
-    out += charMap[ch] || ch;
-  }
-  return out.toLowerCase();
+  for (const ch of s) out += charMap[ch] || ch;
+  return out;
+}
+
+export function foldText(text, charMap) {
+  return simplifyText(text, charMap).toLowerCase();
 }
 
 export function starMarks(n) {
@@ -152,6 +226,72 @@ export function itemDisplay(meta, craft, iid) {
   };
 }
 
+export function equipmentDisplay(meta, item, id) {
+  const tier = id == null ? null : item.tiers.find((entry) => entry.id === String(id));
+  const row = meta.itemNames[item.id] || meta.itemNames[id] || meta.itemNames[item.tiers[0].id] || {};
+  const stars = starMarks(tier?.q);
+  const nameZh = item.nameZh || row.zh;
+  const zh = nameZh ? nameZh + stars : "";
+  const ja = row.ja ? row.ja + stars : "";
+  const en = (item.nameEn || row.en || "") + stars;
+  const label = zh || ja || en || String(id ?? item.id);
+  const sub = [ja, en].filter((name) => name && name !== label).join(" / ");
+  return { label, sub, zh, ja, en };
+}
+
+export function equipmentSearchText(meta, item) {
+  const { zh, ja, en } = equipmentDisplay(meta, item);
+  const jobs = item.jobs.map((key) => `${meta.terms?.jobs[key] || ""} ${key.replace(/_/g, " ")}`);
+  return foldText([item.id, ...item.tiers.map((tier) => tier.id), zh, ja, en, meta.itemNames[item.id]?.en, ...jobs].join(" "), meta.charMap);
+}
+
+export function equipmentHash(serverKey, item, id = item.id) {
+  return buildHash(`/s/${serverKey}/${item.kind === "weapon" ? "weapons" : "armors"}`, { open: id });
+}
+
+export function equipmentAttributeLink(equipment, serverKey, id) {
+  const item = equipment?.byId.get(String(id));
+  if (!item) return "";
+  const label = item.kind === "weapon" ? "⚔️ 武器属性" : "🛡️ 防具属性";
+  return `<a class="chip" href="${esc(equipmentHash(serverKey, item, id))}">${label}</a>`;
+}
+
+export function starLabel(q) {
+  return starMarks(q) || "0★";
+}
+
+export function valueRange(values, format = String) {
+  const known = values.filter(Number.isFinite);
+  if (!known.length) return "—";
+  const min = Math.min(...known);
+  const max = Math.max(...known);
+  return min === max ? format(min) : `${format(min)}～${format(max)}`;
+}
+
+export function catalogueRange(name, label) {
+  return `<fieldset class="catalogueRange"><legend>${label}</legend>
+    <input type="number" name="${name}Min" min="0" placeholder="最低" aria-label="${label}最低值">
+    <span aria-hidden="true">～</span>
+    <input type="number" name="${name}Max" min="0" placeholder="最高" aria-label="${label}最高值">
+  </fieldset>`;
+}
+
+export function catalogueOption(key, label) {
+  return `<option value="${esc(key)}">${esc(label)}</option>`;
+}
+
+export function cataloguePager() {
+  return `<nav class="cataloguePager" data-catalogue-pager aria-label="翻页">
+    <button type="button" data-prev>上一页</button><span data-page-count></span>
+    <button type="button" data-next>下一页</button>
+  </nav>`;
+}
+
+export function inCatalogueRange(value, min, max) {
+  if (min === "" && max === "") return true;
+  return Number.isFinite(value) && (min === "" || value >= Number(min)) && (max === "" || value <= Number(max));
+}
+
 export function chanceText(value) {
   const chance = Number(value);
   if (!Number.isFinite(chance) || chance <= 0) return "0%";
@@ -161,16 +301,16 @@ export function chanceText(value) {
 }
 
 const WALLET_LABELS = {
-  1: "金币",
-  2: "裂隙点数 (RP)",
-  3: "血晶 (BO)",
-  9: "高阶血晶 (HO)",
-  15: "银龙印",
-  16: "红龙印",
+  1: "金幣",
+  2: "R點 (RP)",
+  3: "血珠 (BO)",
+  9: "高階血珠 (HO)",
+  15: "銀龍印",
+  16: "紅龍印",
 };
 
 export function walletLabel(w) {
-  return WALLET_LABELS[w] || (w != null ? `货币 #${w}` : "金币");
+  return WALLET_LABELS[w] || (w != null ? `货币 #${w}` : WALLET_LABELS[1]);
 }
 
 export function toast(msg, isError = false) {
@@ -209,4 +349,73 @@ export function renderAnchored(row, render) {
   render();
   const fresh = Array.from(parent.rows).filter((entry) => !entry.classList.contains("detailRow"))[index];
   scrollBack(fresh, anchorTop);
+}
+
+export function scrollToTableRow(row) {
+  if (!row) return;
+  const box = scrollBoxOf(row);
+  const boxTop = box === document.scrollingElement ? 0 : box.getBoundingClientRect().top;
+  const header = row.closest("table")?.tHead;
+  box.scrollTop += row.getBoundingClientRect().top - boxTop - (header?.offsetHeight || 0);
+}
+
+export function bindCatalogueTable(root, { columns, rowHtml, detailHtml, keyOf, emptyLabel }) {
+  const pageSize = 45;
+  const wrap = root.querySelector(".tableWrap");
+  const tbody = wrap.querySelector("tbody");
+  const status = root.querySelector("[data-catalogue-status]");
+  const pager = root.querySelector("[data-catalogue-pager]");
+  let entries = [];
+  let page = 0;
+  let openKey = "";
+
+  function render() {
+    const pages = Math.max(1, Math.ceil(entries.length / pageSize));
+    const shown = entries.slice(page * pageSize, (page + 1) * pageSize);
+    status.textContent = `${entries.length} 条结果`;
+    tbody.innerHTML = shown.map((entry) => {
+      const key = keyOf(entry);
+      const open = key === openKey;
+      return `<tr data-catalogue-row="${esc(key)}" class="${open ? "on" : ""}">${rowHtml(entry, open)}</tr>
+        ${open ? `<tr class="detailRow"><td colspan="${columns}">${detailHtml(entry)}</td></tr>` : ""}`;
+    }).join("") || `<tr><td colspan="${columns}" class="empty">${esc(emptyLabel)}</td></tr>`;
+    pager.hidden = pages === 1;
+    pager.querySelector("[data-page-count]").textContent = `${page + 1} / ${pages}`;
+    pager.querySelector("[data-prev]").disabled = page === 0;
+    pager.querySelector("[data-next]").disabled = page >= pages - 1;
+  }
+
+  tbody.addEventListener("click", (event) => {
+    const control = event.target.closest("a, button, input, select, summary");
+    if (control && !control.matches("[data-catalogue-toggle]")) return;
+    const detail = event.target.closest(".detailBox");
+    const row = detail ? detail.closest(".detailRow").previousElementSibling : event.target.closest("[data-catalogue-row]");
+    if (!row) return;
+    const key = row.dataset.catalogueRow;
+    const restoreFocus = control === document.activeElement;
+    openKey = openKey === key ? "" : key;
+    renderAnchored(row, render);
+    if (restoreFocus) {
+      [...tbody.rows].find((entry) => entry.dataset.catalogueRow === key)
+        ?.querySelector("[data-catalogue-toggle]")?.focus({ preventScroll: true });
+    }
+  });
+  pager.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button || button.disabled) return;
+    page += button.hasAttribute("data-next") ? 1 : -1;
+    openKey = "";
+    render();
+    wrap.scrollTop = 0;
+  });
+
+  return (rows, initialOpen = "") => {
+    entries = rows;
+    openKey = initialOpen;
+    const index = rows.findIndex((entry) => keyOf(entry) === initialOpen);
+    page = index < 0 ? 0 : Math.floor(index / pageSize);
+    render();
+    wrap.scrollTop = 0;
+    if (index >= 0) scrollToTableRow(tbody.rows[index % pageSize]);
+  };
 }

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { gunzipSync } from "node:zlib";
 
 export const UA = "Mozilla/5.0 (compatible; ddon-hub-sync/2.0)";
 
@@ -7,8 +8,23 @@ export const REVIVAL_BASE = "https://live.ddon.org/datas/";
 export const RISING_BASE =
   "https://raw.githubusercontent.com/edelarrow/map-spawns/refs/heads/main/";
 export const LEGACY_BASE = "https://legacyddon.com/api/";
+export const LEGACY_BOARD_URL = "https://legacyddon.com/rpc/light-quests";
+export const REFERENCE_ARCHIVE = "https://codeload.github.com/pacampbell/ddon-reference/tar.gz/refs/heads/master";
 export const MAP_BASE =
   "https://raw.githubusercontent.com/edelarrow/ddo-map-viewer-normal-channels/main/resources/";
+export const MAP_ASSET_TREE =
+  "https://api.github.com/repos/edelarrow/ddo-map-viewer-normal-channels/git/trees/main?recursive=1";
+const MAP_REPO = "https://github.com/edelarrow/ddo-map-viewer-normal-channels";
+const TRANSLATION_BASE = "https://raw.githubusercontent.com/Sapphiratelaemara/DDON-translation/main/";
+const WORKBENCH_DIR = "tools/supplement_data";
+const WORKBENCH_BASE = `https://raw.githubusercontent.com/Leiwenz/ddon-zh-hant-workbench/main/${WORKBENCH_DIR}/`;
+const WORKBENCH_ARCHIVE = "https://codeload.github.com/Leiwenz/ddon-zh-hant-workbench/tar.gz/refs/heads/main";
+export const TRANSLATION_SOURCES = {
+  english: `${TRANSLATION_BASE}English/gmd.csv`,
+  chinese: `${TRANSLATION_BASE}Traditional%20Chinese/gmd.csv`,
+  supplement: `${WORKBENCH_BASE}gmd_supplement.csv`,
+  glossary: `${WORKBENCH_BASE}glossary.md`,
+};
 export const ARROWGENE_ITEMLIST =
   "https://raw.githubusercontent.com/sebastian-heinz/Arrowgene.DragonsDogmaOnline/refs/heads/develop/Arrowgene.Ddon.Shared/Files/Assets/itemlist.csv";
 
@@ -92,32 +108,34 @@ export function parseCsvObjects(text) {
   return out;
 }
 
-export async function fetchText(
+async function fetchSource(
   url,
-  { cacheDir = null, cacheKey = null, retries = 3, timeoutMs = 60000, optional = false } = {}
+  { cacheDir = null, cacheKey = null, retries = 3, timeoutMs = 60000, optional = false, headers = {} } = {},
+  decode
 ) {
   const cachePath =
     cacheDir && cacheKey ? path.join(cacheDir, cacheKey.replace(/[^a-zA-Z0-9._-]/g, "_")) : null;
   if (cachePath && fs.existsSync(cachePath) && fs.statSync(cachePath).size > 16) {
-    return fs.readFileSync(cachePath, "utf8");
+    return decode(fs.readFileSync(cachePath));
   }
 
   let lastErr = null;
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
       const res = await fetch(url, {
-        headers: { "user-agent": UA, accept: "*/*" },
+        headers: { "user-agent": UA, accept: "*/*", ...headers },
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status} for ${url}`);
       }
-      const text = await res.text();
+      const bytes = Buffer.from(await res.arrayBuffer());
+      const result = decode(bytes);
       if (cachePath) {
         fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-        fs.writeFileSync(cachePath, text, "utf8");
+        fs.writeFileSync(cachePath, bytes);
       }
-      return text;
+      return result;
     } catch (err) {
       lastErr = err;
       if (attempt < retries) {
@@ -132,10 +150,131 @@ export async function fetchText(
   throw new Error(`Failed to fetch ${url} after ${retries} attempts: ${lastErr?.message || lastErr}`);
 }
 
-export async function fetchJson(url, opts = {}) {
-  const text = await fetchText(url, opts);
-  if (text === null) return null;
-  return JSON.parse(text.replace(/^\uFEFF/, ""));
+export function fetchText(url, opts) {
+  return fetchSource(url, opts, (bytes) => bytes.toString("utf8").replace(/^\uFEFF/, ""));
+}
+
+export function fetchJson(url, opts) {
+  return fetchSource(url, opts, (bytes) => JSON.parse(bytes.toString("utf8").replace(/^\uFEFF/, "")));
+}
+
+export async function fetchMapAssetTree(fetchOpts) {
+  const tree = await fetchJson(MAP_ASSET_TREE, fetchOpts("map-asset-tree.json", { optional: true, retries: 1, timeoutMs: 12000 }));
+  if (Array.isArray(tree?.tree) && !tree.truncated) return { ...tree, source: MAP_ASSET_TREE };
+  const page = await fetchText(`${MAP_REPO}/tree/main`, fetchOpts("map-asset-main.html", { timeoutMs: 20000 }));
+  const revision = page.match(/"currentOid":"([a-f0-9]{40})"/)?.[1];
+  if (!revision) throw new Error("Cannot resolve current map asset revision");
+  const source = `${MAP_REPO}/tree-list/${revision}`;
+  const listing = await fetchJson(source, fetchOpts(`map-asset-${revision}.json`, {
+    timeoutMs: 20000, headers: { accept: "application/json", "x-requested-with": "XMLHttpRequest" },
+  }));
+  if (!Array.isArray(listing?.paths) || listing.paths.filter((name) => name.startsWith("images/icons/large/")).length < 2000) {
+    throw new Error("Incomplete map asset file list");
+  }
+  return { source, tree: listing.paths.map((path) => ({ path })) };
+}
+
+export async function fetchTranslations(fetchOpts) {
+  const opts = (name, timeoutMs = 25000) => fetchOpts(name, { optional: true, timeoutMs, retries: 2 });
+  const fetchGmd = (url, options) => fetchSource(url, options, (bytes) => {
+    const csv = bytes.toString("utf8").replace(/^\uFEFF/, "");
+    if (!/^#?Index,Key,MsgJp,MsgEn,GmdPath,.*\bReadIndex\b/.test(csv)) {
+      throw new Error("Invalid GMD CSV header");
+    }
+    return csv;
+  });
+  const [english, chinese, supplement, archive, aliases, glossary] = await Promise.all([
+    fetchGmd(TRANSLATION_SOURCES.english, opts("gmd-en.csv", 45000)),
+    fetchGmd(TRANSLATION_SOURCES.chinese, opts("gmd-zh-hant.csv", 45000)),
+    fetchGmd(TRANSLATION_SOURCES.supplement, opts("gmd-supplement.csv")),
+    fetchSource(WORKBENCH_ARCHIVE, opts("workbench.tar.gz", 45000), (bytes) => {
+      const batches = new Map();
+      for (const [filename, entry] of readTar(bytes)) {
+        const relative = filename.slice(filename.indexOf("/") + 1);
+        if (!/^tools\/supplement_data\/batch_[\w-]+\.json$/.test(relative)) continue;
+        const rows = JSON.parse(entry.toString("utf8").replace(/^\uFEFF/, ""));
+        if (relative.endsWith("_audit.json") && !Array.isArray(rows)) continue;
+        if (!Array.isArray(rows)) throw new Error(`Invalid batch ${relative}`);
+        batches.set(relative, rows);
+      }
+      if (!batches.size) throw new Error("Workbench archive contains no batches");
+      return [...batches.keys()].sort().map((name) => batches.get(name));
+    }),
+    fetchJson(`${WORKBENCH_BASE}fonts/simplified_alias_map.json`, opts("workbench-aliases.json")),
+    fetchText(TRANSLATION_SOURCES.glossary, opts("workbench-glossary.md")),
+  ]);
+  return {
+    english, chinese, supplement, batches: archive || [], aliases, glossary,
+    complete: Boolean(english && chinese && supplement && archive && Array.isArray(aliases?.aliases) &&
+      glossary?.includes("11 職業")),
+  };
+}
+
+function tarText(bytes) {
+  return bytes.toString("utf8").replace(/\0.*$/s, "");
+}
+
+function paxPath(bytes) {
+  let result;
+  for (let offset = 0; offset < bytes.length;) {
+    const space = bytes.indexOf(32, offset);
+    const length = Number(bytes.toString("ascii", offset, space));
+    if (space < 0 || !Number.isSafeInteger(length) || offset + length <= space || offset + length > bytes.length) {
+      throw new Error("Invalid PAX record in reference archive");
+    }
+    const record = bytes.toString("utf8", space + 1, offset + length - 1);
+    if (record.startsWith("path=")) result = record.slice(5);
+    offset += length;
+  }
+  return result;
+}
+
+function* readTar(compressed) {
+  const tar = gunzipSync(compressed, { maxOutputLength: 96 * 1024 * 1024 });
+  let longName;
+  let extendedName;
+  for (let offset = 0; offset + 512 <= tar.length;) {
+    const header = tar.subarray(offset, offset + 512);
+    if (header.every((byte) => byte === 0)) break;
+    const sizeField = tarText(header.subarray(124, 136)).trim();
+    const size = /^[0-7]+$/.test(sizeField) ? Number.parseInt(sizeField, 8) : NaN;
+    const start = offset + 512;
+    if (!Number.isSafeInteger(size) || start + size > tar.length) throw new Error("Invalid reference tar member size");
+    const content = tar.subarray(start, start + size);
+    offset = start + Math.ceil(size / 512) * 512;
+    const type = header[156];
+    if (type === 76) {
+      longName = tarText(content);
+      continue;
+    }
+    if (type === 120) {
+      extendedName = paxPath(content);
+      continue;
+    }
+    const prefix = header.toString("ascii", 257, 263) === "ustar\0" ? tarText(header.subarray(345, 500)) : "";
+    const name = extendedName ?? longName ?? [prefix, tarText(header.subarray(0, 100))].filter(Boolean).join("/");
+    longName = extendedName = undefined;
+    if (type === 0 || type === 48) yield [name, content];
+  }
+}
+
+export function readReferenceArchive(compressed) {
+  const entries = new Map();
+  for (const [name, content] of readTar(compressed)) {
+    const match = name.match(/^(?:[^/]+\/)?(data\/(?:items|main_quest|world_quest|personal_quest)\/.+\.json)$/);
+    if (!match) continue;
+    try {
+      entries.set(match[1], JSON.parse(content.toString("utf8").replace(/^\uFEFF/, "")));
+    } catch (error) {
+      throw new Error(`Invalid reference JSON: ${name}`, { cause: error });
+    }
+  }
+  if (!entries.size) throw new Error("Reference archive contains no catalogue records");
+  return entries;
+}
+
+export function fetchReferenceArchive(opts) {
+  return fetchSource(REFERENCE_ARCHIVE, opts, readReferenceArchive);
 }
 
 export async function mapConcurrent(items, limit, worker) {
@@ -199,7 +338,7 @@ export function continentOfArea(areaId) {
   const a = Number.parseInt(String(areaId ?? ""), 10);
   if (!Number.isFinite(a)) return "";
   if (a === 13) return "魔赤島";
-  if (a === 24) return "苦澀黑迷宮";
+  if (a === 24) return "黒咒迷宮";
   if (a >= 14 && a <= 17) return "芬迪姆";
   if (a >= 18 && a <= 23) return "阿克塞爾隆德";
   if (a >= 1 && a <= 13) return "雷斯塔尼亞";
@@ -255,6 +394,10 @@ export function findContainingField(wx, wz, mapParams) {
 export function writeJsonAtomic(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data), "utf8");
-  fs.renameSync(tmpPath, filePath);
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(data), "utf8");
+    fs.renameSync(tmpPath, filePath);
+  } finally {
+    fs.rmSync(tmpPath, { force: true });
+  }
 }

@@ -1,4 +1,4 @@
-import { esc, loadSkills, renderAnchored, toast } from "./store.js";
+import { esc, foldText, jobIconHtml, loadSkills, renderAnchored, toast } from "./store.js";
 
 const STORAGE_KEY = "ddon.notes.v1";
 
@@ -34,7 +34,7 @@ function parsePct(value) {
   return m ? Number(m[0]) : -Infinity;
 }
 
-export async function renderSkillsView(root, meta, serverKey, navigate) {
+export async function renderSkillsView(root, meta, serverKey, query, navigate) {
   const srvInfo = meta.servers?.[serverKey];
   if (!srvInfo) {
     navigate("#/");
@@ -42,12 +42,15 @@ export async function renderSkillsView(root, meta, serverKey, navigate) {
   }
 
   const skillsData = await loadSkills();
+  if (!root.isConnected) return;
   const jobs = skillsData.jobs || [];
   let notes = loadNotes();
 
-  const defaultJob = jobs.some((j) => j.zh === "獵人") ? "獵人" : jobs[0]?.zh || "";
+  const requested = foldText(query.get("job"), meta.charMap);
+  const defaultJob = jobs.find((job) => job.key === requested || foldText(job.zh, meta.charMap) === requested)
+    || jobs.find((job) => job.key === "hunter") || jobs[0];
   const state = {
-    job: defaultJob,
+    job: defaultJob?.key || "",
     q: "",
     sortKey: "default",
     sortDir: -1,
@@ -104,11 +107,11 @@ export async function renderSkillsView(root, meta, serverKey, navigate) {
   const noteStatsEl = root.querySelector("#skNoteStats");
 
   function currentJobObj() {
-    return jobs.find((j) => j.zh === state.job) || jobs[0];
+    return jobs.find((j) => j.key === state.job) || jobs[0];
   }
 
-  function noteFor(jobZh, row) {
-    const key = `${jobZh}::${row.ja}`;
+  function noteFor(job, row) {
+    const key = `${job.noteJob || job.zh}::${row.ja}`;
     if (Object.prototype.hasOwnProperty.call(notes, key)) return notes[key];
     return row.zhNote || row.note || "";
   }
@@ -117,7 +120,7 @@ export async function renderSkillsView(root, meta, serverKey, navigate) {
     jobsHost.innerHTML = jobs
       .map(
         (j) =>
-          `<button type="button" class="pill ${j.zh === state.job ? "on" : ""}" data-job="${esc(j.zh)}">${esc(j.zh)} <span class="pillCount">${j.summaryRows?.length || 0}</span></button>`
+          `<button type="button" class="pill iconLabel ${j.key === state.job ? "on" : ""}" data-job="${esc(j.key)}">${jobIconHtml(j.key)}${esc(j.zh)} <span class="pillCount">${j.summaryRows?.length || 0}</span></button>`
       )
       .join("");
   }
@@ -125,12 +128,12 @@ export async function renderSkillsView(root, meta, serverKey, navigate) {
   function renderRows() {
     const job = currentJobObj();
     if (!job) return;
-    const q = state.q.trim().toLowerCase();
+    const q = foldText(state.q.trim(), meta.charMap);
     let rows = (job.summaryRows || []).slice();
     if (q) {
       rows = rows.filter((r) => {
-        const n = noteFor(job.zh, r);
-        return `${r.ja} ${r.zh} ${n}`.toLowerCase().includes(q);
+        const n = noteFor(job, r);
+        return foldText(`${job.zh} ${job.ja} ${r.ja} ${r.zh} ${n}`, meta.charMap).includes(q);
       });
     }
     if (state.sortKey !== "default") {
@@ -153,7 +156,7 @@ export async function renderSkillsView(root, meta, serverKey, navigate) {
     let html = "";
     for (const r of rows) {
       const open = state.selectedJa === r.ja;
-      const nText = noteFor(job.zh, r);
+      const nText = noteFor(job, r);
       html += `
         <tr class="${open ? "on" : ""}" data-skill-ja="${esc(r.ja)}">
           <td>${esc(r.ja)}</td>
@@ -232,10 +235,10 @@ export async function renderSkillsView(root, meta, serverKey, navigate) {
       const job = currentJobObj();
       const row = (job.summaryRows || []).find((x) => x.ja === ja);
       if (!row) return;
-      const cur = noteFor(job.zh, row);
+      const cur = noteFor(job, row);
       const next = window.prompt(`修改「${row.zh}」备注（留空清除自定义备注）：`, cur);
       if (next === null) return;
-      const key = `${job.zh}::${ja}`;
+      const key = `${job.noteJob || job.zh}::${ja}`;
       if (next.trim() === "") delete notes[key];
       else notes[key] = next.trim();
       saveNotes(notes);

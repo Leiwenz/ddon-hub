@@ -7,6 +7,7 @@
  *   - DDO Rising   (edelarrow/map-spawns: Normal Channels + Channel 4)
  *   - LegacyDDON   (legacyddon.com/api: enemyspawn, quest-spawns, caution-spawns, gathering, shops, specialshops, recipes)
  *   - Map coords   (edelarrow/ddo-map-viewer-normal-channels)
+ *   - Equipment and quests (pacampbell/ddon-reference, optional Legacy items)
  *
  * Uses repo-local `data/zh-dict.json` (no external ~/Downloads or ~/.dsh paths).
  * Always fetches fresh live data by default. Pass `--cache-dir <dir>` only for local debugging.
@@ -15,17 +16,23 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildEquipment, buildQuests, buildServerQuestData } from "./lib/catalogues.mjs";
+import { buildTranslationIndex, extractTranslations, localizeTerms, questWithTranslation } from "./lib/translations.mjs";
 import {
   ARROWGENE_ITEMLIST,
   FORMAL_STAGE_ZH,
   LEGACY_BASE,
+  LEGACY_BOARD_URL,
   MANUAL_COORDS,
   MAP_BASE,
   REVIVAL_BASE,
   RISING_BASE,
   continentOfArea,
   fetchJson,
+  fetchMapAssetTree,
+  fetchReferenceArchive,
   fetchText,
+  fetchTranslations,
   findContainingField,
   formatEnemyId,
   inMapRange,
@@ -43,6 +50,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const OUT_DIR = path.join(ROOT, "src", "servers");
 const ZH_DICT_PATH = path.join(ROOT, "data", "zh-dict.json");
+const ZH_QUESTS_PATH = path.join(ROOT, "data", "zh-quests.json");
 const CRAFT_CATEGORY_NAMES = {
   "1": "单手剑", "2": "盾牌", "3": "弓", "4": "法杖", "5": "大盾", "6": "法棒",
   "7": "匕首", "8": "大杖", "9": "魔弓", "10": "双手剑", "11": "炼金护手", "12": "灵枪",
@@ -225,6 +233,7 @@ function packLegacyMapSpawns(payload, spots, labelKey) {
     spawns.push([
       mid, sid, lv, dropId, Math.round(x), Math.round(z),
       spawn.IsBossGauge ? 1 : 0, spawn[labelKey] || "",
+      ...(labelKey === "questTitle" ? [spawn.questId ?? null, spawn.areaId || ""] : []),
     ]);
   }
   return { spawns };
@@ -696,8 +705,8 @@ function mapStageRank(block, stageKey, stageNo) {
   return /^(field|st)/i.test(block) ? 2 : 1;
 }
 
-function buildMapMeta(mapParams, rawConnections, rawGatherPoints) {
-  const continents = ["雷斯塔尼亞", "魔赤島", "芬迪姆", "阿克塞爾隆德", "苦澀黑迷宮", "其他"];
+function buildMapMeta(mapParams, rawConnections, rawGatherPoints, stageNames, zhDict) {
+  const continents = [1, 13, 14, 18, 24].map(continentOfArea).concat("其他");
   const continentTree = continents.map((continent) => ({ continent, blocks: [] }));
   const blocksByContinent = new Map(continentTree.map(({ continent, blocks }) => [continent, blocks]));
   const blocks = {};
@@ -711,8 +720,13 @@ function buildMapMeta(mapParams, rawConnections, rawGatherPoints) {
       center_x, center_y, scale, stage_ids = {},
     } = v;
     const continent = continentOfArea(quest_area_id);
+    const formalName = Object.keys(stage_ids).map(mapStageNumber).map((number) => FORMAL_STAGE_ZH[number]).find(Boolean);
+    const titleKey = (value) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const matchedStage = name_en && Object.values(stage_ids).map((sid) => lookupNameEntry(stageNames, sid))
+      .find(({ en }) => titleKey(en) === titleKey(name_en));
+    const name_zh = formalName || resolveStageZh(matchedStage?.ja || name_jp, zhDict.spot, zhDict.stage);
     blocks[id] = {
-      name_en, name_jp, continent, quest_area_id, img_file, img_width, img_height,
+      name_en, name_jp, name_zh, continent, quest_area_id, img_file, img_width, img_height,
       center_x, center_y, scale, scale_z: v.scale_z || scale, stage_ids,
     };
 
@@ -743,7 +757,7 @@ function buildMapMeta(mapParams, rawConnections, rawGatherPoints) {
       }
     }
     if (stages.length || name_jp) {
-      blocksByContinent.get(continent || "其他").push({ id, name_jp, name_en, img_file, stages });
+      blocksByContinent.get(continent || "其他").push({ id, name_jp, name_en, name_zh, img_file, stages });
     }
   }
 
@@ -965,7 +979,7 @@ async function main() {
   if (!fs.existsSync(ZH_DICT_PATH)) {
     throw new Error(`Missing dictionary file: ${ZH_DICT_PATH}`);
   }
-  const zhDict = JSON.parse(fs.readFileSync(ZH_DICT_PATH, "utf8"));
+  const previousDict = JSON.parse(fs.readFileSync(ZH_DICT_PATH, "utf8"));
   const fetchOpts = (cacheKey, extra = {}) => ({ cacheDir, cacheKey, ...extra });
 
   console.log(`[sync] Starting 3-server sync (${capturedAt})${cacheDir ? ` [cache=${cacheDir}]` : " [live]"}...`);
@@ -1006,6 +1020,13 @@ async function main() {
     ["legGather", () => fetchJson(`${LEGACY_BASE}gathering`, fetchOpts("legacy-gather.json"))],
     ["legShops", () => fetchJson(`${LEGACY_BASE}shops`, fetchOpts("legacy-shops.json"))],
     ["legSpecShops", () => fetchJson(`${LEGACY_BASE}specialshops`, fetchOpts("legacy-specshops.json"))],
+    ["legItems", () => fetchJson(`${LEGACY_BASE}items`, fetchOpts("legacy-items.json", { optional: true }))],
+    ["catalogues", () => fetchReferenceArchive(fetchOpts("ddon-reference.tar.gz"))],
+    ["translations", () => fetchTranslations(fetchOpts)],
+    ["assetTree", () => fetchMapAssetTree(fetchOpts)],
+    ["revLightQuests", () => fetchJson(`${REVIVAL_BASE}LightQuests.json`, fetchOpts("revival-light-quests.json"))],
+    ["risWorldFlags", () => fetchJson(`${MAP_BASE}worldQuestFlags.json`, fetchOpts("rising-world-quest-flags.json"))],
+    ["legBoardQuests", () => fetchJson(LEGACY_BOARD_URL, fetchOpts("legacy-board-quests.json"))],
 
     // Map & NPC resources
     ["mapParams", () => fetchJson(`${MAP_BASE}map_params.json`, fetchOpts("map-params.json"))],
@@ -1020,10 +1041,14 @@ async function main() {
 
   const fetchedEntries = await mapConcurrent(fetchTasks, 6, async ([name, fn]) => {
     const val = await fn();
-    console.log(`  ✓ ${name}`);
+    if (val !== null) console.log(`  ✓ ${name}`);
     return [name, val];
   });
   const data = Object.fromEntries(fetchedEntries);
+  const translationIndex = data.translations.complete ? buildTranslationIndex(data.translations, previousDict) : null;
+  if (!translationIndex) console.warn("[warn] incomplete online translations; using data/zh-dict.json and data/zh-quests.json");
+  const zhDict = translationIndex?.dict || previousDict;
+  if (!zhDict.terms?.jobs) throw new Error("An online translation sync is required to initialize the glossary snapshot");
 
   // Build full item master table
   const itemEnFallback = new Map();
@@ -1069,7 +1094,7 @@ async function main() {
     const key = String(sid);
     if (!key || stagesDict[key]) return;
     const { ja, en } = lookupNameEntry(data.stageNames, key);
-    const zh = FORMAL_STAGE_ZH[key] || resolveStageZh(ja, zhDict.spot || {}, zhDict.stage || {});
+    const zh = resolveStageZh(ja, zhDict.spot, zhDict.stage);
     stagesDict[key] = { ja, en, zh };
   };
 
@@ -1205,7 +1230,7 @@ async function main() {
     const ja = String(row.ja || "").trim();
     if (en && ja && !npcEn2Ja.has(en)) npcEn2Ja.set(en, ja);
   }
-  const mapMeta = buildMapMeta(data.mapParams, data.connections, data.gatherPoints);
+  const mapMeta = buildMapMeta(data.mapParams, data.connections, data.gatherPoints, data.stageNames, zhDict);
   const { shopOwner, shops } = buildShopOwnership(
     data.shopsFunc,
     npcIdMap,
@@ -1291,9 +1316,47 @@ async function main() {
     }
   }
 
-  // Ensure formal overrides applied on stagesDict
-  for (const [sid, zh] of Object.entries(FORMAL_STAGE_ZH)) {
-    if (stagesDict[sid]) stagesDict[sid].zh = zh;
+  const equipment = buildEquipment(data.catalogues, data.legItems, craftPayload, capturedAt, data.assetTree, zhDict.terms.jobs);
+  const quests = buildQuests(data.catalogues, zhDict, data.npcNamesCsv, capturedAt);
+  const gearNames = new Map(allItems);
+  for (const item of equipment.items) {
+    for (const id of [item.id, ...item.tiers.map((tier) => tier.id)]) {
+      const row = gearNames.get(id);
+      gearNames.set(id, { ja: row?.ja || "", en: row?.en || item.nameEn });
+    }
+  }
+  const translations = translationIndex
+    ? extractTranslations(translationIndex, quests.quests, gearNames, parseCsvObjects(data.npcNamesCsv))
+    : JSON.parse(fs.readFileSync(ZH_QUESTS_PATH, "utf8"));
+  zhDict.charMap = { ...zhDict.charMap, ...translations.charMap };
+  const canonicalize = (value) => localizeTerms(value, zhDict.terms);
+  quests.translationSources = translations.sources;
+  quests.quests = quests.quests.map((quest) => questWithTranslation(quest, translations));
+  for (const [id, row] of Object.entries(translations.items)) {
+    const names = gearNames.get(id) || {};
+    itemsDict[id] = { ja: names.ja || row.ja || "", en: names.en || itemEnFallback.get(id) || "", zh: row.zh };
+  }
+  for (const item of equipment.items) {
+    ensureItem(item.id);
+    for (const tier of item.tiers) {
+      if (!craftPayload.starBase[tier.id]) ensureItem(tier.id);
+    }
+    const nameZh = itemsDict[item.id]?.zh || itemsDict[item.tiers[0].id]?.zh;
+    if (nameZh) item.nameZh = nameZh;
+  }
+  for (const row of data.legBoardQuests) {
+    if (row.quest_type !== "Hunt") ensureItem(String(row.target));
+  }
+  for (const quest of quests.quests) {
+    for (const variant of quest.variants) {
+      for (const { pools } of variant.rewards) {
+        for (const pool of pools) {
+          for (const item of pool) {
+            if (item.id) ensureItem(craftPayload.starBase[item.id] || item.id);
+          }
+        }
+      }
+    }
   }
 
   // Coords
@@ -1314,6 +1377,13 @@ async function main() {
     stagesDict,
     capturedAt
   );
+  for (const { npc } of quests.quests) {
+    if (npc.stageId) ensureStage(npc.stageId);
+  }
+  for (const stage of Object.keys(mapMeta.stageToBlock)) ensureStage(stage);
+  for (const [sid, { stageNo }] of Object.entries(mapMeta.stageToBlock)) {
+    if (FORMAL_STAGE_ZH[stageNo]) stagesDict[sid].zh = FORMAL_STAGE_ZH[stageNo];
+  }
 
   // Filter empty dict entries
   const refMonsters = Object.fromEntries(
@@ -1327,6 +1397,7 @@ async function main() {
     capturedAt,
     defaultServer: "revival",
     charMap: zhDict.charMap || {},
+    terms: zhDict.terms,
     monsters: refMonsters,
     stages: stagesDict,
     itemNames: refItems,
@@ -1380,6 +1451,10 @@ async function main() {
       },
     },
   };
+  quests.serverData = buildServerQuestData(
+    data, quests, translations, mapMeta, mapSpawns.servers.legacy.variants.quest.spawns,
+    { monsters: refMonsters, items: refItems, stages: stagesDict }, canonicalize, capturedAt
+  );
 
   // Sanity checks before writing (cover all servers, all variants, and all source kinds)
   for (const [k, s] of Object.entries(serversOut)) {
@@ -1407,18 +1482,39 @@ async function main() {
   }
   checkMapExports(mapMeta, mapSpawns);
 
-  writeJsonAtomic(path.join(OUT_DIR, "index.json"), indexPayload);
-  writeJsonAtomic(path.join(OUT_DIR, "item-sources.json"), itemSourcesPayload);
-  writeJsonAtomic(path.join(OUT_DIR, "craft.json"), craftPayload);
-  writeJsonAtomic(path.join(OUT_DIR, "coords.json"), coordsPayload);
-  writeJsonAtomic(path.join(OUT_DIR, "map-meta.json"), mapMeta);
-  writeJsonAtomic(path.join(OUT_DIR, "map-spawns.json"), mapSpawns);
+  const weapons = equipment.items.filter((item) => item.kind === "weapon").length;
+  const armors = equipment.items.length - weapons;
+  const titled = quests.quests.filter((quest) => quest.nameZh).length;
+  if (weapons < 1000 || armors < 1500 || quests.quests.length < 819 || titled < quests.quests.length * 0.95 ||
+      new Set(quests.quests.map((quest) => quest.type)).size !== 3) {
+    throw new Error(`Incomplete catalogues: weapons=${weapons}, armors=${armors}, quests=${quests.quests.length}, titled=${titled}`);
+  }
+  if (Buffer.byteLength(JSON.stringify(quests)) >= 3.5 * 1024 * 1024) throw new Error("Quest package exceeds 3.5 MiB");
+  const outputs = {
+    "index.json": indexPayload, "item-sources.json": itemSourcesPayload, "craft.json": craftPayload,
+    "coords.json": coordsPayload, "map-meta.json": mapMeta, "map-spawns.json": mapSpawns,
+    "equipment.json": equipment, "quests.json": quests,
+  };
+  for (const [name, payload] of Object.entries(outputs)) writeJsonAtomic(path.join(OUT_DIR, name), payload);
+  if (translationIndex) {
+    writeJsonAtomic(ZH_DICT_PATH, zhDict);
+    writeJsonAtomic(ZH_QUESTS_PATH, translations);
+    console.log("\n=== Online Chinese Dictionary ===");
+    for (const type of ["enemy", "spot", "stage", "item", "npc"]) {
+      const before = previousDict[type];
+      const after = Object.entries(zhDict[type]);
+      const added = after.filter(([key]) => !Object.hasOwn(before, key)).length;
+      const corrected = after.filter(([key, value]) => Object.hasOwn(before, key) && before[key] !== value).length;
+      const removed = Object.keys(before).length - after.length + added;
+      console.log(`  ${type.padEnd(6)} added=${added}, corrected=${corrected}, removed=${removed}, total=${after.length}`);
+    }
+  }
 
   console.log("\n=== Sync Summary ===");
-  for (const f of ["index.json", "item-sources.json", "craft.json", "coords.json", "map-meta.json", "map-spawns.json"]) {
-    const kb = (fs.statSync(path.join(OUT_DIR, f)).size / 1024).toFixed(1);
-    console.log(`  ${f.padEnd(20)} ${kb} KB`);
+  for (const f of Object.keys(outputs)) {
+    console.log(`  ${f.padEnd(20)} ${fs.statSync(path.join(OUT_DIR, f)).size} bytes`);
   }
+  console.log(`  Phase 2: weapons=${weapons}, armors=${armors}, quests=${quests.quests.length}`);
   console.log("\n=== Per-Server Stats ===");
   for (const [k, s] of Object.entries(serversOut)) {
     const srcStats = itemSourcesPayload.servers[k].stats;

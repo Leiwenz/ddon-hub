@@ -1,10 +1,13 @@
 import { renderCraftView } from "./craft-view.js";
+import { renderArmorsView } from "./armors-view.js";
 import { renderEnemiesView } from "./enemies-view.js";
 import { renderHome } from "./home.js";
 import { renderHub } from "./hub.js";
 import { destroyActiveMap, renderMapView } from "./map-view.js";
 import { renderMaterialsView } from "./materials-view.js";
 import { renderSkillsView } from "./skills-view.js";
+import { renderQuestsView } from "./quests-view.js";
+import { renderWeaponsView } from "./weapons-view.js";
 import { esc, loadMeta, toast } from "./store.js";
 
 const appEl = document.getElementById("app");
@@ -35,6 +38,9 @@ const SECTION_NAMES = {
   materials: "素材与物品",
   craft: "合成与强化",
   skills: "职业技能表",
+  weapons: "武器图鉴",
+  armors: "防具与首饰",
+  quests: "任务图鉴",
 };
 
 function renderTopbar(meta, serverKey, section) {
@@ -59,6 +65,9 @@ function renderTopbar(meta, serverKey, section) {
               <a class="pill ${section === "materials" ? "on" : ""}" href="#/s/${esc(serverKey)}/materials">素材</a>
               <a class="pill ${section === "craft" ? "on" : ""}" href="#/s/${esc(serverKey)}/craft">合成强化</a>
               <a class="pill ${section === "skills" ? "on" : ""}" href="#/s/${esc(serverKey)}/skills">技能</a>
+              <a class="pill ${section === "weapons" ? "on" : ""}" href="#/s/${esc(serverKey)}/weapons">武器</a>
+              <a class="pill ${section === "armors" ? "on" : ""}" href="#/s/${esc(serverKey)}/armors">防具</a>
+              <a class="pill ${section === "quests" ? "on" : ""}" href="#/s/${esc(serverKey)}/quests">任务</a>
             </div>`
           : `<span class="tag">三服自动同步 · 网页版</span>`
       }
@@ -109,11 +118,16 @@ async function renderRoute() {
       return;
     }
     if (section === "craft") {
-      await renderCraftView(viewRoot, meta, serverKey, navigate);
+      await renderCraftView(viewRoot, meta, serverKey, query, navigate);
       return;
     }
     if (section === "skills") {
-      await renderSkillsView(viewRoot, meta, serverKey, navigate);
+      await renderSkillsView(viewRoot, meta, serverKey, query, navigate);
+      return;
+    }
+    const catalogue = { weapons: renderWeaponsView, armors: renderArmorsView, quests: renderQuestsView };
+    if (Object.hasOwn(catalogue, section)) {
+      await catalogue[section](viewRoot, meta, serverKey, query);
       return;
     }
     navigate(`#/s/${serverKey}`);

@@ -257,14 +257,13 @@ a.chip:hover { border-color: var(--accent); text-decoration: none; }
   border: 1px solid var(--line);
   border-radius: 13px;
   padding: 15px 16px;
+  color: var(--fg);
   cursor: pointer;
   transition: border-color .15s ease, background .15s ease, transform .12s ease;
 }
-.moduleCard:hover { border-color: var(--accent); background: var(--panel2); transform: translateY(-2px); }
-.moduleCard.disabled { opacity: 0.62; cursor: default; }
-.moduleCard.disabled:hover { border-color: var(--line); background: var(--panel); transform: none; }
+.moduleCard:hover { border-color: var(--accent); background: var(--panel2); transform: translateY(-2px); text-decoration: none; }
 .moduleIcon { font-size: 22px; line-height: 1; }
-.moduleTitle { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+.moduleTitle { font-size: 15px; font-weight: 700; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .moduleDesc { font-size: 12px; color: var(--dim); line-height: 1.5; }
 .moduleFoot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--accent); }
 
@@ -301,6 +300,149 @@ tbody tr:hover { background: var(--panel2); }
 tbody tr.on { background: var(--panel2); }
 td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 td.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--dim); }
+
+/* Equipment and quest catalogues */
+.catalogue h2 { color: var(--fg); font-size: 18px; margin: 6px 0 14px; }
+.catalogueFilters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.catalogueFilters > label { display: grid; gap: 4px; color: var(--dim); min-width: 0; }
+.catalogueQuery { flex: 1 1 220px; }
+.catalogueFilters select { max-width: 100%; color: var(--fg); }
+.catalogueFilters input { width: 100%; color: var(--fg); }
+.catalogueRange {
+  display: grid;
+  grid-template-columns: minmax(0, 70px) auto minmax(0, 70px);
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  color: var(--dim);
+}
+.catalogueRange legend { margin-bottom: 4px; padding: 0; }
+.catalogueRange input { padding-inline: 6px; min-width: 0; }
+.catalogueList, .catalogueStats { table-layout: fixed; }
+.catalogue :is(th, td, .tag, .chip, .mapBtn) { white-space: normal; overflow-wrap: anywhere; }
+.catalogue :is(th, td) { padding: 7px 8px; }
+.catalogue .detailRow > td { padding: 0 0 7px; }
+.catalogue .tableWrap { scrollbar-gutter: stable; }
+.catalogue small { display: block; font-size: 11px; color: var(--dim); }
+.equipmentList col:nth-child(1) { width: 24%; }
+.equipmentList col:nth-child(2) { width: 19%; }
+.equipmentList col:nth-child(3), .equipmentList col:nth-child(5) { width: 12%; }
+.equipmentList col:nth-child(4) { width: 8%; }
+.equipmentList col:nth-child(6) { width: 10%; }
+.questList col:nth-child(1) { width: 33%; }
+.questList col:nth-child(2) { width: 20%; }
+.questList col:nth-child(3) { width: 12%; }
+.questList col:nth-child(4) { width: 23%; }
+.catalogueToggle {
+  display: block;
+  max-width: 100%;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  font-weight: 700;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.catalogueToggle:hover { text-decoration: underline; }
+.catalogue .chipRow { gap: 4px; margin-top: 0; }
+.catalogue :is(.mapBtn, .chip) { max-width: 100%; }
+.catalogue .chip { display: inline-block; }
+.catalogueDetail { overflow-wrap: anywhere; overflow-anchor: none; }
+.catalogueDetail .chipRow { margin-top: 5px; }
+.catalogueDetail h3 { font-size: 13px; margin: 14px 0 5px; }
+.catalogueDetail h4 { font-size: 12px; margin: 9px 0 2px; color: var(--dim); }
+.catalogueDetail p { white-space: pre-line; margin: 5px 0; }
+.catalogueDetail :is(ul, ol) { margin: 3px 0 7px; padding-left: 22px; }
+.catalogueStats th { position: static; }
+.catalogueStats tr { cursor: inherit; }
+.catalogueStats td { font-variant-numeric: tabular-nums; }
+.catalogueStats .chipRow { margin: 0; }
+.catalogueStats th:last-child { width: 34%; }
+.gearStats th:nth-child(2) { width: 10%; }
+.questStats th:last-child { width: 39%; }
+.questReward + .questReward { margin-top: 7px; }
+.catalogueDetail .catalogueSources { list-style: none; padding: 0; }
+.catalogueSources li { display: flex; flex-wrap: wrap; gap: 5px 8px; align-items: center; padding: 4px 0; }
+.catalogueSources small { display: inline; }
+.cataloguePager:not([hidden]) { display: flex; gap: 10px; align-items: center; justify-content: center; margin-top: 10px; }
+.cataloguePager button:disabled { opacity: .45; cursor: default; }
+.iconLabel { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; min-width: 0; }
+.iconLabel > :last-child { min-width: 0; overflow-wrap: anywhere; }
+.itemIcon, .jobIcon {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  overflow: hidden;
+  width: 36px;
+  height: 36px;
+  line-height: 1;
+  border: 1px solid #454956;
+  border-radius: 7px;
+  background: radial-gradient(ellipse at 50% 30%, #282d38, #13151b 76%);
+  box-shadow: inset 0 0 0 1px #171b23;
+}
+.itemIconLg { width: 48px; height: 48px; border-radius: 9px; }
+.itemIconSm { width: 24px; height: 24px; border-radius: 5px; }
+.jobIcon { width: 18px; height: 18px; border-radius: 4px; }
+.itemIcon img, .jobIcon img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.itemIcon img[hidden], .jobIcon img[hidden] { display: none; }
+.iconUnavailable::after { content: ""; width: 32%; height: 32%; border: 1px solid #727b8a; border-radius: 3px; transform: rotate(45deg); opacity: .65; }
+.jobBadges { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
+.jobBadges:empty { display: none; }
+.catalogueSub { display: block; margin-top: 2px; color: var(--dim); font-weight: 400; }
+.questOriginal { color: var(--dim); }
+.questOriginal summary { cursor: pointer; }
+.catalogueFilters .questSpawnCheck { display: inline-flex; align-items: center; gap: 6px; }
+.questSpawnCheck input { width: auto; margin: 0; accent-color: var(--accent); }
+.nativeQuestGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  gap: 10px;
+}
+.serverQuestCard {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel2);
+  overflow-wrap: anywhere;
+}
+.serverQuestCard header { font-size: 14px; line-height: 1.4; }
+.serverQuestCard p { margin: 0; }
+.serverQuestArea, .serverQuestTarget { min-width: 0; font-size: 12px; }
+.serverQuestTarget { display: flex; flex-wrap: wrap; gap: 5px; }
+.serverQuestTarget .catalogueSub { display: inline; }
+.serverQuestRewards { display: flex; flex-wrap: wrap; gap: 4px 9px; font-size: 12px; color: var(--dim); }
+.serverQuestRewards b { color: var(--fg); font-variant-numeric: tabular-nums; }
+.nativeQuestMore:not([hidden]) { display: block; margin: 10px auto 0; }
+@media (max-width: 900px) {
+  .catalogue :is(th, td) { padding-inline: 5px; }
+  .catalogue .catalogueDetail { margin-inline: 5px; padding-inline: 8px; }
+  .catalogue .tag, .catalogue .chip { padding-inline: 4px; }
+  .equipmentList .iconLabel { gap: 4px; }
+}
+@media (max-width: 520px) {
+  .catalogue.wrap { padding-inline: 8px; }
+  .catalogue :is(th, td) { font-size: 11px; padding-inline: 3px; }
+  .catalogueStats th:last-child { width: 28%; }
+  .equipmentList .iconLabel { align-items: flex-start; flex-direction: column; }
+}
 
 .detailRow { cursor: default !important; }
 .detailRow:hover { background: transparent !important; }

@@ -11,6 +11,7 @@ const limit = 15 * 1024 * 1024
 const serverKeys = ['revival', 'rising', 'legacy']
 const expectedVariants = { revival: 4, rising: 2, legacy: 3 }
 const pngSignature = '89504e470d0a1a0a'
+const machinePath = /[A-Z]:[\\/]+(?:Users|gemini|codex)[\\/]+|\.dsh[\\/]+plugins/i
 
 function readFile(name) {
   const file = path.join(site, name)
@@ -22,6 +23,21 @@ function readFile(name) {
 
 function readData(name) {
   return JSON.parse(readFile(`data/${name}.json`).toString('utf8'))
+}
+
+function checkStaticSizes(dir = site) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      checkStaticSizes(file)
+    } else {
+      const { size } = fs.statSync(file)
+      assert(size > 0 && size < limit, `Invalid static size for ${path.relative(site, file)}: ${size}`)
+      if (/\.(?:json|js|html|css|txt)$/.test(file) || entry.name === '_headers') {
+        assert(!machinePath.test(fs.readFileSync(file, 'utf8')), `Machine path leaked in ${path.relative(site, file)}`)
+      }
+    }
+  }
 }
 
 function count(obj) {
@@ -122,7 +138,173 @@ function checkMap(mapMeta) {
   console.log(`  ok  entrance grid benchmarks: ${benchmarks.map(([sid, , , xy]) => `${sid}=[${xy}]`).join(', ')}`)
 }
 
+function checkLocalization(meta, equipment, skills, quests, mapMeta) {
+  const dict = require('../data/zh-dict.json')
+  const types = ['enemy', 'spot', 'stage', 'item', 'npc']
+  assert(types.every((type) => count(dict[type]) >= 350), 'Missing online glossary dictionaries')
+  assert(dict.sources?.glossary.endsWith('/glossary.md'), 'Missing glossary provenance')
+  assert.deepEqual(meta.terms, dict.terms, 'Stale glossary in index')
+  assert.deepEqual(equipment.jobLabels, dict.terms.jobs, 'Equipment glossary jobs')
+  assert.deepEqual(Object.fromEntries(skills.jobs.map(({ key, zh }) => [key, zh])), dict.terms.jobs, 'Skill glossary jobs')
+  const { system, jobs } = dict.terms
+  for (const [text, expected] of [[jobs.fighter, '战士'], [jobs.spirit_lancer, '灵枪手'],
+    [system.bloodOrb, '血珠'], [system.bitterblack, '黑咒迷宫'], [system.transmog, '外观幻化']]) {
+    const folded = Array.from(text, (char) => meta.charMap[char] || char).join('')
+    assert.equal(folded, expected, `Simplified lookup for ${text}`)
+  }
+  assert.equal(dict.spot['ボルド鉱山'], `${system.volden}礦山`)
+  assert.equal(dict.stage['英霊眠りし道'], system.epitaphRoad)
+  assert.equal(quests.areaLabels.MysreeForest, system.mysree)
+  assert(mapMeta.continentTree.some(({ continent }) => continent === system.bitterblack), 'Missing glossary map region')
+  const formal = { 200: system.temple, 201: '謁見之庁', 202: '工房', 203: '港洞', 307: '民宅' }
+  for (const [number, name] of Object.entries(formal)) {
+    const [stage, mapping] = Object.entries(mapMeta.stageToBlock).find(([, { stageNo }]) => stageNo === number) || []
+    assert.equal(meta.stages[stage]?.zh, name, `Formal location name for stage number ${number}`)
+    assert.equal(mapMeta.blocks[mapping?.block]?.name_zh, name, `Formal block name for stage number ${number}`)
+  }
+  const store = readFile('js/store.js').toString('utf8')
+  for (const [key, label] of [[1, '金幣'], [2, 'R點 (RP)'], [3, '血珠 (BO)'], [9, '高階血珠 (HO)'], [15, '銀龍印'], [16, '紅龍印']]) {
+    assert(store.includes(`${key}: "${label}"`), `Wallet #${key} glossary label`)
+  }
+  console.log(`  ok  GitHub lexicon: ${types.map((key) => `${key}=${count(dict[key])}`).join(', ')}, glossary jobs, wallets and simplified search`)
+}
+
+function checkCatalogues(meta, equipment, quests, craft, mapMeta, legacyQuestPack) {
+  const jobs = ['fighter', 'warrior', 'hunter', 'priest', 'shield_sage', 'sorcerer', 'seeker',
+    'element_archer', 'alchemist', 'spirit_lancer', 'high_scepter']
+  assert.deepEqual(Object.keys(equipment.jobLabels).sort(), jobs.sort(), 'Equipment job labels')
+  assert.deepEqual([...equipment.jobIcons].sort(), jobs.map((key) => key.replace(/_/g, '')).sort(), 'Job icon coverage')
+  assert(Object.values(equipment.jobLabels).every((label) => /[\p{Script=Han}]/u.test(label)), 'Missing Chinese job labels')
+  assert(equipment.source.reference.includes('pacampbell/ddon-reference') && equipment.capturedAt, 'Missing equipment provenance')
+  const groups = new Set()
+  const tiers = new Set()
+  let weapons = 0
+  let armors = 0
+  let icons = 0
+  for (const item of equipment.items) {
+    assert(/^[1-9]\d*$/.test(item.id) && !groups.has(item.id), `Invalid equipment group ${item.id}`)
+    groups.add(item.id)
+    if (item.kind === 'weapon') {
+      weapons++
+      assert(['main', 'sub'].includes(item.slot), `Invalid weapon slot for ${item.id}`)
+    } else {
+      assert(item.kind === 'armor', `Invalid equipment kind for ${item.id}`)
+      armors++
+    }
+    assert(equipment.slotLabels[item.slot] && equipment.catLabels[item.cat] && item.nameEn, `Missing labels for ${item.id}`)
+    assert(Array.isArray(item.jobs) && item.jobs.length && new Set(item.jobs).size === item.jobs.length &&
+      item.jobs.every((job) => Object.hasOwn(equipment.jobLabels, job)), `Invalid jobs for ${item.id}`)
+    assert(Array.isArray(item.tiers) && item.tiers.length && item.tiers.length <= 5, `Missing or duplicate tiers for ${item.id}`)
+    if (item.iconId != null) {
+      assert(Number.isSafeInteger(item.iconId) && item.iconId > 0 && item.iconId < 1000000 &&
+        item.icon?.[0] === item.iconId, `Invalid icon ID for ${item.id}`)
+      icons++
+    }
+    let previous = -1
+    for (const tier of item.tiers) {
+      assert(/^[1-9]\d*$/.test(tier.id) && !tiers.has(tier.id), `Duplicate or invalid item ID ${tier.id}`)
+      tiers.add(tier.id)
+      assert.equal(craft.starBase[tier.id] || tier.id, item.id, `Wrong tier group for ${tier.id}`)
+      assert(Number.isInteger(tier.q) && tier.q > previous && tier.q <= 4, `Invalid star order for ${item.id}`)
+      previous = tier.q
+      assert(['ir', 'atk', 'matk', 'def', 'mdef', 'w'].every((key) => Number.isFinite(tier[key])),
+        `Invalid stats for ${tier.id}`)
+      assert(['lv', 'crest'].every((key) => tier[key] === null || Number.isFinite(tier[key])), `Invalid tier fields for ${tier.id}`)
+      assert(Array.isArray(tier.params) && tier.params.every(([key, value]) =>
+        Object.hasOwn(equipment.paramLabels, key) && (Number.isFinite(value) || (Array.isArray(value) && value.every(Number.isFinite)))),
+      `Invalid parameters for ${tier.id}`)
+    }
+  }
+  assert(weapons >= 1000 && armors >= 1500, 'Equipment catalogue incomplete')
+  assert(icons >= equipment.items.length * 0.95 && equipment.source.icons, 'Equipment large icon coverage below 95%')
+  assert(equipment.items.some((item) => item.tiers.length === 5), 'Missing complete equipment growth chains')
+  assert(quests.capturedAt && quests.source.includes('pacampbell/ddon-reference'), 'Missing quest provenance')
+  const types = { main: 0, world: 0, personal: 0 }
+  const questKeys = new Set()
+  let variants = 0
+  let rewards = 0
+  let localizedNpcs = 0
+  let linkedQuests = 0
+  const chinese = { nameZh: 0, descZh: 0, stepsZh: 0 }
+  const hasHan = (value) => /\p{Script=Han}/u.test(value)
+  const normalizeArea = (value) => value?.replace('Plataeu', 'Plateau').replace('BloodbaneIsland', 'BloodbaneIsle')
+  const spawnCounts = new Map()
+  for (const [, stage, , , , , , , questId, area] of legacyQuestPack.spawns) {
+    const key = `${questId}/${normalizeArea(area)}/${stage}`
+    spawnCounts.set(key, (spawnCounts.get(key) || 0) + 1)
+  }
+  for (const quest of quests.quests) {
+    assert(Object.hasOwn(types, quest.type) && quests.typeLabels[quest.type], `Unknown quest type for ${quest.id}`)
+    const key = `${quest.type}/${quest.group}/${quest.id}`
+    assert(/^[1-9]\d*$/.test(quest.id) && !questKeys.has(key) && quest.name &&
+      quests.groupLabels[quest.group] === quest.groupLabel && quest.groupLabel, `Invalid quest ${key}`)
+    questKeys.add(key)
+    types[quest.type]++
+    assert(typeof quest.nameZh === 'string' && typeof quest.descZh === 'string' &&
+      Array.isArray(quest.stepsZh) && quest.stepsZh.every((step) => typeof step === 'string'), `Invalid localized fields for ${key}`)
+    if (hasHan(quest.nameZh)) chinese.nameZh++
+    if (hasHan(quest.descZh)) chinese.descZh++
+    if (quest.stepsZh.some(hasHan)) chinese.stepsZh++
+    assert(Array.isArray(quest.legacyQuestSpawns), `Missing Legacy quest spawn list for ${key}`)
+    if (quest.legacyQuestSpawns.length) linkedQuests++
+    for (const [stage, total] of quest.legacyQuestSpawns) {
+      assert(quest.type === 'world' && mapMeta.stageToBlock[stage] &&
+        spawnCounts.get(`${quest.id}/${normalizeArea(quest.area)}/${stage}`) === total, `Invalid Legacy map association for ${key}`)
+    }
+    assert(quest.npc && ['id', 'name', 'zh', 'stageId', 'stageName'].every((field) => Object.hasOwn(quest.npc, field)),
+      `Invalid NPC for ${key}`)
+    if (quest.npc.zh) localizedNpcs++
+    assert(Array.isArray(quest.variants) && quest.variants.length, `Missing variants for ${key}`)
+    for (const variant of quest.variants) {
+      variants++
+      assert(['lv', 'minIr', 'xp', 'gold', 'rift', 'ap', 'jp', 'pp'].every((field) => Number.isFinite(variant[field])) &&
+        typeof variant.bounty === 'boolean' && Array.isArray(variant.rewards), `Invalid variant for ${key}`)
+      for (const reward of variant.rewards) {
+        assert(reward.type && Array.isArray(reward.pools), `Invalid reward for ${key}`)
+        for (const pool of reward.pools) {
+          assert(Array.isArray(pool), `Invalid reward pool for ${key}`)
+          for (const { id, name, amount } of pool) {
+            assert((id === null || /^[1-9]\d*$/.test(id)) && typeof name === 'string' &&
+              (amount === null || Number.isFinite(amount)), `Invalid reward item for ${key}`)
+            rewards++
+          }
+        }
+      }
+    }
+  }
+  assert(quests.quests.length >= 400 && Object.values(types).every((total) => total > 0) &&
+    rewards > 0 && localizedNpcs > 0, 'Quest catalogue incomplete')
+  assert(quests.quests.length >= 819 && Object.values(chinese).every((total) => total >= quests.quests.length * 0.95),
+    'Quest localization or all-season coverage below threshold')
+  const { revival, rising, legacy } = quests.serverData || {}
+  assert(revival?.lightQuests?.length && rising?.worldFlags?.length && legacy?.boardQuests?.length && linkedQuests,
+    'Missing native quest data or Legacy map links')
+  assert(revival.lightQuests.every((row) => row.board_id && row.areaZh && mapMeta.stageToBlock[row.stageId] &&
+    (row.max_level === null || Number.isFinite(row.max_level)) && Number.isFinite(row.min_quests) &&
+    Number.isFinite(row.max_quests) && row.min_quests <= row.max_quests && typeof row.allow_area_orders === 'boolean'),
+  'Invalid Revival board configuration')
+  assert(rising.worldFlags.every((row) => row.name && row.season && Number.isInteger(row.flagNo) &&
+    Number.isInteger(row.questNo) && (!row.block || mapMeta.stageToBlock[row.stageId]?.block === row.block) &&
+    (!row.chapter || quests.groupLabels[row.chapter]) &&
+    (!row.questId || quests.quests.some((quest) => quest.id === row.questId && quest.group === row.questGroup))),
+  'Invalid Rising flag')
+  assert(legacy.capturedAt && legacy.boardQuests.every((row) => row.quest_name && row.target_name &&
+    ['level', 'count', 'reward_xp', 'reward_g', 'reward_r', 'reward_ap'].every((key) => Number.isFinite(row[key]))),
+  'Invalid Legacy board quest')
+  const questBytes = readFile('data/quests.json').length
+  assert(questBytes < 3.5 * 1024 * 1024 &&
+    fs.statSync(path.join(root, 'src', 'servers', 'quests.json')).size === questBytes, 'Invalid quest snapshot size')
+  assert.deepEqual(meta.phase2Counts, { weapons, armors, quests: quests.quests.length }, 'Phase 2 counts')
+  console.log(`  ok  equipment: ${weapons} weapons, ${armors} armors, ${tiers.size} tiers, ${jobs.length} jobs`)
+  console.log(`  ok  quests: ${quests.quests.length} (${types.main} main, ${types.world} world, ${types.personal} personal), ${variants} variants, ${rewards} reward entries, ${localizedNpcs} localized NPCs`)
+  const coverage = (found, total) => `${found}/${total} (${(found / total * 100).toFixed(2)}%)`
+  console.log(`  ok  equipment icons: ${coverage(icons, equipment.items.length)}, 11 job icons`)
+  console.log(`  ok  quest Chinese: ${Object.entries(chinese).map(([key, n]) => `${key}=${coverage(n, quests.quests.length)}`).join(', ')}`)
+  console.log(`  ok  native quests: Revival=${revival.lightQuests.length}, Rising=${rising.worldFlags.length}, Legacy=${legacy.boardQuests.length}, Legacy linked=${linkedQuests}; quests.json=${questBytes} bytes`)
+}
+
 function main() {
+  checkStaticSizes()
   const html = readFile('index.html').toString('utf8')
   assert(html.includes('./styles.css') && html.includes('./js/app.js'), 'Missing stylesheet or module entry point')
   readFile('styles.css')
@@ -135,7 +317,8 @@ function main() {
   const jsDir = path.join(root, 'web', 'js')
   const modules = fs.readdirSync(jsDir).filter((name) => name.endsWith('.js')).sort()
   const builtModules = fs.readdirSync(path.join(site, 'js')).filter((name) => name.endsWith('.js')).sort()
-  assert(modules.includes('app.js'))
+  assert(modules.length === 12 && ['app.js', 'weapons-view.js', 'armors-view.js', 'quests-view.js'].every((name) =>
+    modules.includes(name)), 'Expected 12 frontend modules including the Phase 2 views')
   assert.deepEqual(builtModules, modules, 'Missing or stale frontend modules')
   for (const name of builtModules) {
     const file = `js/${name}`
@@ -144,12 +327,13 @@ function main() {
   }
   console.log(`  ok  static files, 2 PNGs and ${builtModules.length} browser ES modules`)
 
-  const meta = readData('meta')
-  const packs = Object.fromEntries(serverKeys.map((key) => [key, readData(`server-${key}`)]))
-  const craft = readData('craft')
-  const mapMeta = readData('map-meta')
-  const skills = readData('skills')
-  console.log('  ok  7 JSON packages parse and each is smaller than 15 MiB')
+  const names = ['meta', ...serverKeys.map((key) => `server-${key}`), 'craft', 'map-meta', 'skills', 'equipment', 'quests']
+  const files = fs.readdirSync(path.join(site, 'data')).sort()
+  assert.deepEqual(files, names.map((name) => `${name}.json`).sort(), 'Expected nine JSON packages')
+  const packages = Object.fromEntries(names.map((name) => [name, readData(name)]))
+  const { meta, craft, skills, equipment, quests, 'map-meta': mapMeta } = packages
+  const packs = Object.fromEntries(serverKeys.map((key) => [key, packages[`server-${key}`]]))
+  console.log('  ok  9 JSON packages parse and all static files are smaller than 15 MiB')
   checkServers(meta, packs)
   assert(count(meta.charMap) > 100, 'Missing charMap entries')
   assert(craft.craft.length > 1000 && count(craft.starOf) > 5000, 'Craft data incomplete')
@@ -158,27 +342,32 @@ function main() {
   assert(skills.jobs.length === 11 && skills.jobs.every((job) => job.summaryRows?.length > 0), 'Skill tables incomplete')
   console.log(`  ok  charMap=${count(meta.charMap)}, craft=${craft.craft.length}, legacyCraft=${craft.legacyCraft.length}, starOf=${count(craft.starOf)}, categories=${count(craft.categoryNames)}, jobs=${skills.jobs.length}`)
   checkMap(mapMeta)
+  checkLocalization(meta, equipment, skills, quests, mapMeta)
+  checkCatalogues(meta, equipment, quests, craft, mapMeta, packs.legacy.mapSpawns.quest)
 
   const workerFile = path.join(root, 'worker', 'index.js')
   const worker = fs.readFileSync(workerFile, 'utf8')
-  for (const route of ['/api/revival', '/api/legacy', '/api/rising', '/api/news', '/api/map-asset/']) {
+  for (const route of ['/api/revival', '/api/legacy', '/api/rising', '/api/news', '/api/map-asset/', '/api/legacy-boardquests']) {
     assert(worker.includes(route), `Worker is missing ${route}`)
+  }
+  for (const prefix of [String.raw`images\/icons\/`, String.raw`images\/icon-job_`]) {
+    assert(worker.includes(prefix), `Worker asset allowlist is missing ${prefix}`)
   }
   checkSyntax(workerFile)
   const scan = [
-    'scripts/sync-data.mjs', 'scripts/lib/sources.mjs', 'build/make-web.js', 'build/web-check.js',
+    'scripts/sync-data.mjs', 'scripts/lib/sources.mjs', 'scripts/lib/catalogues.mjs', 'scripts/lib/translations.mjs',
+    'build/make-web.js', 'build/web-check.js',
     'worker/index.js', ...modules.map((name) => `web/js/${name}`),
   ]
-  const localPath = /C:[\\/]+Users[\\/]|\.dsh[\\/]+plugins/i
   const coordinateOutput = /(?:\b[xy][ \t]*[:：]|\bXY\b|坐标|\b(?:coords?|toPx|toLatLng)\b|\.xy\b)/iu
   for (const file of scan) {
     const code = fs.readFileSync(path.join(root, file), 'utf8')
-    assert(!localPath.test(code), `Machine path leaked in ${file}`)
+    assert(!machinePath.test(code), `Machine path leaked in ${file}`)
     if (['web/js/enemies-view.js', 'web/js/materials-view.js'].includes(file)) {
       assert(!coordinateOutput.test(code), `Coordinate output in ${file}`)
     }
   }
-  console.log(`  ok  Worker syntax and 5 routes, no machine paths in ${scan.length} sources, no text XY output in enemies/materials`)
+  console.log(`  ok  Worker syntax, 6 routes and icon allowlist, no machine paths in ${scan.length} sources, no text XY output in enemies/materials`)
 }
 
 try {

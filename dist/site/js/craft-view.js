@@ -1,13 +1,15 @@
-import { buildHash, esc, foldText, itemDisplay, loadCraft } from "./store.js";
+import { buildHash, equipIconHtml, equipmentAttributeLink, esc, foldText, itemDisplay, loadCraft, loadEquipment } from "./store.js";
 
-export async function renderCraftView(root, meta, serverKey, navigate) {
+export async function renderCraftView(root, meta, serverKey, query, navigate) {
   const srvInfo = meta.servers?.[serverKey];
   if (!srvInfo) {
     navigate("#/");
     return;
   }
 
-  const craft = await loadCraft();
+  const [craft, equipment] = await Promise.all([loadCraft(), loadEquipment()]);
+  if (!root.isConnected) return;
+  const gearIcon = (id) => equipment.byId.has(String(id)) ? equipIconHtml(equipment.byId.get(String(id)), 24) : "";
   const catNames = craft.categoryNames || {};
   const hasLegacyCraft =
     serverKey === "legacy" && Array.isArray(craft.legacyCraft) && craft.legacyCraft.length > 0;
@@ -19,9 +21,10 @@ export async function renderCraftView(root, meta, serverKey, navigate) {
       : `当前显示 <b>DDON Revival 参考合成与强化配方</b>（${esc(srvInfo.label)} 未公开独立配方表，仅供参考）。`;
 
   const state = {
-    tab: "craft",
+    tab: query.get("tab") === "gradeup" ? "gradeup" : "craft",
     cat: "all",
-    q: "",
+    q: query.get("q") || "",
+    open: query.get("open") || "",
     limit: 260,
   };
 
@@ -38,8 +41,8 @@ export async function renderCraftView(root, meta, serverKey, navigate) {
         <div style="font-size:17px;font-weight:700">${esc(srvInfo.label)} · 合成与强化配方</div>
         <span class="spacer"></span>
         <div class="pills" style="margin:0" id="crTabs">
-          <button type="button" class="pill on" data-ctab="craft">合成配方 (${activeCraft.length})</button>
-          <button type="button" class="pill" data-ctab="gradeup">强化配方 (${craft.gradeup?.length || 0})</button>
+          <button type="button" class="pill ${state.tab === "craft" ? "on" : ""}" data-ctab="craft">合成配方 (${activeCraft.length})</button>
+          <button type="button" class="pill ${state.tab === "gradeup" ? "on" : ""}" data-ctab="gradeup">强化配方 (${craft.gradeup?.length || 0})</button>
         </div>
       </div>
       <div class="cardSub" style="margin-top:6px">${craftNote}</div>
@@ -65,6 +68,13 @@ export async function renderCraftView(root, meta, serverKey, navigate) {
   const tbody = root.querySelector("#crTbody");
   const metaEl = root.querySelector("#crMeta");
   const moreEl = root.querySelector("#crMoreRow");
+  const input = root.querySelector("#crQuery");
+  input.value = state.q || state.open;
+
+  function clearRecipeTarget() {
+    if (state.open) input.value = state.q;
+    state.open = "";
+  }
 
   function renderCategories(list) {
     const counts = {};
@@ -90,9 +100,14 @@ export async function renderCraftView(root, meta, serverKey, navigate) {
     return mats
       .map(([mid, num]) => {
         const it = getItem(mid);
-        return `<a class="chip" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: it.label, open: mid }))}">${esc(it.label)} <b>×${num}</b></a>`;
+        return `<a class="chip iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: it.label, open: mid }))}">${gearIcon(mid)}<span>${esc(it.label)} <b>×${num}</b></span></a>`;
       })
       .join(" ");
+  }
+
+  function gearLink(id) {
+    const link = equipmentAttributeLink(equipment, serverKey, id);
+    return link ? `<div class="chipRow">${link}</div>` : "";
   }
 
   function renderTable() {
@@ -103,11 +118,12 @@ export async function renderCraftView(root, meta, serverKey, navigate) {
     const filtered = [];
     for (const r of list) {
       if (state.cat !== "all" && String(r.c) !== state.cat) continue;
+      if (state.open && (state.tab === "craft" ? r.id !== state.open : r.f !== state.open && r.t !== state.open)) continue;
       if (q) {
         const parts =
           state.tab === "craft"
-            ? [getItem(r.id).label, getItem(r.id).jaLabel]
-            : [getItem(r.f).label, getItem(r.t).label, getItem(r.t).jaLabel];
+            ? [r.id, getItem(r.id).label, getItem(r.id).jaLabel, getItem(r.id).en]
+            : [r.f, r.t, getItem(r.f).label, getItem(r.t).label, getItem(r.t).jaLabel, getItem(r.t).en];
         for (const [mid] of r.m || []) parts.push(getItem(mid).label);
         if (!foldText(parts.join(" "), meta.charMap).includes(q)) continue;
       }
@@ -128,7 +144,7 @@ export async function renderCraftView(root, meta, serverKey, navigate) {
                 return `
                   <tr>
                     <td><span class="tag">${esc(catNames[r.c] || r.c)}</span></td>
-                    <td><a href="${esc(buildHash(`/s/${serverKey}/materials`, { q: it.label, open: r.id }))}"><b>${esc(it.label)}</b></a></td>
+                    <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: it.label, open: r.id }))}">${gearIcon(r.id)}<b>${esc(it.label)}</b></a>${gearLink(r.id)}</td>
                     <td class="num">${r.n || 1}</td>
                     <td><div class="chipRow" style="margin:0">${matLinks(r.m)}</div></td>
                     <td class="num">${r.t == null ? "—" : `${r.t}s`}</td>
@@ -149,8 +165,8 @@ export async function renderCraftView(root, meta, serverKey, navigate) {
                 return `
                   <tr>
                     <td><span class="tag">${esc(catNames[r.c] || r.c)}</span></td>
-                    <td><a href="${esc(buildHash(`/s/${serverKey}/materials`, { q: fromIt.label, open: r.f }))}">${esc(fromIt.label)}</a></td>
-                    <td><a href="${esc(buildHash(`/s/${serverKey}/materials`, { q: toIt.label, open: r.t }))}"><b>${esc(toIt.label)}</b></a></td>
+                    <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: fromIt.label, open: r.f }))}">${gearIcon(r.f)}<span>${esc(fromIt.label)}</span></a></td>
+                    <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: toIt.label, open: r.t }))}">${gearIcon(r.t)}<b>${esc(toIt.label)}</b></a>${gearLink(r.t)}</td>
                     <td><div class="chipRow" style="margin:0">${matLinks(r.m)}</div></td>
                     <td class="num">${r.cost == null ? "—" : r.cost}</td>
                   </tr>`;
@@ -172,6 +188,7 @@ export async function renderCraftView(root, meta, serverKey, navigate) {
   root.querySelector("#crTabs")?.addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-ctab]");
     if (!btn) return;
+    clearRecipeTarget();
     state.tab = btn.getAttribute("data-ctab");
     state.cat = "all";
     state.limit = 260;
@@ -184,12 +201,14 @@ export async function renderCraftView(root, meta, serverKey, navigate) {
   catsHost.addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-ccat]");
     if (!btn) return;
+    clearRecipeTarget();
     state.cat = btn.getAttribute("data-ccat");
     state.limit = 260;
     renderTable();
   });
 
-  root.querySelector("#crQuery")?.addEventListener("input", (ev) => {
+  input.addEventListener("input", (ev) => {
+    state.open = "";
     state.q = ev.target.value;
     state.limit = 260;
     renderTable();

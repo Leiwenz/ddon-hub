@@ -2,6 +2,7 @@
  * Cloudflare Worker 边缘代理脚本：
  *   - GET /api/revival     : 代理 DDON Revival 在线人数（绕过 CORS 限制，缓存 20s）
  *   - GET /api/legacy      : 代理 LegacyDDON 世界状态（GET only，缓存 20s）
+ *   - GET /api/legacy-boardquests : 代理 LegacyDDON 实时布告栏（边缘缓存 60s）
  *   - GET /api/rising      : 代理 Dogma Rising 在线人数（缓存 20s）
  *   - GET /api/news        : 实时抓取 Revival 与 Legacy 官方公告（缓存 300s）
  *   - GET /api/map-asset/* : 边缘代理与缓存地图底图、图标及刷怪点坐标 JSON（缓存 24h）
@@ -11,10 +12,12 @@
 
 const REVIVAL_STATUS_URL = 'https://api.ddon.org/api/channel-status'
 const LEGACY_STATUS_URL = 'https://legacyddon.com/rpc/status'
+const LEGACY_BOARD_URL = 'https://legacyddon.com/rpc/light-quests'
 const RISING_STATUS_URL = 'https://dogmarising.netlify.app/.netlify/functions/status'
 const MAP_ASSET_RAW_BASE = 'https://raw.githubusercontent.com/edelarrow/ddo-map-viewer-normal-channels/main/'
 const MAP_ASSET_ALLOW_RE =
-  /^(images\/maps\/[a-zA-Z0-9_.-]+\.png|images\/icons\/(?:small|large)\/[a-zA-Z0-9_.-]+\.png|images\/icon-job_[a-zA-Z0-9_.-]+\.png|resources\/(?:enemyPositions\/[a-zA-Z0-9_.-]+\.json|poi-icons\/[a-zA-Z0-9_.-]+\.png|[a-zA-Z0-9_.-]+\.json))$/
+  /^(?:images\/maps\/[a-zA-Z0-9_.-]+\.(?:png|webp|jpg)|images\/icons\/(?:large|small)\/ii\d{6}\.png|images\/icon-job_[a-z]+\.png|resources\/(?:enemyPositions\/\d+\.json|poi-icons\/[a-zA-Z0-9_.-]+\.png|[a-zA-Z0-9_.-]+\.json))$/
+const ASSET_TYPES = { png: 'image/png', webp: 'image/webp', jpg: 'image/jpeg', json: 'application/json; charset=utf-8' }
 
 const NEWS_SOURCES = [
   { id: 'revival', label: 'DDON Revival', url: 'https://live.ddon.org/' },
@@ -256,6 +259,38 @@ async function handleNews() {
   )
 }
 
+async function handleLegacyBoard(request) {
+  const headers = {
+    'access-control-allow-origin': '*',
+    'cache-control': 'no-store',
+  }
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: { ...headers, 'access-control-allow-methods': 'GET, OPTIONS' } })
+  }
+  headers['content-type'] = 'application/json; charset=utf-8'
+  if (request.method !== 'GET') {
+    return new Response(JSON.stringify({ ok: false, error: 'Method not allowed' }), {
+      status: 405, headers: { ...headers, allow: 'GET, OPTIONS' },
+    })
+  }
+  try {
+    const res = await fetch(LEGACY_BOARD_URL, {
+      headers: { accept: 'application/json', 'user-agent': UA },
+      cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 60, '300-599': -1 } },
+      signal: AbortSignal.timeout(10000),
+    })
+    if (!res.ok) throw new Error(`LegacyDDON HTTP ${res.status}`)
+    const quests = await res.json()
+    if (!Array.isArray(quests) || quests.some((row) => !Number.isSafeInteger(row?.variant_id) ||
+      typeof row.quest_name !== 'string' || typeof row.target_name !== 'string')) {
+      throw new Error('Invalid LegacyDDON board payload')
+    }
+    return new Response(JSON.stringify({ ok: true, fetchedAt: new Date().toISOString(), quests }), { headers })
+  } catch (err) {
+    return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), { status: 502, headers })
+  }
+}
+
 async function handleMapAsset(subpath) {
   let clean = ''
   try {
@@ -275,7 +310,7 @@ async function handleMapAsset(subpath) {
     if (!res.ok) {
       return new Response(`upstream HTTP ${res.status}`, { status: res.status === 404 ? 404 : 502 })
     }
-    const contentType = clean.endsWith('.png') ? 'image/png' : 'application/json; charset=utf-8'
+    const contentType = ASSET_TYPES[clean.split('.').at(-1)]
     return new Response(res.body, {
       status: 200,
       headers: {
@@ -293,6 +328,7 @@ export default {
     const url = new URL(request.url)
     if (url.pathname === '/api/revival') return handleRevival()
     if (url.pathname === '/api/legacy') return handleLegacy()
+    if (url.pathname === '/api/legacy-boardquests') return handleLegacyBoard(request)
     if (url.pathname === '/api/rising') return handleRising()
     if (url.pathname === '/api/news') return handleNews()
     if (url.pathname.startsWith('/api/map-asset/')) {

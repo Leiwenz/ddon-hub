@@ -1,13 +1,17 @@
 import {
   buildHash,
   chanceText,
+  equipIconHtml,
+  equipmentAttributeLink,
   esc,
   foldText,
   itemDisplay,
   loadCraft,
+  loadEquipment,
   loadServerPack,
   monsterDisplayName,
   renderAnchored,
+  scrollToTableRow,
   stageDisplayName,
   walletLabel,
 } from "./store.js";
@@ -29,18 +33,22 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     return;
   }
 
-  const [pack, craft] = await Promise.all([loadServerPack(serverKey), loadCraft()]);
+  const [pack, craft, equipment] = await Promise.all([loadServerPack(serverKey), loadCraft(), loadEquipment()]);
+  if (!root.isConnected) return;
+  const gearIcon = (id) => equipment.byId.has(id) ? equipIconHtml(equipment.byId.get(id), 24) : "";
   const variants = srvInfo.variants || {};
   const variantEntries = Object.entries(variants);
   const hasVariants = variantEntries.length > 1;
 
   const variant = query.get("variant");
   const kind = query.get("kind");
+  const deepLinkId = query.get("open") || "";
   const state = {
     variant: Object.hasOwn(variants, variant) ? variant : "all",
     kind: Object.hasOwn(KIND_LABELS, kind) ? kind : "all",
     q: query.get("q") || "",
-    open: query.get("open") || "",
+    open: deepLinkId,
+    deepLink: Boolean(deepLinkId),
     limit: 240,
   };
 
@@ -77,10 +85,12 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
       gradeByItem.get(r.t).push(r);
       allIds.add(r.t);
     }
+    if (deepLinkId) allIds.add(deepLinkId);
 
     const list = [];
     for (const iid of allIds) {
       const disp = itemDisplay(meta, craft, iid);
+      if (iid === deepLinkId && disp.label === iid && query.get("q")) disp.label = query.get("q");
       const raw = srvItems[iid] || [];
       const rec = {
         drop: [],
@@ -121,9 +131,9 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         gradeup: rec.gradeup.length,
       };
       const kinds = Object.keys(counts).filter((k) => counts[k] > 0);
-      if (kinds.length === 0) continue;
+      if (kinds.length === 0 && iid !== deepLinkId) continue;
 
-      const textBits = [iid, disp.zh, disp.ja, disp.en];
+      const textBits = [iid, disp.label, disp.zh, disp.ja, disp.en];
       for (const d of dropEntries) {
         const md = monsterDisplayName(meta, d.m);
         textBits.push(md.zh, md.ja, md.en);
@@ -133,6 +143,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         textBits.push(sd.zh, sd.ja, sd.en);
       }
       for (const sh of rec.shop) {
+        textBits.push(walletLabel(sh.w));
         for (const o of sh.o || []) textBits.push(o.npc);
       }
       for (const ex of rec.exchange) {
@@ -322,7 +333,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
           const mats = (rc.m || [])
             .map((m) => `${itemDisplay(meta, craft, m[0]).label}×${m[1]}`)
             .join(" + ");
-          return `<span class="chip">${esc(mats || "无材料")}（产出×${rc.n || 1}${rc.cost ? `，${rc.cost} 金币` : ""}）${esc(entry.craftRefTag)}</span>`;
+          return `<span class="chip">${esc(mats || "无材料")}（产出×${rc.n || 1}${rc.cost ? `，${rc.cost} ${walletLabel(1)}` : ""}）${esc(entry.craftRefTag)}</span>`;
         })
         .join("");
       sections.push(
@@ -337,7 +348,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
             .map((m) => `${itemDisplay(meta, craft, m[0]).label}×${m[1]}`)
             .join(" + ");
           const from = itemDisplay(meta, craft, rg.f).label;
-          return `<span class="chip">由 ${esc(from)} 强化而来${mats ? ` ← ${esc(mats)}` : ""}${rg.cost ? `（${rg.cost} 金币）` : ""}${esc(entry.gradeRefTag)}</span>`;
+          return `<span class="chip">由 ${esc(from)} 强化而来${mats ? ` ← ${esc(mats)}` : ""}${rg.cost ? `（${rg.cost} ${walletLabel(1)}）` : ""}${esc(entry.gradeRefTag)}</span>`;
         })
         .join("");
       sections.push(
@@ -348,10 +359,11 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     return `
       <div class="detailBox">
         <div class="detailHeadBar">
-          <b>${esc(entry.disp.label)}</b>
+          <span class="iconLabel">${gearIcon(entry.id)}<b>${esc(entry.disp.label)}</b></span>
           <span class="cardSub">${esc(entry.disp.jaLabel || entry.disp.en || "")} · ID ${esc(entry.id)}</span>
+          ${equipmentAttributeLink(equipment, serverKey, entry.id)}
         </div>
-        ${sections.join("") || `<div class="empty">当前筛选条件下无记录</div>`}
+        ${sections.join("") || `<div class="empty">当前筛选条件下无来源记录</div>`}
       </div>
     `;
   }
@@ -361,10 +373,16 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     const want = state.kind;
 
     const filtered = index.filter((e) => {
+      if (state.deepLink && e.id === deepLinkId) return true;
+      if (!e.kinds.length) return false;
       if (want !== "all" && !e.kinds.includes(want)) return false;
       if (q && !e.searchText.includes(q)) return false;
       return true;
     });
+    if (state.deepLink) {
+      const target = filtered.findIndex((entry) => entry.id === deepLinkId);
+      if (target > 0) filtered.unshift(...filtered.splice(target, 1));
+    }
 
     const shown = filtered.slice(0, state.limit);
     metaEl.textContent = `筛出 ${filtered.length} / 共 ${index.length} 种物品（点击展开查看本服来源并跳转互动地图）`;
@@ -401,7 +419,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
 
       html += `
         <tr class="${open ? "on" : ""}" data-item-row="${esc(e.id)}">
-          <td><b>${esc(e.disp.label)}</b></td>
+          <td><span class="iconLabel">${gearIcon(e.id)}<b>${esc(e.disp.label)}</b></span></td>
           <td>${esc(e.disp.jaLabel)}</td>
           <td class="num">${activeCount}</td>
           <td>${esc(kindTags)}</td>
@@ -428,6 +446,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
   root.querySelector("#matVariants")?.addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-var]");
     if (!btn) return;
+    state.deepLink = false;
     state.variant = btn.getAttribute("data-var");
     root.querySelectorAll("#matVariants .pill").forEach((b) => {
       b.classList.toggle("on", b.getAttribute("data-var") === state.variant);
@@ -440,6 +459,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
   root.querySelector("#matKinds")?.addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-kind]");
     if (!btn) return;
+    state.deepLink = false;
     state.kind = btn.getAttribute("data-kind");
     root.querySelectorAll("#matKinds .pill").forEach((b) => {
       b.classList.toggle("on", b.getAttribute("data-kind") === state.kind);
@@ -449,13 +469,14 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
   });
 
   root.querySelector("#matQuery")?.addEventListener("input", (ev) => {
+    state.deepLink = false;
     state.q = ev.target.value;
     state.limit = 240;
     renderRows();
   });
 
   tbody.addEventListener("click", (ev) => {
-    if (ev.target.closest("a, button")) return;
+    if (ev.target.closest("a, button, input, select")) return;
     const row = ev.target.closest("tr[data-item-row]");
     if (row) {
       const iid = row.getAttribute("data-item-row");
@@ -472,4 +493,5 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
   });
 
   renderRows();
+  if (deepLinkId) scrollToTableRow(tbody.querySelector("tr.on"));
 }

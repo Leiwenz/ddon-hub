@@ -86,12 +86,16 @@ function main() {
   const index = readJson('index.json')
   const sources = readJson('item-sources.json')
   const mapSpawns = readJson('map-spawns.json')
+  const { items } = readJson('equipment.json')
+  const { quests } = readJson('quests.json')
+  const weapons = items.filter((item) => item.kind === 'weapon').length
   if (sources.schemaVersion !== 2) throw new Error('Expected per-server item source schema v2')
 
-  const { capturedAt, defaultServer, charMap, monsters, stages, itemNames } = index
+  const { capturedAt, defaultServer, charMap, terms, monsters, stages, itemNames } = index
   const meta = {
-    capturedAt, skillsCapturedAt: manifest.capturedAt, defaultServer, charMap, monsters, stages, itemNames,
+    capturedAt, skillsCapturedAt: manifest.capturedAt, defaultServer, charMap, terms, monsters, stages, itemNames,
     links: LINKS, news,
+    phase2Counts: { weapons, armors: items.length - weapons, quests: quests.length },
     servers: Object.fromEntries(SERVERS.map((key) => [key, serverMeta(index.servers[key])])),
   }
   const dataDir = path.join(OUT_DIR, 'data')
@@ -123,14 +127,25 @@ function main() {
       mapGather: gather,
     })
   }
-  for (const name of ['map-meta.json', 'craft.json']) {
+  for (const name of ['map-meta.json', 'craft.json', 'equipment.json', 'quests.json']) {
     fs.copyFileSync(path.join(SOURCE_DIR, name), path.join(dataDir, name))
+  }
+  const jobKeys = {
+    ファイター: 'fighter', シーカー: 'seeker', ハンター: 'hunter', プリースト: 'priest',
+    シールドセージ: 'shield_sage', ソーサラー: 'sorcerer', ウォーリアー: 'warrior',
+    エレメントアーチャー: 'element_archer', アルケミスト: 'alchemist',
+    スピリットランサー: 'spirit_lancer', ハイセプター: 'high_scepter',
   }
   writeJson('skills.json', {
     capturedAt: manifest.capturedAt,
     source: SNAPSHOT.source,
     legend: LEGEND,
-    jobs: SNAPSHOT.jobs,
+    jobs: SNAPSHOT.jobs.map((job) => {
+      const key = jobKeys[job.ja]
+      const zh = terms.jobs[key]
+      if (!zh) throw new Error(`Missing glossary label for ${job.ja}`)
+      return { ...job, key, zh, ...(zh !== job.zh ? { noteJob: job.zh } : {}) }
+    }),
   })
 
   fs.writeFileSync(path.join(OUT_DIR, 'robots.txt'), ROBOTS)

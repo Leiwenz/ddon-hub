@@ -6,15 +6,15 @@
 - **仓库**：`CHENKEHAN001/ddon-hub`（本地 `E:\gemini\ddon-hub`）
 - **正式线上主域名**：`https://ddon-hub.com`（备用地址 `https://ddon-hub.3605369480.workers.dev`）
 - **交付形态**：**仅保留 Cloudflare Workers 网页版**（用户已明确决定删除电脑版 exe、手机离线单文件 HTML 及旧 DSH 插件耦合，切勿重新引入 `esbuild` / `postject` / `rcedit` 或多端分叉页面）。
-- **v3.0 Phase 1**：首页、服务器总览和各模块由 `web/js/` 的原生 ES Modules 处理，入口为 `web/index.html`，共享样式位于 `web/styles.css`。前端按哈希路由加载数据并复用已加载的分包。
+- **v3.0 Phase 2.5**：首页、服务器总览和各模块由 `web/js/` 的 12 个原生 ES Modules 处理。入口为 `web/index.html`，共享样式位于 `web/styles.css`，沿用深炭黑暗色系。路由按需加载分包并复用会话缓存。
 - **零外部依赖**：纯 Node.js 20+ 运行，无第三方 npm 依赖。
 
 ## 关键目录与入口
 - `scripts/sync-data.mjs` + `scripts/lib/sources.mjs`：自包含三服实时数据同步管线（默认每次直连拉最新，绝不使用永久 `%TEMP%` 缓存；支持 `--cache-dir` 仅限本地调试）。
-- `data/zh-dict.json`：从本机 `gmd.csv` 提炼的 566 KB 精简中文字典（`enemy`, `spot`, `stage`, `item`, `npc` + 365 个繁+日文新字体转简 `charMap`），彻底摆脱 `~/Downloads/gmd.csv` 与 `~/.dsh/plugins/` 外部依赖。
-- `build/make-web.js`：重建 `dist/site/`，复制 `web/`、解码两个 PNG，并生成七个 JSON。 `meta.json` 含字典和服务器元信息，三份 `server-*.json` 各自包含该服完整变体、物品来源、地图刷点和采集。共享包为 `map-meta.json`、`craft.json` 和 `skills.json`。
-- `build/web-check.js`：校验静态文件、ES Modules 与 Worker 语法、分包上限、三服数据隔离、配方、坐标基准和本机路径泄漏。
-- `worker/index.js`：Cloudflare Worker 边缘代理处理 `/api/revival`、`/api/legacy`、`/api/rising`、`/api/news` 和 `/api/map-asset/*`。地图底图及 `enemyPositions/*.json` 通过同源路由读取，浏览器可回退到 GitHub Raw。
+- `data/zh-dict.json` 保存从 GitHub 实时重建的 `enemy`、`spot`、`stage`、`item`、`npc` 和术语快照。`data/zh-quests.json` 保存任务、布告栏标题及额外装备和 NPC 译文。两份快照均随每日同步更新，可供翻译上游超时后继续构建。
+- `build/make-web.js` 重建 `dist/site/`，复制 `web/`，解码两个 PNG 并输出九个 JSON。 `meta.json` 含字典、服务器元信息及 `phase2Counts`。三份 `server-*.json` 各自包含该服完整变体、物品来源、地图刷点和采集。共享包为 `map-meta.json`、`craft.json`、`skills.json`、`equipment.json` 和 `quests.json`。
+- `build/web-check.js` 校验 12 个 ES Modules、Worker 的 6 条路由、9 个 JSON 与所有静态文件的 15 MiB 上限，以及三服隔离、配方、坐标和本机路径限制。图鉴校验包括 `meta.phase2Counts`、装备星级和至少 95% 大图标覆盖、11 职业图标、任务汉化、NPC、奖励池及本服数据。
+- `worker/index.js` 代理三服状态、公告、`/api/legacy-boardquests` 和 `/api/map-asset/*`。布告栏的上游 GET 在边缘缓存 60 秒，浏览器响应使用 CORS 和 `no-store`。地图底图、刷点、装备大图标与小图标及职业图标缓存 24 小时，可回退到 GitHub Raw。
 - `.github/workflows/sync-servers.yml`：每日 UTC 04:00（北京时间 12:00）+ 手动触发自动运行 `npm run update`，仅在数据有变更且校验全过时自动 `git pull --rebase --autostash` 并提交推送（触发 Cloudflare Workers Builds 自动部署）。
 
 ## 三服真实数据源矩阵（已实测可用）
@@ -35,6 +35,17 @@
    - 前端按所选服务器动态切换合成表：Revival 与 Legacy 均使用各自原生合成表，Rising 标注 `［Revival 参考］`；强化目前仅 Revival 公开，Rising / Legacy 标注 `［Revival 参考］`。
 5. **互动地图**：`src/servers/map-meta.json` 保存共享地图分区、舞台映射、入口、NPC 和采集位置。`src/servers/map-spawns.json` 按 `servers[sk].variants[vk].spawns` 及 `servers[sk].gather` 保存各服数据。Leaflet 在每个服务器路由独立加载对应的刷点、采集、掉落和频道，支持时段筛选及地图内坐标。坐标校验快照 `coords.json` 覆盖 237 个地点。
 
+## Phase 2.5 图鉴数据与交互
+
+- `scripts/lib/sources.mjs` 从 [ddon-reference 的 master 归档](https://codeload.github.com/pacampbell/ddon-reference/tar.gz/refs/heads/master) 读取装备与三类任务。使用 Node 内置解压和 USTAR、GNU 长名、PAX 路径解析。可选 [LegacyDDON 物品表](https://legacyddon.com/api/items) 补充物理类型、缺漏装备和 Legacy 属性差异。两个请求均使用现有重试、超时和 `--cache-dir` 机制。
+- `scripts/lib/catalogues.mjs` 输出 `src/servers/equipment.json` 与 `quests.json`，连同既有的六份源快照共八份。装备按 `craft.starBase[id] || id` 聚合，星级取装备属性表的实际 `quality`，例如白鹰套装的基础分组 ID 对应四星。属性共享参考表与本服取得来源分别取自各自分包。
+- `#/s/:server/weapons`、`#/s/:server/armors` 和 `#/s/:server/quests` 支持 `?open=`。装备链接接受基础与星级 ID。两组世界任务各自复用一个任务 ID，链接额外携带 `group`，保留两地独立任务和奖励。
+- Hub 首次输入后才请求装备和任务分包。任务奖励、素材、配方与装备属性使用物品 ID 互跳。Legacy 任务怪从当前服分包的 `mapSpawns.quest.spawns` 读取，舞台 ID、标题、任务 ID、区域分别位于索引 `1`、`7`、`8`、`9`。任务图鉴按 ID 与区域匹配有坐标的记录，地图链接按任务、区域和舞台高亮。
+- `scripts/lib/translations.mjs` 按 GMD 路径和读取序号连接 DDON-translation 的英文与繁中 CSV，用 Key、日文原文和归档路径校验。工作台归档里的 `batch_*.json` 按行或 `refs` 补充译文，`gmd_supplement.csv` 同键优先。五类词库和任务均用这一套数据，`spot_name.gmd` 优先于 `stage_list.gmd`。工作台的 `glossary.md` 提供正式职业名和固定术语，`charMap` 用于折叠简繁及日文新字体搜索。
+- 装备、技能和任务使用正式中文词形，例如「霊槍手」「黒咒迷宮」「英靈深眠之路」。地图树的中文名来自景点及舞台词库。货币标签统一经 `walletLabel`，材料搜索可匹配商店货币，Hub 快搜可直达对应地点、职业与任务。保留 5 个既定舞台覆写。
+- `quests.json` 的 `serverData` 保存 Revival 的 `LightQuests.json` 生成配置、Rising 的 `worldQuestFlags.json` 和 Legacy 的 `/rpc/light-quests`。三个页签独立编排，完整任务表沿用解包基座。Rising 的 QuestNo 精确匹配时生成任务链接，有已知主线章节时提供章节参考。
+- 装备图片按 `icon[0]` 查找 `iiXXXXXX.png`，第二项是调色编号。同步用上游文件树核验大图标、小图标和职业图标。前端加载失败时切换一次到 Raw，随后展示占位。
+
 ## 用户红线与历史避坑清单（严禁回归）
 1. **名称与词典红线**：
    - 地点译名必须 `spot_name.gmd` 优先、`stage_list.gmd` 兜底，保留 5 个正式区域名覆写（200/201/202/203/307）。
@@ -44,7 +55,7 @@
 2. **UI 与交互红线**：
    - 服务器按钮固定顺序：**DDON Revival → DDO Rising → LegacyDDON**；图鉴标题为「资料图鉴 · 怪物 / 地点 / 物品」。
    - 星级统一用 `★`~`★★★★`（不用数字），星级物品在「日文原名」列需同步拼出 `基础日文名 + ★`。
-   - **展开详情不加多余关闭按钮**，点击展开区任意位置即可收起；展开/收起锚定行顶并执行滚动容器内补偿（`overflowAnchor='none'` + `scrollBoxOf`/`scrollBack`），避免顶飞原表。
+   - **展开详情不加多余关闭按钮**，点击详情面板收起，点 `a`、`button`、`input`、`select` 保留面板状态。展开/收起锚定行顶并执行滚动容器内补偿（`overflowAnchor='none'` + `scrollBoxOf`/`scrollBack`），避免顶飞原表。
    - 敌人和素材的列表与详情仅提供地图深链，坐标在互动地图中查看。敌人深链带 `stage`、`enemy`、`lv` 和 `variant`，采集深链带 `stage`、`gatherItem` 和适用频道。
    - 保留两侧隐藏式宽度拖动条（`#widthGripL`/`#widthGripR`）与 62vh 独立详情滚动区。
    - 无怪地点不显示 `Lv0`（显示 `—`）；选「全部频道」时必须合并当前服全部变体并准确统计 `monsters`/`locations`。
@@ -58,6 +69,6 @@
 ## 常用验收命令
 ```powershell
 npm run update   # 拉取三服最新数据 + 公告 -> 构建 dist/site -> 全量校验
-npm run build    # 从本地快照重建静态资源及七个数据包
+npm run build    # 从本地快照重建静态资源及九个数据包
 npm run check    # 校验静态资源、ES Module、Worker 和数据契约
 ```

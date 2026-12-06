@@ -32,7 +32,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add src/servers/ src/news.js dist/site/
+          git add data/zh-dict.json data/zh-quests.json src/servers/ src/news.js dist/site/
           if git diff --cached --quiet; then
             echo "No data changes detected; skipping commit."
             exit 0
