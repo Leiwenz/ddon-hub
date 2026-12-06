@@ -335,28 +335,64 @@ export function buildHash(route, query = {}) {
 }
 
 function scrollBoxOf(row) {
-  return row.closest(".tableWrap") || document.scrollingElement;
+  const wrap = row?.closest(".tableWrap");
+  if (wrap && wrap.scrollHeight > wrap.clientHeight + 1) return wrap;
+  return document.scrollingElement;
+}
+
+function visibleBoundsOf(row, wrap) {
+  const headerHeight = row.closest("table")?.tHead?.offsetHeight || 0;
+  const topbarHeight = document.querySelector(".topbar")?.getBoundingClientRect().bottom || 0;
+  const wrapRect = wrap?.getBoundingClientRect();
+  const top = Math.max((wrapRect ? wrapRect.top : 0) + headerHeight, Math.max(topbarHeight, 0));
+  const bottom = Math.min(wrapRect ? wrapRect.bottom : window.innerHeight, window.innerHeight);
+  return { top, bottom, headerHeight, topbarHeight };
 }
 
 function scrollBack(row, anchorTop) {
-  if (row) scrollBoxOf(row).scrollTop += row.getBoundingClientRect().top - anchorTop;
+  if (!row) return;
+  const box = scrollBoxOf(row);
+  if (box) box.scrollTop += row.getBoundingClientRect().top - anchorTop;
 }
 
 export function renderAnchored(row, render) {
   const parent = row.parentElement;
-  const index = Array.from(parent.rows).filter((entry) => !entry.classList.contains("detailRow")).indexOf(row);
-  const anchorTop = row.getBoundingClientRect().top;
+  const rowsBefore = Array.from(parent.rows).filter((entry) => !entry.classList.contains("detailRow"));
+  const index = rowsBefore.indexOf(row);
+  const wrap = row.closest(".tableWrap");
+  const rowRect = row.getBoundingClientRect();
+  const bounds = visibleBoundsOf(row, wrap);
+  const wasVisible = rowRect.top >= bounds.top - 1 && rowRect.bottom <= bounds.bottom + 1;
+
   render();
+
   const fresh = Array.from(parent.rows).filter((entry) => !entry.classList.contains("detailRow"))[index];
-  scrollBack(fresh, anchorTop);
+  if (!fresh) return;
+  const align = () => {
+    const target = Array.from(parent.rows).filter((entry) => !entry.classList.contains("detailRow"))[index];
+    if (!target) return;
+    if (wasVisible) scrollBack(target, rowRect.top);
+    else scrollToTableRow(target);
+  };
+  align();
+  if (!wasVisible && typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(align);
+  }
 }
 
 export function scrollToTableRow(row) {
   if (!row) return;
-  const box = scrollBoxOf(row);
-  const boxTop = box === document.scrollingElement ? 0 : box.getBoundingClientRect().top;
-  const header = row.closest("table")?.tHead;
-  box.scrollTop += row.getBoundingClientRect().top - boxTop - (header?.offsetHeight || 0);
+  const wrap = row.closest(".tableWrap");
+  const headerHeight = row.closest("table")?.tHead?.offsetHeight || 0;
+  if (wrap && wrap.scrollHeight > wrap.clientHeight + 1) {
+    wrap.scrollTop += row.getBoundingClientRect().top - wrap.getBoundingClientRect().top - headerHeight - 2;
+  }
+  const after = row.getBoundingClientRect();
+  const topbarBottom = Math.max(document.querySelector(".topbar")?.getBoundingClientRect().bottom || 0, 0);
+  const minVisibleTop = topbarBottom + headerHeight + 4;
+  if (after.top < minVisibleTop || after.bottom > window.innerHeight) {
+    document.scrollingElement.scrollTop += after.top - minVisibleTop;
+  }
 }
 
 export function bindCatalogueTable(root, { columns, rowHtml, detailHtml, keyOf, emptyLabel }) {
