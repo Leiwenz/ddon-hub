@@ -604,6 +604,13 @@ const JS = String.raw`
     return name || id
   }
 
+  function jaLabelFrom(names, starOf, starBase, id){
+    var baseId = starBase[id] || id
+    var star = starOf[id] || 0
+    var row = names[id] || names[baseId] || {}
+    return row.ja ? row.ja + starMarks(star) : ''
+  }
+
   function itemLabel(id){
     var codex = codexData()
     var craft = (codex && codex.craft) || {}
@@ -738,8 +745,11 @@ const JS = String.raw`
       var starOf = craftMeta.starOf || {}
       var starBase = craftMeta.starBase || {}
       var nameOf = function(id){ return labelFrom(names, starOf, starBase, id) }
-      var isRefCraft = codex.craftMode !== 'native'
-      var refTag = isRefCraft ? ' ［Revival 参考］' : ''
+      var hasLegacyCraft = codex.serverKey === 'legacy' &&
+                           Array.isArray(craftMeta.legacyCraft) && craftMeta.legacyCraft.length > 0
+      var craftList = hasLegacyCraft ? craftMeta.legacyCraft : (craftMeta.craft || [])
+      var gradeRefTag = codex.serverKey === 'revival' ? '' : ' ［Revival 参考］'
+      var craftRefTag = hasLegacyCraft ? '' : gradeRefTag
 
       /* 动态把 craft.json 的合成与强化合并到物品维度（无需在三服数据里重复存三份） */
       var craftByItem = {}
@@ -748,7 +758,6 @@ const JS = String.raw`
       for (var k0 in srvItems){
         if (Object.prototype.hasOwnProperty.call(srvItems, k0)) allIds[k0] = 1
       }
-      var craftList = craftMeta.craft || []
       for (var ci = 0; ci < craftList.length; ci++){
         var cr0 = craftList[ci]
         if (!craftByItem[cr0.id]) craftByItem[cr0.id] = []
@@ -871,7 +880,7 @@ const JS = String.raw`
           if (rc.cost) extra.push(rc.cost + ' 金币')
           if (rc.r) extra.push('需等级 ' + rc.r)
           lines.craft.push((need.length ? need.join(' + ') : '无材料') +
-                           (extra.length ? '（' + extra.join('，') + '）' : '') + refTag)
+                           (extra.length ? '（' + extra.join('，') + '）' : '') + craftRefTag)
         }
         for (var gu = 0; gu < rec.gradeup.length; gu++){
           var rg = rec.gradeup[gu]
@@ -881,7 +890,7 @@ const JS = String.raw`
           }
           lines.gradeup.push('由 ' + nameOf(rg.f) + ' 强化而来' +
                              (gneed.length ? ' ← ' + gneed.join(' + ') : '') +
-                             (rg.cost ? '（' + rg.cost + ' 金币）' : '') + refTag)
+                             (rg.cost ? '（' + rg.cost + ' 金币）' : '') + gradeRefTag)
         }
         var text = []
         var kinds = []
@@ -897,6 +906,7 @@ const JS = String.raw`
           id: iid,
           row: row,
           label: nameOf(iid),
+          jaLabel: jaLabelFrom(names, starOf, starBase, iid),
           kinds: kinds,
           counts: { drop: lines.drop.length, gather: lines.gather.length,
                     shop: lines.shop.length, exchange: lines.exchange.length,
@@ -1309,7 +1319,7 @@ const JS = String.raw`
       }
       table += '<td title="' + esc(allLines.join('\n')) + '">' +
                esc(entry.label || row.zh || row.ja || row.en || entry.id) + '</td>'
-      table += '<td>' + esc(row.ja || '') + '</td>'
+      table += '<td>' + esc(entry.jaLabel || row.ja || '') + '</td>'
       table += '<td class="num">' + activeSourceCount(entry) + '</td>'
       table += '<td>' + esc(kinds.join(' · ')) + '</td>'
       table += '<td class="codexPlaces">' + esc(first) + '</td>'
@@ -1580,6 +1590,8 @@ const JS = String.raw`
         state.codexVariant = null
         state.codexIndex = null
         state.codexOpen = null
+        craftState.cat = 'all'
+        renderCraft()
       }
       renderCodex()
       return
@@ -2474,6 +2486,7 @@ const JS = String.raw`
   function catRow(hostId, counts, current, allLabel){
     var host = el(hostId)
     if (!host) return
+    var catNames = (craftData() && craftData().categoryNames) || {}
     var keys = []
     for (var k in counts) keys.push(k)
     keys.sort(function(a, b){ return a - b })
@@ -2483,7 +2496,7 @@ const JS = String.raw`
     html += '<div class="job' + (current === 'all' ? ' on' : '') + '" data-ccat="all">全部</div>'
     for (var i = 0; i < keys.length; i++){
       html += '<div class="job' + (current === keys[i] ? ' on' : '') + '" data-ccat="' + esc(keys[i]) + '">' +
-              esc(keys[i]) + '<span class="codexVariantCount">' + counts[keys[i]] + '</span></div>'
+              esc(catNames[keys[i]] || keys[i]) + '<span class="codexVariantCount">' + counts[keys[i]] + '</span></div>'
     }
     host.innerHTML = html
   }
@@ -2493,14 +2506,24 @@ const JS = String.raw`
     var table = el('craftTable')
     var list = el('craftList')
     if (!d || !table || !list) return
+    var serverKey = codexServerKey()
+    var hasLegacyCraft = serverKey === 'legacy' && Array.isArray(d.legacyCraft) && d.legacyCraft.length > 0
+    var recipes = hasLegacyCraft ? d.legacyCraft : (d.craft || [])
+    var sourceNote = el('craftSourceNote')
+    if (sourceNote){
+      if (hasLegacyCraft) sourceNote.textContent = 'LegacyDDON 原生合成配方'
+      else if (serverKey === 'legacy') sourceNote.textContent = 'DDON Revival 参考合成配方（当前图鉴为 LegacyDDON）'
+      else if (serverKey === 'rising') sourceNote.textContent = 'DDON Revival 参考合成配方（当前图鉴为 DDO Rising）'
+      else sourceNote.textContent = 'DDON Revival 原生合成配方'
+    }
     /* 和图鉴一样用 codexFold 做繁->简，简体输入才搜得到汉化包的繁体名 */
     var q = codexFold(craftState.q.trim())
     var counts = {}
-    for (var c = 0; c < d.craft.length; c++) counts[d.craft[c].c] = (counts[d.craft[c].c] || 0) + 1
+    for (var c = 0; c < recipes.length; c++) counts[recipes[c].c] = (counts[recipes[c].c] || 0) + 1
 
     var rows = []
-    for (var i = 0; i < d.craft.length; i++){
-      var r = d.craft[i]
+    for (var i = 0; i < recipes.length; i++){
+      var r = recipes[i]
       if (craftState.cat !== 'all' && String(r.c) !== craftState.cat) continue
       if (q !== ''){
         var hay = craftName(r.id)
@@ -2538,7 +2561,7 @@ const JS = String.raw`
     var wide = wideScreen()
     table.innerHTML = shown.length === 0 ? '<div class="empty">没有匹配的配方</div>' : t
     list.innerHTML = (wide || shown.length === 0) ? '' : cards
-    el('craftMeta').textContent = '筛出 ' + rows.length + ' / 共 ' + d.craft.length + ' 条配方'
+    el('craftMeta').textContent = '筛出 ' + rows.length + ' / 共 ' + recipes.length + ' 条配方'
   }
 
   function renderUpgrade(){
@@ -2816,7 +2839,7 @@ ${ASSETS.favicon === null ? '' : `<link rel="icon" type="image/png" href="${ASSE
   <div id="codexTable" class="wideWrap"></div>
 
   <h2>合成配方 · 材料与耗时</h2>
-  <p class="craftNote">当前合成与强化配方来自 <b>DDON Revival</b> 官方数据；若你在游玩 Rising 或 Legacy，图鉴内的掉落 / 采集 / 商店 / 兑换已为对应服务器独立实时数据，下方配方供参考。</p>
+  <p class="craftNote" id="craftSourceNote">DDON Revival 原生合成配方</p>
   <input id="craftSearch" placeholder="查成品或材料（中/日/英文）">
   <div class="jobs" id="craftCats"></div>
   <div class="toolbar"><span class="tag" id="craftMeta"></span></div>

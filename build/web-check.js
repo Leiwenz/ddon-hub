@@ -38,6 +38,10 @@ function main() {
   }
   assert(codex.servers.revival.variants && Object.keys(codex.servers.revival.variants).length === 4, 'revival should have 4 variants')
   assert(codex.servers.rising.variants && Object.keys(codex.servers.rising.variants).length === 2, 'rising should have 2 variants')
+  const legacyVariants = codex.servers.legacy.variants
+  assert(legacyVariants && Object.keys(legacyVariants).length === 3 &&
+         ['normal', 'quest', 'caution'].every((key) => Object.hasOwn(legacyVariants, key)),
+         'legacy should have normal, quest, and caution variants')
   assert(String(codex.servers.rising.source || '').includes('Normal%20Channels/EnemySpawn.json') &&
          !String(codex.servers.rising.source || '').includes('Normal%20Channels/Normal%20Channels'),
          'rising source URL still has duplicate Normal%20Channels')
@@ -63,8 +67,10 @@ function main() {
   // 4. Verify charMap, craft, coords
   assert(codex.charMap && Object.keys(codex.charMap).length > 100, 'charMap missing or too small')
   assert(codex.craft && codex.craft.craft.length > 1000 && Object.keys(codex.craft.starOf).length > 5000, 'craft data incomplete')
-  assert(codex.coords && Object.keys(codex.coords.coords || {}).length >= 180, 'coords data incomplete')
-  console.log(`  ok  charMap (${Object.keys(codex.charMap).length}), craft (${codex.craft.craft.length}), coords (${Object.keys(codex.coords.coords).length})`)
+  assert(codex.craft.categoryNames && codex.craft.categoryNames['1'] === '单手剑', 'craft category names missing or incorrect')
+  assert(Array.isArray(codex.craft.legacyCraft) && codex.craft.legacyCraft.length >= 1000, 'legacy craft data incomplete')
+  assert(codex.coords && Object.keys(codex.coords.coords || {}).length >= 220, 'coords data incomplete')
+  console.log(`  ok  charMap (${Object.keys(codex.charMap).length}), craft (${codex.craft.craft.length}), legacy craft (${codex.craft.legacyCraft.length}), coords (${Object.keys(codex.coords.coords).length})`)
 
   // 5. Verify worker endpoints & no leaked local absolute paths
   const workerCode = fs.readFileSync(WORKER_FILE, 'utf8')

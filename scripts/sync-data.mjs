@@ -5,12 +5,13 @@
  * Fetches live tables from:
  *   - DDON Revival (live.ddon.org/datas)
  *   - DDO Rising   (edelarrow/map-spawns: Normal Channels + Channel 4)
- *   - LegacyDDON   (legacyddon.com/api: enemyspawn, gathering, shops, specialshops)
+ *   - LegacyDDON   (legacyddon.com/api: enemyspawn, quest-spawns, caution-spawns, gathering, shops, specialshops, recipes)
  *   - Map coords   (edelarrow/ddo-map-viewer-normal-channels)
  *
  * Uses repo-local `data/zh-dict.json` (no external ~/Downloads or ~/.dsh paths).
  * Always fetches fresh live data by default. Pass `--cache-dir <dir>` only for local debugging.
  */
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,6 +43,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const OUT_DIR = path.join(ROOT, "src", "servers");
 const ZH_DICT_PATH = path.join(ROOT, "data", "zh-dict.json");
+const CRAFT_CATEGORY_NAMES = {
+  "1": "单手剑", "2": "盾牌", "3": "弓", "4": "法杖", "5": "大盾", "6": "法棒",
+  "7": "匕首", "8": "大杖", "9": "魔弓", "10": "双手剑", "11": "炼金护手", "12": "灵枪",
+  "13": "头部防具", "14": "胴部防具", "15": "腕部防具", "16": "脚部防具",
+  "17": "胴部内衬", "18": "脚部内衬", "19": "披风", "20": "饰品", "21": "提灯",
+  "22": "套装外观", "23": "消耗品", "24": "特殊箭矢", "25": "加工素材", "26": "特殊制作",
+  "27": "家具与家居", "28": "魔剑",
+};
 
 function parseArgs(argv) {
   let cacheDir = null;
@@ -116,6 +125,74 @@ function parseSpawn(spawn, ensureMonster, ensureStage, ensureItem) {
       locations: usedStages.size,
       spots: spots.length,
       drops: Object.keys(usedTables).length,
+      items: usedItems.size,
+    },
+  };
+}
+
+function parseLegacyExtraSpawns(payload, dropKey, idPrefix, ensureMonster, ensureStage, ensureItem) {
+  if (!Array.isArray(payload?.spawns)) {
+    throw new Error(`Invalid Legacy ${idPrefix} spawn schema`);
+  }
+
+  const spots = [];
+  const drops = {};
+  const tableIds = new Map();
+  const usedMonsters = new Set();
+  const usedStages = new Set();
+  const usedItems = new Set();
+
+  for (const spawn of payload.spawns) {
+    const mid = formatEnemyId(spawn.EnemyId);
+    const sid = String(spawn.StageId);
+    const lv = spawn.Lv;
+    const items = [];
+    for (const d of spawn[dropKey] || []) {
+      const iid = String(d.ItemId);
+      let min = 1;
+      let max = 1;
+      if (Number.isFinite(d.Num)) {
+        min = max = d.Num;
+      } else if (typeof d.Num === "string") {
+        const range = d.Num.match(/^\s*(\d+)\s*-\s*(\d+)\s*$/);
+        if (range) {
+          min = Number(range[1]);
+          max = Number(range[2]);
+        }
+      }
+      const rate = Number((Number(d.Rate || 0) / 100).toFixed(4));
+      items.push([iid, min, max, rate]);
+      usedItems.add(iid);
+      ensureItem(iid);
+    }
+
+    const dropIds = [];
+    if (items.length > 0) {
+      const signature = JSON.stringify(items.map((item) => JSON.stringify(item)).sort());
+      let tid = tableIds.get(signature);
+      if (tid === undefined) {
+        tid = `${idPrefix}${tableIds.size + 1}`;
+        tableIds.set(signature, tid);
+        drops[tid] = { name: "", items };
+      }
+      dropIds.push(tid);
+    }
+
+    spots.push([mid, sid, lv, lv, 1, spawn.Experience || 0, dropIds]);
+    usedMonsters.add(mid);
+    usedStages.add(sid);
+    ensureMonster(mid);
+    ensureStage(sid);
+  }
+
+  return {
+    spots,
+    drops,
+    stats: {
+      monsters: usedMonsters.size,
+      locations: usedStages.size,
+      spots: spots.length,
+      drops: tableIds.size,
       items: usedItems.size,
     },
   };
@@ -205,9 +282,11 @@ function buildCraftData(craftRaw, gradeRaw, capturedAt) {
     source: {
       craft: `${REVIVAL_BASE}CraftingRecipes.json`,
       gradeup: `${REVIVAL_BASE}CraftingRecipesGradeUp.json`,
+      legacyCraft: `${LEGACY_BASE}recipes`,
     },
     legend:
-      "合成与强化来自 Revival 官方 Wiki（CraftingRecipes / CraftingRecipesGradeUp）。强化的星级按强化链位置推导（基础 → ★ → ★★ → ★★★ → ★★★★）。切换至 Rising / Legacy 时标注为 Revival 参考表。",
+      "Revival 合成与强化来自 Revival 官方 Wiki，Legacy 原生合成来自 LegacyDDON 配方接口。强化的星级按 Revival 强化链位置推导（基础 → ★ → ★★ → ★★★ → ★★★★）。Rising 合成与强化及 Legacy 强化使用 Revival 参考表。",
+    categoryNames: CRAFT_CATEGORY_NAMES,
     craft,
     gradeup,
     starBase: starBaseOut,
@@ -222,6 +301,51 @@ function buildCraftData(craftRaw, gradeRaw, capturedAt) {
       gradeupSteps: gradeup.length,
     },
   };
+}
+
+async function fetchLegacyCraft(craft, fetchOpts) {
+  const productIds = new Set(craft.map((r) => r.id));
+  productIds.add("34");
+  const ids = [...productIds];
+  const batches = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    batches.push(ids.slice(i, i + 100));
+  }
+
+  const payloads = await mapConcurrent(batches, 4, async (batch, index) => {
+    const query = batch.join(",");
+    const hash = createHash("sha256").update(query).digest("hex");
+    try {
+      return await fetchJson(`${LEGACY_BASE}recipes?ids=${query}`, fetchOpts(`legacy-recipes-${hash}.json`, { optional: true }));
+    } catch (err) {
+      console.warn(`[warn] Legacy recipes batch ${index + 1} failed: ${err.message}`);
+      return null;
+    }
+  });
+
+  const recipes = [];
+  const seen = new Set();
+  for (const payload of payloads) {
+    if (!payload) continue;
+    const entries = Object.values(payload.recipes ?? payload.byItem ?? payload.items ?? payload);
+    for (const r of entries.flatMap((entry) => entry?.recipes ?? entry)) {
+      if (r?.type !== "craft" || r.isHide || r.itemId == null) continue;
+      const recipe = {
+        c: r.category,
+        id: String(r.itemId),
+        n: r.num || 1,
+        t: r.time,
+        cost: r.cost,
+        r: r.needRank,
+        m: (Array.isArray(r.materials) ? r.materials : []).map((m) => [String(m.itemId), m.num || 1]),
+      };
+      const key = r.recipeId == null || r.recipeId === "" ? JSON.stringify(recipe) : `id:${r.recipeId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      recipes.push(recipe);
+    }
+  }
+  return recipes;
 }
 
 function buildShopOwnership(shopsFunc, npcIdMap, npcEn2Ja, zhNpc, mapParams) {
@@ -516,7 +640,7 @@ function mergeVariantMaps(variantMaps) {
   return finalMap;
 }
 
-function buildCoordsData(mapParams, conn, specialConn, landmarks, gatherPoints, stagesDict, capturedAt) {
+function buildCoordsData(mapParams, conn, specialConn, landmarks, gatherPoints, spawnPoints, stagesDict, capturedAt) {
   const jp2sid = new Map();
   for (const [sid, row] of Object.entries(stagesDict)) {
     const jp = String(row?.ja || "").trim();
@@ -634,6 +758,18 @@ function buildCoordsData(mapParams, conn, specialConn, landmarks, gatherPoints, 
     if (setCoord(sid, gx, gy, v, "gather", 1)) gatherHits++;
   }
 
+  // 4.5) Legacy quest and caution spawn positions
+  let spawnHits = 0;
+  for (const [sid, pts] of Object.entries(spawnPoints)) {
+    if (coords[sid]) continue;
+    const v = mapParams?.[stageField.get(sid)];
+    if (!v?.scale) continue;
+    const cx = pts.reduce((sum, p) => sum + p.x, 0) / pts.length;
+    const cz = pts.reduce((sum, p) => sum + p.z, 0) / pts.length;
+    const [gx, gy] = toGrid(cx, cz, v);
+    if (setCoord(sid, gx, gy, v, "spawn", 0.8)) spawnHits++;
+  }
+
   // 5) Manual verified overrides
   for (const [sid, info] of Object.entries(MANUAL_COORDS)) {
     coords[sid] = [...info.xy];
@@ -668,7 +804,7 @@ function buildCoordsData(mapParams, conn, specialConn, landmarks, gatherPoints, 
       kind,
       continent,
     },
-    stats: { total: Object.keys(coords).length, landmarkHits, gatherHits, benchResults },
+    stats: { total: Object.keys(coords).length, landmarkHits, gatherHits, spawnHits, benchResults },
   };
 }
 
@@ -715,6 +851,8 @@ async function main() {
 
     // Legacy live APIs (real legacyddon.com endpoints!)
     ["legSpawn", () => fetchJson(`${LEGACY_BASE}enemyspawn`, fetchOpts("legacy-spawn.json"))],
+    ["legQuestSpawns", () => fetchJson(`${LEGACY_BASE}quest-spawns`, fetchOpts("legacy-quest-spawns.json"))],
+    ["legCautionSpawns", () => fetchJson(`${LEGACY_BASE}caution-spawns`, fetchOpts("legacy-caution-spawns.json"))],
     ["legGather", () => fetchJson(`${LEGACY_BASE}gathering`, fetchOpts("legacy-gather.json"))],
     ["legShops", () => fetchJson(`${LEGACY_BASE}shops`, fetchOpts("legacy-shops.json"))],
     ["legSpecShops", () => fetchJson(`${LEGACY_BASE}specialshops`, fetchOpts("legacy-specshops.json"))],
@@ -843,7 +981,26 @@ async function main() {
     },
   };
 
-  const legParsed = parseSpawn(data.legSpawn, ensureMonster, ensureStage, ensureItem);
+  const legVariants = {
+    normal: {
+      slug: "normal",
+      label: "普通",
+      source: `${LEGACY_BASE}enemyspawn`,
+      ...parseSpawn(data.legSpawn, ensureMonster, ensureStage, ensureItem),
+    },
+    quest: {
+      slug: "quest",
+      label: "任务怪",
+      source: `${LEGACY_BASE}quest-spawns`,
+      ...parseLegacyExtraSpawns(data.legQuestSpawns, "enemyDrops", "quest", ensureMonster, ensureStage, ensureItem),
+    },
+    caution: {
+      slug: "caution",
+      label: "警戒怪",
+      source: `${LEGACY_BASE}caution-spawns`,
+      ...parseLegacyExtraSpawns(data.legCautionSpawns, "drops", "caution", ensureMonster, ensureStage, ensureItem),
+    },
+  };
 
   const serversOut = {
     revival: {
@@ -868,16 +1025,21 @@ async function main() {
     },
     legacy: {
       label: "LegacyDDON",
-      declaredIn: "legacyddon.com/api/enemyspawn（实时线上接口）",
+      declaredIn: "legacyddon.com/api/{enemyspawn,quest-spawns,caution-spawns}",
       source: `${LEGACY_BASE}enemyspawn`,
-      spots: legParsed.spots,
-      drops: legParsed.drops,
-      stats: legParsed.stats,
+      variants: legVariants,
+      defaultVariant: "normal",
+      spots: legVariants.normal.spots,
+      drops: legVariants.normal.drops,
+      stats: legVariants.normal.stats,
     },
   };
 
   // Craft & gradeup
   const craftPayload = buildCraftData(data.craftRaw, data.gradeRaw, capturedAt);
+  const legacyCraft = await fetchLegacyCraft(craftPayload.craft, fetchOpts);
+  craftPayload.legacyCraft = legacyCraft;
+  craftPayload.stats.legacyRecipes = legacyCraft.length;
   const starIds = new Set(Object.keys(craftPayload.starOf));
 
   // NPC mapping & shop ownership
@@ -948,7 +1110,8 @@ async function main() {
     ]),
   ]);
 
-  const legSources = assembleServerSources("LegacyDDON", "reference-revival", [
+  const legacyCraftMode = legacyCraft.length >= 500 ? "native-craft-ref-gradeup" : "reference-revival";
+  const legSources = assembleServerSources("LegacyDDON", legacyCraftMode, [
     collectDropsForServer(serversOut.legacy),
     parseLegacyGatherJson(data.legGather),
     parseShopsJson(data.legShops, shopOwner),
@@ -956,7 +1119,7 @@ async function main() {
   ]);
 
   // Also ensure craft items (non-star) exist in itemsDict
-  for (const r of craftPayload.craft) {
+  for (const r of [...craftPayload.craft, ...legacyCraft]) {
     if (!starIds.has(r.id)) ensureItem(r.id);
     for (const [mid] of r.m) {
       if (!starIds.has(mid)) ensureItem(mid);
@@ -976,12 +1139,20 @@ async function main() {
   }
 
   // Coords
+  const legacySpawnPoints = {};
+  for (const payload of [data.legQuestSpawns, data.legCautionSpawns]) {
+    for (const { StageId, Position } of payload.spawns) {
+      if (!Position || !Number.isFinite(Position.x) || !Number.isFinite(Position.z)) continue;
+      (legacySpawnPoints[StageId] ??= []).push({ x: Position.x, z: Position.z });
+    }
+  }
   const { payload: coordsPayload, stats: coordsStats } = buildCoordsData(
     data.mapParams,
     data.connections,
     data.specialConnections,
     data.landmarks,
     data.gatherPoints,
+    legacySpawnPoints,
     stagesDict,
     capturedAt
   );
@@ -1030,7 +1201,8 @@ async function main() {
     }
     if (s.variants) {
       for (const [vk, vd] of Object.entries(s.variants)) {
-        if (!vd?.stats || vd.stats.monsters < 50 || vd.stats.spots < 100) {
+        const minMonsters = k === "legacy" && vk === "caution" ? 20 : 50;
+        if (!vd?.stats || vd.stats.monsters < minMonsters || vd.stats.spots < 100) {
           throw new Error(`Sanity check failed for variant ${k}:${vk}: ${JSON.stringify(vd?.stats)}`);
         }
       }
@@ -1064,8 +1236,9 @@ async function main() {
       `  ${k.padEnd(8)} monsters=${s.stats.monsters} locs=${s.stats.locations} spots=${s.stats.spots} | sources: items=${srcStats.items} drop=${srcStats.drop} gather=${srcStats.gather} shop=${srcStats.shop} exch=${srcStats.exchange}`
     );
   }
+  console.log(`\n=== Craft === legacyCraft=${legacyCraft.length}`);
   console.log(
-    `\n=== Coords === total=${coordsStats.total} (landmarks=+${coordsStats.landmarkHits}, gather=+${coordsStats.gatherHits})`
+    `\n=== Coords === total=${coordsStats.total} (landmarks=+${coordsStats.landmarkHits}, gather=+${coordsStats.gatherHits}, spawnHits=+${coordsStats.spawnHits})`
   );
   for (const b of coordsStats.benchResults) {
     console.log(

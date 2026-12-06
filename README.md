@@ -1,20 +1,20 @@
 # DDON 资料站（网页版）
 
-整合 DDON（龙之信条 Online）三大私服的实时在线状态、官方公告、怪物图鉴、物品来源、地图坐标、合成强化与职业技能表，部署于 Cloudflare Workers。
+整合 DDON（龙之信条 Online）三大私服的实时在线状态、官方公告、资料图鉴（怪物 / 地点 / 物品）、地图坐标、合成强化与职业技能表，部署于 Cloudflare Workers。
 
-线上地址：**https://ddon-hub.3605369480.workers.dev**
+线上地址：**https://ddon-hub.com**（备用：https://ddon-hub.3605369480.workers.dev）
 
 ## 三服独立数据源
 
-| 服务器 | 怪物生成与掉落 | 采集 / 商店 / 特殊兑换 | 实时状态与公告 |
-|---|---|---|---|
-| **DDON Revival** | `live.ddon.org/datas/EnemySpawn{,BR,Collab,Custom}.json`（4 玩法变体） | `live.ddon.org/datas/` 独立表 | Worker `/api/revival`、`/api/news` |
-| **DDO Rising** | `edelarrow/map-spawns`（`Normal Channels` & `Channel 4`） | 两个频道各自的 `GatheringItem.csv` / `Shop.json` / `SpecialShops.json` | Worker `/api/rising` + Discord Live News 入口 |
-| **LegacyDDON** | `legacyddon.com/api/enemyspawn` | `legacyddon.com/api/{gathering,shops,specialshops}` | Worker `/api/legacy`、`/api/news` |
+| 服务器 | 怪物生成与掉落 | 采集 / 商店 / 特殊兑换 | 合成与强化 | 实时状态与公告 |
+|---|---|---|---|---|
+| **DDON Revival** | `live.ddon.org/datas/EnemySpawn{,BR,Collab,Custom}.json`（4 玩法变体） | `live.ddon.org/datas/` 独立表 | 原生合成（2,759 条）+ 强化 | Worker `/api/revival`、`/api/news` |
+| **DDO Rising** | `edelarrow/map-spawns`（`Normal Channels` & `Channel 4`） | 两个频道各自的 `GatheringItem.csv` / `Shop.json` / `SpecialShops.json` | 合成/强化（标注 Revival 参考） | Worker `/api/rising` + Discord Live News 入口 |
+| **LegacyDDON** | `legacyddon.com/api/{enemyspawn,quest-spawns,caution-spawns}`（普通 / 任务怪 / 警戒怪） | `legacyddon.com/api/{gathering,shops,specialshops}` | **原生合成（2,371 条）** + 强化（Revival 参考） | Worker `/api/legacy`、`/api/news` |
 
-* **合成与强化**：来自 Revival 官方数据（`CraftingRecipes` / `CraftingRecipesGradeUp`）；在 Rising / Legacy 视图下会明确标注为 `Revival 参考`。
-* **地图坐标**：来自 `edelarrow/ddo-map-viewer-normal-channels`，含入口、地标、采集均值与游戏实测核对点。
-* **中文字典**：精简内嵌于 `data/zh-dict.json`（无需本机 `gmd.csv` 或外部插件即可独立构建）。
+* **合成与强化分类**：28 个武器 / 防具 / 消耗品 / 加工素材 / 家具等中文分类名。
+* **地图坐标**：覆盖 237 个地点，整合 `edelarrow/ddo-map-viewer-normal-channels` 地图入口/地标/采集点、Legacy 任务/警戒怪坐标与游戏实测核对点。
+* **中文字典**：精简内嵌于 `data/zh-dict.json`（含繁转简与日文新字体映射，无需本机 `gmd.csv` 或外部插件即可独立构建）。
 
 ## 本地一键更新与校验
 
