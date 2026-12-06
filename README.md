@@ -2,7 +2,7 @@
 
 整合 DDON（龙之信条 Online）三大私服的实时在线状态、官方公告、资料图鉴（怪物 / 地点 / 物品）、地图坐标、合成强化与职业技能表，部署于 Cloudflare Workers。
 
-线上地址：**https://ddon-hub.com**（备用：https://ddon-hub.3605369480.workers.dev）
+线上地址：**[https://ddon-hub.com](https://ddon-hub.com)**（备用：[https://ddon-hub.3605369480.workers.dev](https://ddon-hub.3605369480.workers.dev)）
 
 ## 三服独立数据源
 
