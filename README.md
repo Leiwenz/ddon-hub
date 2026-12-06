@@ -1,6 +1,6 @@
 # DDON 资料站（网页版）
 
-整合 DDON（龙之信条 Online）三大私服的实时在线状态、官方公告、资料图鉴（怪物 / 地点 / 物品）、地图坐标、合成强化与职业技能表，部署于 Cloudflare Workers。
+DDON 资料站 v3.0 Phase 1 整合龙之信条 Online 三大私服的实时在线状态、官方公告、资料图鉴 · 怪物 / 地点 / 物品、互动地图、合成强化与职业技能表，部署于 Cloudflare Workers。
 
 线上地址：**[https://ddon-hub.com](https://ddon-hub.com)**（备用：[https://ddon-hub.3605369480.workers.dev](https://ddon-hub.3605369480.workers.dev)）
 
@@ -29,14 +29,21 @@ npm run update       # 拉取三服最新数据 + 公告 -> 构建 dist/site -> 
 ```bash
 npm run sync:data    # 拉取三服数据到 src/servers/*.json
 npm run sync:news    # 抓取官方公告快照到 src/news.js
-npm run build        # 构建 dist/site/（index.html, robots.txt, _headers）
-npm run check        # 反引号检查 + 数据隔离与结构完整性校验
+npm run build        # 重建 dist/site/ 的页面、静态资源和七个 JSON 分包
+npm run check        # 静态资源、模块语法、Worker 路由和数据契约校验
 ```
+
+## v3.0 Phase 1 架构
+
+- `web/` 提供首页、服务器总览和各功能模块。原生 ES Modules 处理哈希路由与按需加载，服务器顺序为 DDON Revival → DDO Rising → LegacyDDON。
+- `build/make-web.js` 复制静态资源并生成七个 JSON。 `meta.json` 放置共用字典、公告、链接与服务器元信息。 `server-revival.json`、`server-rising.json`、`server-legacy.json` 分别放置完整变体、物品来源、地图刷点与采集。共享地图、配方、技能各用 `map-meta.json`、`craft.json` 和 `skills.json`。
+- `src/servers/map-meta.json` 保存地图分区、舞台映射、入口及采集点坐标。`src/servers/map-spawns.json` 保存每服的 `variants[vk].spawns` 和 `gather`。互动地图用 Leaflet 展示当前服的频道、敌人、采集和掉落，Worker 的 `/api/map-asset/*` 负责底图和刷点坐标资源。
+- 敌人与素材列表和详情的定位入口通过深链打开对应服务器的互动地图。地图显示网格坐标，并用地点、怪物等级或采集物信息高亮点位。
 
 ## 自动同步与部署
 
 * **GitHub Actions**：`.github/workflows/sync-servers.yml` 每天 UTC 04:00（北京时间 12:00）自动运行 `npm run update`，也可在 GitHub Actions 页面手动触发。仅当数据有变化且全部校验通过时才会自动提交。
-* **Cloudflare Workers Builds**：仓库根目录 `wrangler.jsonc` 指向 `./dist/site` 与 `worker/index.js`（代理 `/api/revival`、`/api/legacy`、`/api/rising`、`/api/news`）。提交推送后由 Cloudflare 自动发布（Build command 留空，Deploy command 为 `npx wrangler deploy`）。
+* **Cloudflare Workers Builds**：仓库根目录 `wrangler.jsonc` 指向 `./dist/site` 与 `worker/index.js`。静态资源优先，Worker 处理状态、公告和地图资源 API。提交推送后由 Cloudflare 自动发布（Build command 留空，Deploy command 为 `npx wrangler deploy`）。
 
 ## 版权与声明
 

@@ -1,9 +1,10 @@
 /**
  * Cloudflare Worker 边缘代理脚本：
- *   - GET /api/revival : 代理 DDON Revival 在线人数（绕过 CORS 限制，缓存 20s）
- *   - GET /api/legacy  : 代理 LegacyDDON 世界状态（GET only，缓存 20s）
- *   - GET /api/rising  : 代理 Dogma Rising 在线人数（缓存 20s）
- *   - GET /api/news    : 实时抓取 Revival 与 Legacy 官方公告（缓存 300s）
+ *   - GET /api/revival     : 代理 DDON Revival 在线人数（绕过 CORS 限制，缓存 20s）
+ *   - GET /api/legacy      : 代理 LegacyDDON 世界状态（GET only，缓存 20s）
+ *   - GET /api/rising      : 代理 Dogma Rising 在线人数（缓存 20s）
+ *   - GET /api/news        : 实时抓取 Revival 与 Legacy 官方公告（缓存 300s）
+ *   - GET /api/map-asset/* : 边缘代理与缓存地图底图、图标及刷怪点坐标 JSON（缓存 24h）
  *
  * 其余路径由静态资源 assets.directory 直接响应，不会进入此 Worker。
  */
@@ -11,6 +12,9 @@
 const REVIVAL_STATUS_URL = 'https://api.ddon.org/api/channel-status'
 const LEGACY_STATUS_URL = 'https://legacyddon.com/rpc/status'
 const RISING_STATUS_URL = 'https://dogmarising.netlify.app/.netlify/functions/status'
+const MAP_ASSET_RAW_BASE = 'https://raw.githubusercontent.com/edelarrow/ddo-map-viewer-normal-channels/main/'
+const MAP_ASSET_ALLOW_RE =
+  /^(images\/maps\/[a-zA-Z0-9_.-]+\.png|images\/icons\/(?:small|large)\/[a-zA-Z0-9_.-]+\.png|images\/icon-job_[a-zA-Z0-9_.-]+\.png|resources\/(?:enemyPositions\/[a-zA-Z0-9_.-]+\.json|poi-icons\/[a-zA-Z0-9_.-]+\.png|[a-zA-Z0-9_.-]+\.json))$/
 
 const NEWS_SOURCES = [
   { id: 'revival', label: 'DDON Revival', url: 'https://live.ddon.org/' },
@@ -19,6 +23,7 @@ const NEWS_SOURCES = [
 
 const STATUS_CACHE_SECONDS = 20
 const NEWS_CACHE_SECONDS = 300
+const ASSET_CACHE_SECONDS = 86400
 const UA = 'Mozilla/5.0 (compatible; ddon-hub-worker/2.0)'
 
 function jsonResponse(body, status, maxAge) {
@@ -251,6 +256,38 @@ async function handleNews() {
   )
 }
 
+async function handleMapAsset(subpath) {
+  let clean = ''
+  try {
+    clean = decodeURIComponent(subpath).replace(/^\/+/, '')
+  } catch {
+    return new Response('bad asset path', { status: 400 })
+  }
+  if (!clean || clean.includes('..') || clean.includes('\\') || !MAP_ASSET_ALLOW_RE.test(clean)) {
+    return new Response('forbidden asset path', { status: 400 })
+  }
+
+  try {
+    const res = await fetch(MAP_ASSET_RAW_BASE + clean, {
+      headers: { 'user-agent': UA },
+      cf: { cacheTtl: ASSET_CACHE_SECONDS, cacheEverything: true },
+    })
+    if (!res.ok) {
+      return new Response(`upstream HTTP ${res.status}`, { status: res.status === 404 ? 404 : 502 })
+    }
+    const contentType = clean.endsWith('.png') ? 'image/png' : 'application/json; charset=utf-8'
+    return new Response(res.body, {
+      status: 200,
+      headers: {
+        'content-type': contentType,
+        'cache-control': `public, max-age=${ASSET_CACHE_SECONDS}`,
+      },
+    })
+  } catch (err) {
+    return new Response(String(err?.message || err), { status: 502 })
+  }
+}
+
 export default {
   async fetch(request) {
     const url = new URL(request.url)
@@ -258,6 +295,9 @@ export default {
     if (url.pathname === '/api/legacy') return handleLegacy()
     if (url.pathname === '/api/rising') return handleRising()
     if (url.pathname === '/api/news') return handleNews()
+    if (url.pathname.startsWith('/api/map-asset/')) {
+      return handleMapAsset(url.pathname.slice('/api/map-asset/'.length))
+    }
     return new Response('not found', {
       status: 404,
       headers: { 'content-type': 'text/plain; charset=utf-8' },

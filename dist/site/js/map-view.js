@@ -1,0 +1,995 @@
+import {
+  buildHash,
+  chanceText,
+  esc,
+  foldText,
+  itemDisplay,
+  loadCraft,
+  loadEnemyPositions,
+  loadMapMeta,
+  loadServerPack,
+  mapImageUrls,
+  monsterDisplayName,
+  stageDisplayName,
+} from "./store.js";
+
+let activeMap = null;
+
+export function destroyActiveMap() {
+  if (activeMap) {
+    try {
+      activeMap.remove();
+    } catch {
+      // ignore
+    }
+    activeMap = null;
+  }
+}
+
+const CONTINENT_ORDER = ["雷斯塔尼亞", "魔赤島", "芬迪姆", "阿克塞爾隆德", "苦澀黑迷宮", "其他"];
+
+function toPx(wx, wz, block) {
+  const sc = block.scale;
+  const scz = block.scale_z || sc;
+  return [block.center_x + wx * sc, block.center_y + wz * scz];
+}
+
+function toLatLng(wx, wz, block) {
+  const [px, py] = toPx(wx, wz, block);
+  return [block.img_height - py, px, Math.floor(px / 10), Math.floor(py / 10)];
+}
+
+function inBlockBounds(px, py, block) {
+  return px >= -20 && px <= block.img_width + 20 && py >= -20 && py <= block.img_height + 20;
+}
+
+function spawnColor(flags) {
+  if (flags & 1 || flags & 2) return "#e07070"; // Boss / AreaBoss
+  if (flags & 4) return "#d66bff"; // Blood Orb
+  if (flags & 8) return "#e0b153"; // High Orb
+  return "#7fb2ff"; // Regular
+}
+
+function spawnFlagLabels(flags) {
+  const arr = [];
+  if (flags & 1) arr.push("Boss");
+  if (flags & 2) arr.push("区域强敌");
+  if (flags & 4) arr.push("血晶(BO)");
+  if (flags & 8) arr.push("高阶血晶(HO)");
+  return arr;
+}
+
+function gatherTypeLabel(t) {
+  const s = String(t || "").toUpperCase();
+  if (s.includes("CHEST")) return "宝箱";
+  if (s.includes("MINING") || s.includes("ORE") || s.includes("ROCK")) return "矿石/岩石";
+  if (s.includes("GRASS") || s.includes("HERB")) return "草药";
+  if (s.includes("FLOWER")) return "花卉";
+  if (s.includes("TREE") || s.includes("WOOD")) return "木材/树";
+  if (s.includes("WATER") || s.includes("FISH")) return "水源";
+  if (s.includes("MUSHROOM")) return "蘑菇";
+  if (s.includes("CRYSTAL") || s.includes("SPARK")) return "结晶/光点";
+  return s.replace(/^OM_GATHER_/, "") || "采集点";
+}
+
+function matchTimeSlot(spawnTime, filter) {
+  const time = String(spawnTime ?? "").trim();
+  if (filter === "all" || !spawnTime || !time || time === "00:00,23:59") return true;
+  const parts = /^([01]\d|2[0-3]):([0-5]\d)\s*,\s*([01]\d|2[0-3]):([0-5]\d)$/.exec(time);
+  if (!parts) return false;
+  const [, startHour, startMinute, endHour, endMinute] = parts.map(Number);
+  const start = startHour * 60 + startMinute;
+  const end = endHour * 60 + endMinute;
+  const overlaps = (from, to) => start <= end
+    ? start <= to && end >= from
+    : start <= to || end >= from;
+  if (filter === "day") return overlaps(6 * 60, 18 * 60 - 1);
+  if (filter === "night") return overlaps(0, 6 * 60 - 1) || overlaps(18 * 60, 24 * 60 - 1);
+  return true;
+}
+
+export async function renderMapView(root, meta, serverKey, query, navigate) {
+  const srvInfo = meta.servers?.[serverKey];
+  if (!srvInfo) {
+    navigate("#/");
+    return;
+  }
+
+  const [mapMeta, pack, craft] = await Promise.all([
+    loadMapMeta(),
+    loadServerPack(serverKey),
+    loadCraft(),
+  ]);
+  if (!root.isConnected) return;
+
+  const variants = srvInfo.variants || {};
+  const variantEntries = Object.entries(variants);
+  const blocks = mapMeta.blocks || {};
+  const stageToBlock = mapMeta.stageToBlock || {};
+
+  // Parse deep-link parameters
+  const qStage = query.get("stage") || "";
+  const qEnemy = query.get("enemy") || "";
+  const qLv = query.get("lv") ? Number(query.get("lv")) : null;
+  const qGatherItem = query.get("gatherItem") || "";
+  const qBlock = query.get("block") || "";
+  const qVar = query.get("variant") || "";
+
+  const initVariant =
+    Object.hasOwn(variants, qVar)
+      ? qVar
+      : srvInfo.defaultVariant || (variantEntries[0] ? variantEntries[0][0] : "normal");
+
+  const spawnStage = qEnemy && !qStage
+    ? pack.mapSpawns?.[initVariant]?.spawns.find(([mid, sid]) => mid === qEnemy && stageToBlock[sid])?.[1]
+    : "";
+  const targetStage = qStage || spawnStage || "";
+  let initBlock = Object.hasOwn(blocks, qBlock) ? qBlock : "";
+  if (!initBlock && targetStage && Object.hasOwn(stageToBlock, targetStage) && blocks[stageToBlock[targetStage].block]) {
+    initBlock = stageToBlock[targetStage].block;
+  }
+  if (!initBlock) {
+    initBlock = blocks.field000_m00 ? "field000_m00" : Object.keys(blocks)[0];
+  }
+
+  const state = {
+    variant: initVariant,
+    blockId: initBlock,
+    continentFilter: "all",
+    treeSearch: "",
+    timeFilter: "all",
+    layers: { enemies: true, gather: true, connections: true, shops: true },
+    rightTab: qGatherItem ? "gather" : "enemies",
+    spotQuery: qEnemy ? monsterDisplayName(meta, qEnemy).label : qGatherItem ? itemDisplay(meta, craft, qGatherItem).label : "",
+    lvMin: qLv !== null && Number.isFinite(qLv) ? String(qLv) : "",
+    lvMax: qLv !== null && Number.isFinite(qLv) ? String(qLv) : "",
+    highlightEnemy: qEnemy,
+    highlightLv: qLv,
+    highlightGatherItem: qGatherItem,
+    highlightStage: targetStage,
+    leftOpen: false,
+    rightOpen: false,
+  };
+
+  root.innerHTML = `
+    <div class="mapMobileBar">
+      <button type="button" id="toggleLeftBtn">🗺️ 区域与图层</button>
+      <button type="button" id="toggleRightBtn">🔍 刷点检索</button>
+      <span class="spacer"></span>
+      <span class="tag" id="mobBlockTag">${esc(blocks[state.blockId]?.name_jp || state.blockId)}</span>
+    </div>
+    <div class="mapShell">
+      <aside class="mapPane left" id="mapLeftPane">
+        <div class="mapPaneHeader">
+          <div style="display:flex;align-items:center;gap:6px">
+            <b style="font-size:13.5px">${esc(srvInfo.label)}</b>
+            <span class="spacer"></span>
+            <select id="mapServerSel" style="padding:3px 6px;font-size:12px">
+              ${["revival", "rising", "legacy"]
+                .filter((sk) => meta.servers?.[sk])
+                .map(
+                  (sk) =>
+                    `<option value="${esc(sk)}" ${sk === serverKey ? "selected" : ""}>${esc(meta.servers[sk].label)}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+          ${
+            variantEntries.length > 1
+              ? `<select id="mapVarSel" style="padding:4px 7px;font-size:12px">
+                  ${variantEntries
+                    .map(
+                      ([vk, vd]) =>
+                        `<option value="${esc(vk)}" ${vk === state.variant ? "selected" : ""}>玩法：${esc(vd.label)} (${vd.stats?.spots || 0})</option>`
+                    )
+                    .join("")}
+                </select>`
+              : ""
+          }
+          <input id="treeSearchInput" value="" placeholder="搜索地图 / 副本 / 大陆…">
+          <select id="continentSel" style="padding:4px 7px;font-size:12px">
+            <option value="all">全部大陆</option>
+            ${CONTINENT_ORDER.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("")}
+          </select>
+          <div class="layerGrid">
+            <label class="layerCheck"><input type="checkbox" data-layer="enemies" checked> 怪物刷点</label>
+            <label class="layerCheck"><input type="checkbox" data-layer="gather" checked> 采集/宝箱</label>
+            <label class="layerCheck"><input type="checkbox" data-layer="connections" checked> 区域入口</label>
+            <label class="layerCheck"><input type="checkbox" data-layer="shops" checked> 商店 NPC</label>
+          </div>
+          <div class="pills" style="margin:2px 0 0" id="timePills">
+            <span class="tag">时段</span>
+            <button type="button" class="pill on" data-time="all" style="padding:2px 8px;font-size:11.5px">全天</button>
+            <button type="button" class="pill" data-time="day" style="padding:2px 8px;font-size:11.5px">☀ 白天</button>
+            <button type="button" class="pill" data-time="night" style="padding:2px 8px;font-size:11.5px">🌙 夜晚</button>
+          </div>
+        </div>
+        <div class="mapPaneBody" id="continentTreeHost"></div>
+      </aside>
+
+      <main class="mapCenter">
+        <div class="mapFloatHeader" id="mapTitleBadge"></div>
+        <div id="leafletMap"></div>
+        <div class="mapStatusBar">
+          <span>坐标：<b id="cursorGrid">(—, —)</b></span>
+          <span>世界坐标：<span id="cursorWorld">—</span></span>
+          <span class="spacer"></span>
+          <span id="mapRenderSummary">正在加载地图…</span>
+        </div>
+      </main>
+
+      <aside class="mapPane right" id="mapRightPane">
+        <div class="mapPaneHeader">
+          <div style="display:flex;align-items:center;gap:6px">
+            <b style="font-size:13.5px">刷点检索 (Spot Search)</b>
+            <span class="spacer"></span>
+            ${
+              state.highlightEnemy || state.highlightGatherItem
+                ? `<button type="button" id="clearHighlightBtn" style="padding:2px 7px;font-size:11px">清除高亮</button>`
+                : ""
+            }
+          </div>
+          <div class="pills" style="margin:0" id="rightTabPills">
+            <button type="button" class="pill ${state.rightTab === "enemies" ? "on" : ""}" data-rtab="enemies" style="padding:3px 9px;font-size:12px">敌人</button>
+            <button type="button" class="pill ${state.rightTab === "gather" ? "on" : ""}" data-rtab="gather" style="padding:3px 9px;font-size:12px">采集</button>
+            <button type="button" class="pill ${state.rightTab === "items" ? "on" : ""}" data-rtab="items" style="padding:3px 9px;font-size:12px">掉落物</button>
+          </div>
+          <input id="spotQueryInput" value="${esc(state.spotQuery)}" placeholder="在本图搜怪物 / 素材…">
+          <div style="display:flex;align-items:center;gap:6px">
+            <span class="tag">等级</span>
+            <input class="lvInput" id="mapLvMin" type="number" min="1" max="200" value="${esc(state.lvMin)}" placeholder="最低" style="width:70px;padding:3px 6px">
+            <span class="cardSub">~</span>
+            <input class="lvInput" id="mapLvMax" type="number" min="1" max="200" value="${esc(state.lvMax)}" placeholder="最高" style="width:70px;padding:3px 6px">
+          </div>
+        </div>
+        <div class="mapPaneBody" id="spotListHost"></div>
+      </aside>
+    </div>
+  `;
+
+  // Initialize Leaflet map
+  const L = window.L;
+  if (!L) {
+    root.querySelector("#mapRenderSummary").textContent = "Leaflet 脚本加载失败，请检查网络连接";
+    return;
+  }
+
+  const map = L.map(root.querySelector("#leafletMap"), {
+    crs: L.CRS.Simple,
+    minZoom: -3,
+    maxZoom: 3,
+    zoomSnap: 0.25,
+    attributionControl: false,
+  });
+  activeMap = map;
+
+  const layerGroups = {
+    image: L.layerGroup().addTo(map),
+    enemies: L.layerGroup().addTo(map),
+    gather: L.layerGroup().addTo(map),
+    connections: L.layerGroup().addTo(map),
+    shops: L.layerGroup().addTo(map),
+  };
+
+  let renderVersion = 0;
+  let overlayBlockId = "";
+  let currentData = { enemies: [], gathers: [], itemDrops: [] };
+  const pagerIdx = new Map();
+
+  function renderTree() {
+    const host = root.querySelector("#continentTreeHost");
+    const q = foldText(state.treeSearch.trim(), meta.charMap);
+    const tree = mapMeta.continentTree || [];
+    let html = "";
+    for (const grp of tree) {
+      if (state.continentFilter !== "all" && grp.continent !== state.continentFilter) continue;
+      const matchedBlocks = [];
+      for (const b of grp.blocks || []) {
+        const stageNames = (b.stages || []).map((st) => {
+          const sd = stageDisplayName(meta, st.sid);
+          return `${sd.zh} ${sd.ja} ${st.stageKey}`;
+        });
+        const hay = foldText(`${b.id} ${b.name_jp} ${b.name_en} ${stageNames.join(" ")}`, meta.charMap);
+        if (q && !hay.includes(q)) continue;
+        matchedBlocks.push(b);
+      }
+      if (matchedBlocks.length === 0) continue;
+
+      const expanded = Boolean(q || state.continentFilter !== "all" || matchedBlocks.some((b) => b.id === state.blockId));
+      html += `
+        <div class="treeGroup">
+          <button type="button" class="treeToggle" data-tree-toggle="${esc(grp.continent)}">
+            <span>${esc(grp.continent)}</span>
+            <span class="pillCount">${matchedBlocks.length}</span>
+          </button>
+          <div class="treeList" style="display:${expanded ? "flex" : "none"}">
+            ${matchedBlocks
+              .map((b) => {
+                const firstSid = b.stages?.[0]?.sid;
+                const firstStageZh = firstSid ? stageDisplayName(meta, firstSid).zh : "";
+                const title = firstStageZh && firstStageZh !== b.name_jp ? `${b.name_jp} · ${firstStageZh}` : b.name_jp || b.name_en || b.id;
+                return `
+                  <div class="treeItem ${b.id === state.blockId ? "on" : ""}" data-select-block="${esc(b.id)}">
+                    <span>${esc(title)}</span>
+                    <span class="treeItemSub">${esc(b.name_en || b.id)} (${b.stages?.length || 0} 区域)</span>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        </div>
+      `;
+    }
+    host.innerHTML = html || `<div class="empty">没有匹配的地图</div>`;
+  }
+
+  function buildDropHtml(dropTableId, dropsDict) {
+    if (!dropTableId) return "";
+    const table = dropsDict?.[String(dropTableId)];
+    if (!table || !table.items?.length) return "";
+    const chips = table.items
+      .slice(0, 12)
+      .map((it) => {
+        const info = itemDisplay(meta, craft, it[0]);
+        const qty = it[1] !== it[2] ? `×${it[1]}-${it[2]}` : "";
+        return `<a class="chip" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: info.label, open: it[0] }))}">${esc(info.label)} <b>${esc(chanceText(it[3]))}</b>${esc(qty)}</a>`;
+      })
+      .join("");
+    return `<div style="margin-top:6px"><div class="cardSub" style="margin-bottom:4px">掉落物（点击查素材来源）：</div><div class="chipRow" style="margin:0">${chips}</div></div>`;
+  }
+
+  async function loadAndRenderBlock(autoFocusTarget = false) {
+    const version = ++renderVersion;
+    const block = blocks[state.blockId];
+    if (!block) return;
+
+    root.querySelector("#mobBlockTag").textContent = block.name_jp || state.blockId;
+    root.querySelector("#mapTitleBadge").textContent = `${block.continent || ""} · ${block.name_jp || block.name_en || state.blockId}`;
+    const summaryEl = root.querySelector("#mapRenderSummary");
+    summaryEl.textContent = "正在加载地图与刷点坐标…";
+
+    for (const [name, group] of Object.entries(layerGroups)) {
+      if (name !== "image") group.clearLayers();
+    }
+    currentData = { enemies: [], gathers: [], itemDrops: [] };
+    pagerIdx.clear();
+    renderSpotSearch();
+
+    if (overlayBlockId !== state.blockId) {
+      overlayBlockId = state.blockId;
+      layerGroups.image.clearLayers();
+      const bounds = [[0, 0], [block.img_height, block.img_width]];
+      const urls = mapImageUrls(block.img_file);
+      const overlay = L.imageOverlay(urls.primary, bounds).addTo(layerGroups.image);
+      overlay.once("error", () => {
+        if (activeMap === map && layerGroups.image.hasLayer(overlay)) overlay.setUrl(urls.fallback);
+      });
+      map.setMaxBounds([
+        [-block.img_height * 0.25, -block.img_width * 0.25],
+        [block.img_height * 1.25, block.img_width * 1.25],
+      ]);
+      map.fitBounds(bounds);
+    }
+
+    // Stage mappings in this block
+    const blockStages = new Map(); // sid -> { stageKey, stageNo }
+    for (const [stKey, sid] of Object.entries(block.stage_ids || {})) {
+      const stageNo = /^st\d+$/i.test(stKey) ? String(Number.parseInt(stKey.slice(2), 10)) : null;
+      blockStages.set(String(sid), { stageKey: stKey, stageNo });
+    }
+
+    // 1. Connections & Shops
+    if (state.layers.connections) {
+      for (const c of mapMeta.connections?.[state.blockId] || []) {
+        const [wx, wz, toMap, jp, sid] = c;
+        const [lat, lng, gx, gy] = toLatLng(wx, wz, block);
+        const stName = sid ? stageDisplayName(meta, sid).label : jp || toMap;
+        const marker = L.circleMarker([lat, lng], {
+          radius: 5,
+          color: "#57c08a",
+          fillColor: "#57c08a",
+          fillOpacity: 0.75,
+          weight: 1.5,
+        }).addTo(layerGroups.connections);
+        const targetBlock = sid && stageToBlock[String(sid)]?.block;
+        marker.bindPopup(
+          `<div><b>入口：${esc(stName)}</b><div class="cardSub">坐标 (${gx}, ${gy}) · ${esc(toMap)}</div>${
+            targetBlock && blocks[targetBlock] && targetBlock !== state.blockId
+              ? `<button type="button" class="mapBtn" data-jump-block="${esc(targetBlock)}" style="margin-top:6px">进入该区域地图 →</button>`
+              : ""
+          }</div>`
+        );
+      }
+    }
+
+    if (state.layers.shops) {
+      for (const sh of mapMeta.shops || []) {
+        if (sh[0] !== state.blockId) continue;
+        const [, wx, wz, npc, shopId] = sh;
+        const [lat, lng, gx, gy] = toLatLng(wx, wz, block);
+        const marker = L.circleMarker([lat, lng], {
+          radius: 5,
+          color: "#e0b153",
+          fillColor: "#e0b153",
+          fillOpacity: 0.85,
+          weight: 1.5,
+        }).addTo(layerGroups.shops);
+        marker.bindPopup(
+          `<div><b>商店 NPC：${esc(npc)}</b><div class="cardSub">Shop #${esc(String(shopId))} · 坐标 (${gx}, ${gy})</div></div>`
+        );
+      }
+    }
+
+    // 2. Gather points in this block
+    const serverGatherAll = pack.mapGather || {};
+    const serverGatherVar =
+      serverKey === "legacy"
+        ? serverGatherAll
+        : serverGatherAll[state.variant] || serverGatherAll.normal || {};
+
+    const gatheredPins = [];
+    for (const [sid, info] of blockStages.entries()) {
+      if (!info.stageNo) continue;
+      const pts = mapMeta.gatherPoints?.[info.stageNo] || [];
+      const stageData = serverGatherVar[sid];
+      for (const pt of pts) {
+        const [gtype, gid, posId, wx, wz] = pt;
+        let items = [];
+        if (serverKey === "legacy") {
+          items = Array.isArray(stageData) ? stageData : [];
+        } else if (stageData && typeof stageData === "object") {
+          items = stageData[`${gid}:${posId}`] || [];
+        }
+        if (items.length === 0) continue;
+        const [lat, lng, gx, gy] = toLatLng(wx, wz, block);
+        const matchesHighlight =
+          state.highlightGatherItem &&
+          (!state.highlightStage || state.highlightStage === sid) &&
+          items.some((it) => String(it[0]) === String(state.highlightGatherItem));
+
+        gatheredPins.push({ sid, gtype, gid, posId, lat, lng, gx, gy, wx, wz, items, matchesHighlight });
+
+        if (state.layers.gather) {
+          const marker = L.circleMarker([lat, lng], {
+            radius: matchesHighlight ? 9 : 4.5,
+            color: matchesHighlight ? "#fff3a6" : "#57c08a",
+            fillColor: matchesHighlight ? "#e0b153" : "#2f8f63",
+            fillOpacity: matchesHighlight ? 0.95 : 0.8,
+            weight: matchesHighlight ? 2.5 : 1.2,
+          }).addTo(layerGroups.gather);
+
+          const stDisp = stageDisplayName(meta, sid);
+          const itemRows = items
+            .slice(0, 14)
+            .map((it) => {
+              const idisp = itemDisplay(meta, craft, it[0]);
+              const qty = serverKey === "legacy" ? `×${it[1]}-${it[2]}` : it[1] !== it[2] ? `×${it[1]}-${it[2]}` : `×${it[1]}`;
+              const prob = serverKey !== "legacy" && it[3] != null ? ` <b>${esc(chanceText(it[3]))}</b>` : "";
+              return `<a class="chip" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: idisp.label, open: it[0] }))}">${esc(idisp.label)} ${qty}${prob}</a>`;
+            })
+            .join("");
+
+          marker.bindPopup(`
+            <div>
+              <b>${esc(gatherTypeLabel(gtype))}</b> <span class="tag">${esc(stDisp.label)}</span>
+              <div class="cardSub">坐标 (${gx}, ${gy}) · Group ${gid} / Pos ${posId}</div>
+              <div class="chipRow" style="margin-top:6px">${itemRows}</div>
+            </div>
+          `);
+          marker.__pinMeta = gatheredPins[gatheredPins.length - 1];
+          gatheredPins[gatheredPins.length - 1].marker = marker;
+        }
+      }
+    }
+
+    // 3. Enemy spawns in this block
+    const mapSpawnVar = pack.mapSpawns?.[state.variant] || pack.mapSpawns?.normal;
+    const isDirectCoord = serverKey === "legacy" && (state.variant === "quest" || state.variant === "caution");
+    const vDrops = (pack.server?.variants?.[state.variant]?.drops) || pack.server?.drops || {};
+
+    const enemyPins = [];
+    if (mapSpawnVar) {
+      if (isDirectCoord) {
+        for (const sp of mapSpawnVar.spawns || []) {
+          const [mid, sid, lv, tid, wx, wz, flags, label] = sp;
+          if (!blockStages.has(String(sid))) continue;
+          const [px, py] = toPx(wx, wz, block);
+          if (!inBlockBounds(px, py, block)) continue;
+          const [lat, lng, gx, gy] = toLatLng(wx, wz, block);
+          const matchesHighlight =
+            state.highlightEnemy &&
+            mid === state.highlightEnemy &&
+            (state.highlightLv === null || lv === state.highlightLv) &&
+            (!state.highlightStage || String(sid) === state.highlightStage);
+          enemyPins.push({
+            mid,
+            sid: String(sid),
+            lv,
+            tid,
+            flags,
+            spawnTime: "",
+            extraLabel: label,
+            lat,
+            lng,
+            gx,
+            gy,
+            wx,
+            wz,
+            matchesHighlight,
+          });
+        }
+      } else {
+        // Load enemyPositions/<stageNo>.json for all stages in this block
+        const stageNosNeeded = new Set();
+        const blockRows = [];
+        for (const sp of mapSpawnVar.spawns || []) {
+          const sid = String(sp[1]);
+          const stInfo = blockStages.get(sid);
+          if (!stInfo || !stInfo.stageNo) continue;
+          if (!matchTimeSlot(sp[8], state.timeFilter)) continue;
+          stageNosNeeded.add(stInfo.stageNo);
+          blockRows.push({ sp, stageNo: stInfo.stageNo });
+        }
+
+        const posByStageNo = new Map();
+        await Promise.all(
+          [...stageNosNeeded].map(async (sno) => {
+            posByStageNo.set(sno, await loadEnemyPositions(sno));
+          })
+        );
+        if (activeMap !== map || version !== renderVersion) return;
+
+        // The coordinate file is keyed by spawn group and position, independent of the server's LayerNo.
+        const lookupByStageNo = new Map();
+        for (const [sno, posData] of posByStageNo.entries()) {
+          if (!posData) continue;
+          const positions = new Map();
+          for (const [groupId, group] of Object.entries(posData)) {
+            const points = Array.isArray(group) ? group : group?.spawns || [];
+            for (const [index, point] of points.entries()) {
+              positions.set(`${groupId}|${point.posIdx ?? index}`, point.Position);
+            }
+          }
+          lookupByStageNo.set(sno, positions);
+        }
+
+        for (const { sp, stageNo } of blockRows) {
+          const [mid, sid, lv, tid, , groupId, posIdx, flags, spawnTime] = sp;
+          const position = lookupByStageNo.get(stageNo)?.get(`${groupId}|${posIdx}`);
+          if (!position) continue;
+          const { x: wx, z: wz } = position;
+          const [px, py] = toPx(wx, wz, block);
+          if (!inBlockBounds(px, py, block)) continue;
+          const [lat, lng, gx, gy] = toLatLng(wx, wz, block);
+          const matchesHighlight =
+            state.highlightEnemy &&
+            mid === state.highlightEnemy &&
+            (state.highlightLv === null || lv === state.highlightLv) &&
+            (!state.highlightStage || String(sid) === state.highlightStage);
+          enemyPins.push({
+            mid,
+            sid: String(sid),
+            lv,
+            tid,
+            flags,
+            spawnTime,
+            extraLabel: "",
+            lat,
+            lng,
+            gx,
+            gy,
+            wx,
+            wz,
+            matchesHighlight,
+          });
+        }
+      }
+    }
+
+    if (state.layers.enemies) {
+      for (const pin of enemyPins) {
+        const baseColor = spawnColor(pin.flags);
+        const marker = L.circleMarker([pin.lat, pin.lng], {
+          radius: pin.matchesHighlight ? 10 : pin.flags & 1 ? 7 : 5.5,
+          color: pin.matchesHighlight ? "#fff3a6" : "#14161a",
+          fillColor: baseColor,
+          fillOpacity: 0.92,
+          weight: pin.matchesHighlight ? 3 : 1.5,
+        }).addTo(layerGroups.enemies);
+
+        const md = monsterDisplayName(meta, pin.mid);
+        const sd = stageDisplayName(meta, pin.sid);
+        const fLabels = spawnFlagLabels(pin.flags);
+        marker.bindPopup(`
+          <div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <b>${esc(md.label)}</b>
+              <span class="tag accent">Lv${pin.lv}</span>
+              ${fLabels.map((fl) => `<span class="tag warn">${esc(fl)}</span>`).join("")}
+            </div>
+            <div class="cardSub">${esc(md.ja || md.en || "")} · ${esc(pin.mid)}</div>
+            <div class="cardSub" style="margin-top:3px">区域：${esc(sd.label)} · 坐标 (${pin.gx}, ${pin.gy})${pin.spawnTime ? ` · 时段 ${esc(pin.spawnTime)}` : ""}</div>
+            ${pin.extraLabel ? `<div class="cardSub">任务/点位：${esc(pin.extraLabel)}</div>` : ""}
+            ${buildDropHtml(pin.tid, vDrops)}
+            <div style="margin-top:8px">
+              <a class="mapBtn" href="${esc(buildHash(`/s/${serverKey}/enemies`, { q: md.label, open: pin.mid, variant: state.variant }))}">在敌人图鉴查看全部地点 →</a>
+            </div>
+          </div>
+        `);
+        pin.marker = marker;
+      }
+    }
+
+    // Build drop-item reverse index for Spot Search "掉落物" tab
+    const itemDropMap = new Map();
+    for (const pin of enemyPins) {
+      if (!pin.tid) continue;
+      const table = vDrops[String(pin.tid)];
+      const itemIds = new Set((table?.items || []).map(([id]) => String(id)));
+      for (const iid of itemIds) {
+        let arr = itemDropMap.get(iid);
+        if (!arr) {
+          arr = [];
+          itemDropMap.set(iid, arr);
+        }
+        arr.push(pin);
+      }
+    }
+
+    currentData = {
+      enemies: enemyPins,
+      gathers: gatheredPins,
+      itemDrops: [...itemDropMap.entries()].map(([iid, pins]) => ({ iid, pins })),
+    };
+
+    summaryEl.textContent = `当前地图：怪物 ${enemyPins.length} 处 · 采集/宝箱 ${gatheredPins.length} 处`;
+    renderSpotSearch();
+
+    if (autoFocusTarget) {
+      const targetPin =
+        enemyPins.find((p) => p.matchesHighlight && p.marker) ||
+        gatheredPins.find((p) => p.matchesHighlight && p.marker);
+      if (targetPin?.marker) {
+        map.setView([targetPin.lat, targetPin.lng], Math.max(map.getZoom(), 0.75), { animate: true });
+        targetPin.marker.openPopup();
+      }
+    }
+  }
+
+  function focusMarker(pin) {
+    if (!pin?.marker) return;
+    map.setView([pin.lat, pin.lng], Math.max(map.getZoom(), 0.75), { animate: true });
+    pin.marker.openPopup();
+  }
+
+  function renderSpotSearch() {
+    const host = root.querySelector("#spotListHost");
+    const q = foldText(state.spotQuery.trim(), meta.charMap);
+    const minLv = state.lvMin !== "" ? Number(state.lvMin) : null;
+    const maxLv = state.lvMax !== "" ? Number(state.lvMax) : null;
+
+    if (state.rightTab === "enemies") {
+      // Group strictly by (mid, exactLv)
+      const groups = new Map();
+      for (const pin of currentData.enemies) {
+        if (minLv !== null && pin.lv < minLv) continue;
+        if (maxLv !== null && pin.lv > maxLv) continue;
+        const gk = `${pin.mid}|${pin.lv}`;
+        let arr = groups.get(gk);
+        if (!arr) {
+          arr = [];
+          groups.set(gk, arr);
+        }
+        arr.push(pin);
+      }
+
+      const items = [];
+      for (const [gk, pins] of groups.entries()) {
+        const [mid, lvStr] = gk.split("|");
+        const md = monsterDisplayName(meta, mid);
+        if (q && !foldText(`${mid} ${md.label} ${md.zh} ${md.ja} ${md.en}`, meta.charMap).includes(q)) continue;
+        items.push({ gk, mid, lv: Number(lvStr), md, pins, highlighted: pins.some((p) => p.matchesHighlight) });
+      }
+      items.sort((a, b) => Number(b.highlighted) - Number(a.highlighted) || a.lv - b.lv || b.pins.length - a.pins.length);
+
+      host.innerHTML =
+        items.length === 0
+          ? `<div class="empty">当前地图没有匹配的敌人刷点</div>`
+          : items
+              .slice(0, 120)
+              .map((it) => {
+                const idx = pagerIdx.get(it.gk) || 0;
+                const safeIdx = ((idx % it.pins.length) + it.pins.length) % it.pins.length;
+                return `
+                  <div class="spotCard ${it.highlighted ? "on" : ""}" data-spot-group="${esc(it.gk)}">
+                    <div class="spotCardRow">
+                      <b>${esc(it.md.label)}</b>
+                      <span class="tag accent">Lv${it.lv}</span>
+                    </div>
+                    <div class="spotCardRow">
+                      <span class="cardSub">${esc(it.md.ja || it.mid)}</span>
+                      <span class="spotPager">
+                        <button type="button" data-page="-1" data-pg-key="${esc(it.gk)}">◀</button>
+                        <span>${safeIdx + 1}/${it.pins.length}</span>
+                        <button type="button" data-page="1" data-pg-key="${esc(it.gk)}">▶</button>
+                      </span>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("");
+
+      host.querySelectorAll("[data-spot-group]").forEach((card) => {
+        card.addEventListener("click", (ev) => {
+          const pgBtn = ev.target.closest("[data-page]");
+          const gk = card.getAttribute("data-spot-group");
+          const item = items.find((x) => x.gk === gk);
+          if (!item) return;
+          let cur = pagerIdx.get(gk) || 0;
+          if (pgBtn) {
+            cur = (cur + Number(pgBtn.getAttribute("data-page")) + item.pins.length) % item.pins.length;
+            pagerIdx.set(gk, cur);
+            renderSpotSearch();
+          }
+          focusMarker(item.pins[cur % item.pins.length]);
+        });
+      });
+    } else if (state.rightTab === "gather") {
+      const byItem = new Map();
+      for (const pin of currentData.gathers) {
+        for (const it of pin.items) {
+          const iid = String(it[0]);
+          let arr = byItem.get(iid);
+          if (!arr) {
+            arr = [];
+            byItem.set(iid, arr);
+          }
+          arr.push(pin);
+        }
+      }
+      const rows = [];
+      for (const [iid, pins] of byItem.entries()) {
+        const disp = itemDisplay(meta, craft, iid);
+        if (q && !foldText(`${iid} ${disp.zh} ${disp.ja} ${disp.en}`, meta.charMap).includes(q)) continue;
+        rows.push({
+          gk: `g:${iid}`,
+          iid,
+          disp,
+          pins,
+          highlighted: state.highlightGatherItem === iid,
+        });
+      }
+      rows.sort((a, b) => Number(b.highlighted) - Number(a.highlighted) || b.pins.length - a.pins.length);
+
+      host.innerHTML =
+        rows.length === 0
+          ? `<div class="empty">当前地图没有匹配的采集物品</div>`
+          : rows
+              .slice(0, 140)
+              .map((it) => {
+                const idx = pagerIdx.get(it.gk) || 0;
+                const safeIdx = ((idx % it.pins.length) + it.pins.length) % it.pins.length;
+                return `
+                  <div class="spotCard ${it.highlighted ? "on" : ""}" data-spot-group="${esc(it.gk)}">
+                    <div class="spotCardRow">
+                      <b>${esc(it.disp.label)}</b>
+                      <span class="tag ok">${it.pins.length} 处</span>
+                    </div>
+                    <div class="spotCardRow">
+                      <span class="cardSub">${esc(it.disp.jaLabel || `ID ${it.iid}`)}</span>
+                      <span class="spotPager">
+                        <button type="button" data-page="-1" data-pg-key="${esc(it.gk)}">◀</button>
+                        <span>${safeIdx + 1}/${it.pins.length}</span>
+                        <button type="button" data-page="1" data-pg-key="${esc(it.gk)}">▶</button>
+                      </span>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("");
+
+      host.querySelectorAll("[data-spot-group]").forEach((card) => {
+        card.addEventListener("click", (ev) => {
+          const pgBtn = ev.target.closest("[data-page]");
+          const gk = card.getAttribute("data-spot-group");
+          const item = rows.find((x) => x.gk === gk);
+          if (!item) return;
+          let cur = pagerIdx.get(gk) || 0;
+          if (pgBtn) {
+            cur = (cur + Number(pgBtn.getAttribute("data-page")) + item.pins.length) % item.pins.length;
+            pagerIdx.set(gk, cur);
+            renderSpotSearch();
+          }
+          focusMarker(item.pins[cur % item.pins.length]);
+        });
+      });
+    } else {
+      const rows = [];
+      for (const { iid, pins } of currentData.itemDrops) {
+        const disp = itemDisplay(meta, craft, iid);
+        if (q && !foldText(`${iid} ${disp.zh} ${disp.ja} ${disp.en}`, meta.charMap).includes(q)) continue;
+        rows.push({ gk: `d:${iid}`, iid, disp, pins });
+      }
+      rows.sort((a, b) => b.pins.length - a.pins.length);
+      host.innerHTML =
+        rows.length === 0
+          ? `<div class="empty">当前地图没有匹配的掉落物</div>`
+          : rows
+              .slice(0, 140)
+              .map((it) => {
+                const idx = pagerIdx.get(it.gk) || 0;
+                const safeIdx = ((idx % it.pins.length) + it.pins.length) % it.pins.length;
+                return `
+                  <div class="spotCard" data-spot-group="${esc(it.gk)}">
+                    <div class="spotCardRow">
+                      <b>${esc(it.disp.label)}</b>
+                      <span class="tag accent">${it.pins.length} 怪</span>
+                    </div>
+                    <div class="spotCardRow">
+                      <span class="cardSub">${esc(it.disp.jaLabel || `ID ${it.iid}`)}</span>
+                      <span class="spotPager">
+                        <button type="button" data-page="-1" data-pg-key="${esc(it.gk)}">◀</button>
+                        <span>${safeIdx + 1}/${it.pins.length}</span>
+                        <button type="button" data-page="1" data-pg-key="${esc(it.gk)}">▶</button>
+                      </span>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("");
+
+      host.querySelectorAll("[data-spot-group]").forEach((card) => {
+        card.addEventListener("click", (ev) => {
+          const pgBtn = ev.target.closest("[data-page]");
+          const gk = card.getAttribute("data-spot-group");
+          const item = rows.find((x) => x.gk === gk);
+          if (!item) return;
+          let cur = pagerIdx.get(gk) || 0;
+          if (pgBtn) {
+            cur = (cur + Number(pgBtn.getAttribute("data-page")) + item.pins.length) % item.pins.length;
+            pagerIdx.set(gk, cur);
+            renderSpotSearch();
+          }
+          focusMarker(item.pins[cur % item.pins.length]);
+        });
+      });
+    }
+  }
+
+  // Live cursor grid XY & world coords
+  const cursorGridEl = root.querySelector("#cursorGrid");
+  const cursorWorldEl = root.querySelector("#cursorWorld");
+  map.on("mousemove", (ev) => {
+    const block = blocks[state.blockId];
+    if (!block) return;
+    const px = ev.latlng.lng;
+    const py = block.img_height - ev.latlng.lat;
+    const gx = Math.floor(px / 10);
+    const gy = Math.floor(py / 10);
+    const wx = Math.round((px - block.center_x) / block.scale);
+    const wz = Math.round((py - block.center_y) / (block.scale_z || block.scale));
+    cursorGridEl.textContent = `(${gx}, ${gy})`;
+    cursorWorldEl.textContent = `(${wx}, ${wz})`;
+  });
+
+  // Popup jump-to-block handler
+  map.on("popupopen", (ev) => {
+    const el = ev.popup.getElement();
+    el?.querySelectorAll("[data-jump-block]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.blockId = btn.getAttribute("data-jump-block");
+        renderTree();
+        loadAndRenderBlock(false);
+      });
+    });
+  });
+
+  // Bind UI controls
+  root.querySelector("#mapServerSel")?.addEventListener("change", (ev) => {
+    navigate(`#/s/${ev.target.value}/map`);
+  });
+
+  root.querySelector("#mapVarSel")?.addEventListener("change", (ev) => {
+    state.variant = ev.target.value;
+    loadAndRenderBlock(false);
+  });
+
+  root.querySelector("#treeSearchInput")?.addEventListener("input", (ev) => {
+    state.treeSearch = ev.target.value;
+    renderTree();
+  });
+
+  root.querySelector("#continentSel")?.addEventListener("change", (ev) => {
+    state.continentFilter = ev.target.value;
+    renderTree();
+  });
+
+  root.querySelector("#continentTreeHost")?.addEventListener("click", (ev) => {
+    const toggle = ev.target.closest("[data-tree-toggle]");
+    if (toggle) {
+      const list = toggle.nextElementSibling;
+      if (list) list.style.display = list.style.display === "none" ? "flex" : "none";
+      return;
+    }
+    const blk = ev.target.closest("[data-select-block]");
+    if (blk) {
+      state.blockId = blk.getAttribute("data-select-block");
+      state.highlightEnemy = "";
+      state.highlightGatherItem = "";
+      state.highlightStage = "";
+      renderTree();
+      loadAndRenderBlock(false);
+    }
+  });
+
+  root.querySelectorAll("[data-layer]").forEach((chk) => {
+    chk.addEventListener("change", () => {
+      state.layers[chk.getAttribute("data-layer")] = chk.checked;
+      loadAndRenderBlock(false);
+    });
+  });
+
+  root.querySelector("#timePills")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-time]");
+    if (!btn) return;
+    state.timeFilter = btn.getAttribute("data-time");
+    root.querySelectorAll("#timePills .pill").forEach((b) => {
+      b.classList.toggle("on", b.getAttribute("data-time") === state.timeFilter);
+    });
+    loadAndRenderBlock(false);
+  });
+
+  root.querySelector("#rightTabPills")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-rtab]");
+    if (!btn) return;
+    state.rightTab = btn.getAttribute("data-rtab");
+    state.spotQuery = "";
+    root.querySelector("#spotQueryInput").value = "";
+    root.querySelectorAll("#rightTabPills .pill").forEach((b) => {
+      b.classList.toggle("on", b.getAttribute("data-rtab") === state.rightTab);
+    });
+    renderSpotSearch();
+  });
+
+  root.querySelector("#spotQueryInput")?.addEventListener("input", (ev) => {
+    state.spotQuery = ev.target.value;
+    renderSpotSearch();
+  });
+  root.querySelector("#mapLvMin")?.addEventListener("input", (ev) => {
+    state.lvMin = ev.target.value;
+    renderSpotSearch();
+  });
+  root.querySelector("#mapLvMax")?.addEventListener("input", (ev) => {
+    state.lvMax = ev.target.value;
+    renderSpotSearch();
+  });
+  root.querySelector("#clearHighlightBtn")?.addEventListener("click", (ev) => {
+    state.highlightEnemy = "";
+    state.highlightLv = null;
+    state.highlightGatherItem = "";
+    state.highlightStage = "";
+    state.spotQuery = "";
+    state.lvMin = "";
+    state.lvMax = "";
+    ev.target.remove();
+    root.querySelector("#spotQueryInput").value = "";
+    root.querySelector("#mapLvMin").value = "";
+    root.querySelector("#mapLvMax").value = "";
+    loadAndRenderBlock(false);
+  });
+
+  // Mobile drawer toggles
+  const leftPane = root.querySelector("#mapLeftPane");
+  const rightPane = root.querySelector("#mapRightPane");
+  root.querySelector("#toggleLeftBtn")?.addEventListener("click", () => {
+    rightPane.classList.remove("open");
+    leftPane.classList.toggle("open");
+  });
+  root.querySelector("#toggleRightBtn")?.addEventListener("click", () => {
+    leftPane.classList.remove("open");
+    rightPane.classList.toggle("open");
+  });
+
+  renderTree();
+  await loadAndRenderBlock(Boolean(state.highlightEnemy || state.highlightGatherItem));
+}

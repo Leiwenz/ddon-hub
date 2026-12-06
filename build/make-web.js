@@ -8,11 +8,17 @@
 const fs = require('node:fs')
 const path = require('node:path')
 
-const { buildPage, checkPage } = require('./web-page.js')
-const manifest = require(path.join(__dirname, '..', 'src', 'manifest.js'))
+const { SNAPSHOT, LEGEND } = require('../src/data.js')
+const { LINKS } = require('../src/links.js')
+const manifest = require('../src/manifest.js')
+const news = require('../src/news.js')
+const assets = require('../src/assets-inline.js')
 
 const ROOT = path.join(__dirname, '..')
 const OUT_DIR = path.join(ROOT, 'dist', 'site')
+const SOURCE_DIR = path.join(ROOT, 'src', 'servers')
+const LIMIT = 15 * 1024 * 1024
+const SERVERS = ['revival', 'rising', 'legacy']
 
 const ROBOTS = `# 欢迎搜索引擎收录：本站只是把公开资料整合成一个便于查阅的界面。
 User-agent: *
@@ -39,22 +45,97 @@ const HEADERS = `/*
   Referrer-Policy: no-referrer
 `
 
+function readJson(name) {
+  return JSON.parse(fs.readFileSync(path.join(SOURCE_DIR, name), 'utf8'))
+}
+
+function serverMeta({ label, declaredIn, source, defaultVariant, stats, variants }) {
+  return {
+    label, declaredIn, source, defaultVariant, stats,
+    variants: Object.fromEntries(Object.entries(variants).map(([key, variant]) => {
+      const { slug, label, source, stats } = variant
+      return [key, { slug, label, source, stats }]
+    })),
+  }
+}
+
+function writePng(name) {
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(assets[name])
+  const png = match && Buffer.from(match[1], 'base64')
+  if (!png || png.length <= 8 || png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
+    throw new Error(`Invalid PNG asset: ${name}`)
+  }
+  fs.writeFileSync(path.join(OUT_DIR, 'assets', `${name}.png`), png)
+}
+
+function printFiles(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const file = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      printFiles(file)
+      continue
+    }
+    const size = fs.statSync(file).size
+    const name = path.relative(OUT_DIR, file).split(path.sep).join('/')
+    if (size >= LIMIT) throw new Error(`${name} exceeds the file size limit: ${size} bytes`)
+    console.log(`  ${name}  ${(size / 1024).toFixed(3)} KB (${size} bytes)`)
+  }
+}
+
 function main() {
-  fs.mkdirSync(OUT_DIR, { recursive: true })
+  const index = readJson('index.json')
+  const sources = readJson('item-sources.json')
+  const mapSpawns = readJson('map-spawns.json')
+  if (sources.schemaVersion !== 2) throw new Error('Expected per-server item source schema v2')
 
-  const html = buildPage()
-  const boot = checkPage(html, 'web')
+  const { capturedAt, defaultServer, charMap, monsters, stages, itemNames } = index
+  const meta = {
+    capturedAt, skillsCapturedAt: manifest.capturedAt, defaultServer, charMap, monsters, stages, itemNames,
+    links: LINKS, news,
+    servers: Object.fromEntries(SERVERS.map((key) => [key, serverMeta(index.servers[key])])),
+  }
+  const dataDir = path.join(OUT_DIR, 'data')
+  const writeJson = (name, value) => fs.writeFileSync(path.join(dataDir, name), JSON.stringify(value))
 
-  fs.writeFileSync(path.join(OUT_DIR, 'index.html'), html, 'utf8')
-  fs.writeFileSync(path.join(OUT_DIR, 'robots.txt'), ROBOTS, 'utf8')
-  fs.writeFileSync(path.join(OUT_DIR, '_headers'), HEADERS, 'utf8')
+  // Keep the recursive removal inside the project even if dist is a junction.
+  const distDir = path.dirname(OUT_DIR)
+  fs.mkdirSync(distDir, { recursive: true })
+  const expectedDist = path.join(fs.realpathSync(ROOT), 'dist')
+  if (fs.realpathSync(distDir) !== expectedDist ||
+      (fs.existsSync(OUT_DIR) && fs.realpathSync(OUT_DIR) !== path.join(expectedDist, 'site'))) {
+    throw new Error('Build output must resolve inside the project dist directory')
+  }
+  fs.rmSync(OUT_DIR, { recursive: true, force: true })
+  fs.cpSync(path.join(ROOT, 'web'), OUT_DIR, { recursive: true })
+  fs.mkdirSync(dataDir, { recursive: true })
+  fs.mkdirSync(path.join(OUT_DIR, 'assets'), { recursive: true })
+  writePng('favicon')
+  writePng('crest')
 
-  const kb = (Buffer.byteLength(html) / 1024).toFixed(0)
-  const serverKeys = Object.keys(boot.codex.servers || {})
-  console.log(`  index.html  ${kb} KB   (三服图鉴 ${boot.codex.capturedAt} / 技能表 ${manifest.capturedAt})`)
-  console.log(`  robots.txt / _headers`)
-  console.log(`  servers: ${serverKeys.join(', ')} | jobs: ${boot.jobs.length} | links: ${Object.keys(boot.links).length}`)
-  console.log('  -> ' + OUT_DIR)
+  writeJson('meta.json', meta)
+  for (const key of SERVERS) {
+    const { variants, gather } = mapSpawns.servers[key]
+    if (!sources.servers[key] || !variants || !gather) throw new Error(`Incomplete server data: ${key}`)
+    writeJson(`server-${key}.json`, {
+      server: index.servers[key],
+      itemSources: sources.servers[key],
+      mapSpawns: variants,
+      mapGather: gather,
+    })
+  }
+  for (const name of ['map-meta.json', 'craft.json']) {
+    fs.copyFileSync(path.join(SOURCE_DIR, name), path.join(dataDir, name))
+  }
+  writeJson('skills.json', {
+    capturedAt: manifest.capturedAt,
+    source: SNAPSHOT.source,
+    legend: LEGEND,
+    jobs: SNAPSHOT.jobs,
+  })
+
+  fs.writeFileSync(path.join(OUT_DIR, 'robots.txt'), ROBOTS)
+  fs.writeFileSync(path.join(OUT_DIR, '_headers'), HEADERS)
+  printFiles(OUT_DIR)
 }
 
 try {

@@ -198,6 +198,38 @@ function parseLegacyExtraSpawns(payload, dropKey, idPrefix, ensureMonster, ensur
   };
 }
 
+function packMapSpawns(payload, spots) {
+  const cols = Object.fromEntries(payload.schemas.enemies.map((name, i) => [name, i]));
+  return {
+    spawns: payload.enemies.map((row, i) => {
+      const [mid, sid, lv, , , , [dropId = 0]] = spots[i];
+      const flags = (row[cols.IsBossGauge] ? 1 : 0)
+        | (row[cols.IsAreaBoss] ? 2 : 0)
+        | (row[cols.IsBloodOrbEnemy] ? 4 : 0)
+        | (row[cols.IsHighOrbEnemy] ? 8 : 0);
+      return [
+        mid, sid, lv, dropId,
+        row[cols.LayerNo], row[cols.GroupId], row[cols.PositionIndex],
+        flags, row[cols.SpawnTime] || "",
+      ];
+    }),
+  };
+}
+
+function packLegacyMapSpawns(payload, spots, labelKey) {
+  const spawns = [];
+  for (const [i, spawn] of payload.spawns.entries()) {
+    const { x, z } = spawn.Position || {};
+    if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+    const [mid, sid, lv, , , , [dropId = 0]] = spots[i];
+    spawns.push([
+      mid, sid, lv, dropId, Math.round(x), Math.round(z),
+      spawn.IsBossGauge ? 1 : 0, spawn[labelKey] || "",
+    ]);
+  }
+  return { spawns };
+}
+
 function buildCraftData(craftRaw, gradeRaw, capturedAt) {
   const craft = [];
   const craftMade = new Set();
@@ -348,7 +380,7 @@ async function fetchLegacyCraft(craft, fetchOpts) {
   return recipes;
 }
 
-function buildShopOwnership(shopsFunc, npcIdMap, npcEn2Ja, zhNpc, mapParams) {
+function buildShopOwnership(shopsFunc, npcIdMap, npcEn2Ja, zhNpc, mapParams, blocks) {
   const npcLabel = (nid) => {
     const en = npcIdMap.get(String(nid));
     if (!en) return `NPC #${nid}`;
@@ -358,6 +390,7 @@ function buildShopOwnership(shopsFunc, npcIdMap, npcEn2Ja, zhNpc, mapParams) {
   };
 
   const shopOwner = new Map();
+  const shops = [];
   for (const entries of Object.values(shopsFunc || {})) {
     if (!Array.isArray(entries)) continue;
     for (const e of entries) {
@@ -373,11 +406,15 @@ function buildShopOwnership(shopsFunc, npcIdMap, npcEn2Ja, zhNpc, mapParams) {
         item.xy = toGrid(wx, wz, v);
         item.conti = continentOfArea(v.quest_area_id);
       }
+      if (Number.isFinite(pos.x) && Number.isFinite(pos.z)) {
+        const block = Object.hasOwn(blocks, field) ? field : findContainingField(wx, wz, blocks);
+        if (block) shops.push([block, wx, wz, item.npc, sid]);
+      }
       if (!shopOwner.has(sid)) shopOwner.set(sid, []);
       shopOwner.get(sid).push(item);
     }
   }
-  return shopOwner;
+  return { shopOwner, shops };
 }
 
 function collectDropsForServer(serverObj) {
@@ -454,6 +491,7 @@ function parseGatherCsv(csvText) {
   const rows = parseCsvObjects(csvText);
   // itemId -> Map("sid|gid", [qmin, qmax])
   const byItem = new Map();
+  const gather = {};
   for (const row of rows) {
     const iid = String(row.ItemId || "").trim();
     if (!iid) continue;
@@ -461,6 +499,12 @@ function parseGatherCsv(csvText) {
     const gid = String(row.GroupId || "").trim();
     const qmin = Number.parseInt(row.ItemNum || "0", 10) || 0;
     const qmax = Number.parseInt(row.MaxItemNum || "0", 10) || 0;
+    const posId = String(row.PosId || "").trim();
+    if (sid && gid && posId) {
+      const nodes = (gather[sid] ??= {});
+      const chance = Math.round(Number(row.DropChance) * 100) / 100;
+      (nodes[`${gid}:${posId}`] ??= []).push([iid, qmin, qmax, chance]);
+    }
     let m = byItem.get(iid);
     if (!m) {
       m = new Map();
@@ -489,13 +533,14 @@ function parseGatherCsv(csvText) {
     }
     out.set(iid, entries);
   }
-  return out;
+  return { sources: out, gather };
 }
 
 function parseLegacyGatherJson(gathJson) {
   const byStageRoot = gathJson?.byStage || {};
   // itemId -> Map(sid, { n, qmin, qmax })
   const byItem = new Map();
+  const gather = {};
   for (const [sidKey, rows] of Object.entries(byStageRoot)) {
     if (!Array.isArray(rows)) continue;
     for (const row of rows) {
@@ -505,6 +550,7 @@ function parseLegacyGatherJson(gathJson) {
       const qmin = Number.parseInt(row.min_amount ?? 1, 10) || 1;
       const qmaxRaw = Number.parseInt(row.max_amount ?? 0, 10) || 0;
       const qmax = qmaxRaw > 0 ? Math.max(qmin, qmaxRaw) : qmin;
+      (gather[sid] ??= []).push([iid, qmin, qmax, row.type || "", row.is_spot ? 1 : 0]);
       let sm = byItem.get(iid);
       if (!sm) {
         sm = new Map();
@@ -528,7 +574,7 @@ function parseLegacyGatherJson(gathJson) {
     }
     out.set(iid, entries);
   }
-  return out;
+  return { sources: out, gather };
 }
 
 function parseShopsJson(shopsRaw, shopOwner) {
@@ -638,6 +684,110 @@ function mergeVariantMaps(variantMaps) {
     finalMap.set(iid, arr);
   }
   return finalMap;
+}
+
+function mapStageNumber(stageKey) {
+  return /^st\d+$/i.test(stageKey) ? String(Number.parseInt(stageKey.slice(2), 10)) : null;
+}
+
+function mapStageRank(block, stageKey, stageNo) {
+  if (stageNo === null) return 0;
+  if (block.toLowerCase() === stageKey.toLowerCase()) return 3;
+  return /^(field|st)/i.test(block) ? 2 : 1;
+}
+
+function buildMapMeta(mapParams, rawConnections, rawGatherPoints) {
+  const continents = ["雷斯塔尼亞", "魔赤島", "芬迪姆", "阿克塞爾隆德", "苦澀黑迷宮", "其他"];
+  const continentTree = continents.map((continent) => ({ continent, blocks: [] }));
+  const blocksByContinent = new Map(continentTree.map(({ continent, blocks }) => [continent, blocks]));
+  const blocks = {};
+  const stageToBlock = {};
+  const stageByBlockAndNumber = new Map();
+  const uniqueStageByNumber = new Map();
+  for (const [id, v] of Object.entries(mapParams)) {
+    if (!v.img_file || !(v.img_width > 0 && v.img_height > 0) || !v.scale) continue;
+    const {
+      name_en = "", name_jp = "", quest_area_id, img_file, img_width, img_height,
+      center_x, center_y, scale, stage_ids = {},
+    } = v;
+    const continent = continentOfArea(quest_area_id);
+    blocks[id] = {
+      name_en, name_jp, continent, quest_area_id, img_file, img_width, img_height,
+      center_x, center_y, scale, scale_z: v.scale_z || scale, stage_ids,
+    };
+
+    const stages = [];
+    const stagesByNumber = new Map();
+    stageByBlockAndNumber.set(id, stagesByNumber);
+    for (const [stageKey, rawSid] of Object.entries(stage_ids)) {
+      const sid = String(rawSid);
+      const stageNo = mapStageNumber(stageKey);
+      stages.push({ sid, stageKey, stageNo });
+      if (stageNo !== null) {
+        stagesByNumber.set(stageNo, sid);
+        if (!uniqueStageByNumber.has(stageNo)) uniqueStageByNumber.set(stageNo, sid);
+        else if (uniqueStageByNumber.get(stageNo) !== sid) uniqueStageByNumber.set(stageNo, null);
+      }
+
+      const prev = stageToBlock[sid];
+      // Prefer a stage's own map, then a field/stage block with a direct stage key.
+      const prevRank = prev ? mapStageRank(prev.block, prev.stageKey, prev.stageNo) : -1;
+      const currentRank = mapStageRank(id, stageKey, stageNo);
+      const prevMap = prev && mapParams[prev.block];
+      const hasImage = Boolean(v.img_exists);
+      const prevHasImage = Boolean(prevMap?.img_exists);
+      if (currentRank > prevRank || (currentRank === prevRank && (
+        hasImage !== prevHasImage ? hasImage : img_width * img_height < prevMap.img_width * prevMap.img_height
+      ))) {
+        stageToBlock[sid] = { block: id, stageKey, stageNo };
+      }
+    }
+    if (stages.length || name_jp) {
+      blocksByContinent.get(continent || "其他").push({ id, name_jp, name_en, img_file, stages });
+    }
+  }
+
+  const connections = {};
+  for (const [id, rows] of Object.entries(rawConnections)) {
+    if (!Object.hasOwn(blocks, id) || !Array.isArray(rows)) continue;
+    connections[id] = rows.map(({ x, z, to_map, name_jp, to_stage }) => {
+      // to_stage is a map stage number, not a game StageId.
+      const stageNo = to_stage == null ? mapStageNumber(to_map) : String(to_stage);
+      const sid = stageByBlockAndNumber.get(to_map)?.get(stageNo)
+        ?? uniqueStageByNumber.get(stageNo)
+        ?? null;
+      return [x, z, to_map || "", name_jp || "", sid];
+    });
+  }
+
+  const gatherPoints = {};
+  for (const [stageNo, points] of Object.entries(rawGatherPoints)) {
+    if (!Array.isArray(points) || !points.length) continue;
+    gatherPoints[stageNo] = points.map(({ type, groupId, posId, x, z }) =>
+      [type, groupId, posId, Math.round(x), Math.round(z)]
+    );
+  }
+  return { blocks, stageToBlock, continentTree, connections, shops: [], gatherPoints };
+}
+
+function checkMapExports(mapMeta, mapSpawns) {
+  for (const [key, min] of [["blocks", 100], ["stageToBlock", 200], ["gatherPoints", 150]]) {
+    const count = Object.keys(mapMeta[key]).length;
+    if (count < min) throw new Error(`Sanity check failed for map-meta ${key}: ${count} < ${min}`);
+  }
+  for (const [server, { variants, gather }] of Object.entries(mapSpawns.servers)) {
+    for (const [variant, { spawns }] of Object.entries(variants)) {
+      if (!spawns.length) throw new Error(`Sanity check failed for map spawns ${server}:${variant}: empty`);
+    }
+    const channels = server === "legacy" ? { legacy: gather } : gather;
+    for (const [channel, stages] of Object.entries(channels)) {
+      if (!Object.keys(stages).length) {
+        throw new Error(`Sanity check failed for map gather ${server}:${channel}: empty`);
+      }
+    }
+  }
+  const bytes = Buffer.byteLength(JSON.stringify(mapSpawns));
+  if (bytes >= 15_000_000) throw new Error(`Sanity check failed for map-spawns: ${bytes} bytes`);
 }
 
 function buildCoordsData(mapParams, conn, specialConn, landmarks, gatherPoints, spawnPoints, stagesDict, capturedAt) {
@@ -1055,13 +1205,21 @@ async function main() {
     const ja = String(row.ja || "").trim();
     if (en && ja && !npcEn2Ja.has(en)) npcEn2Ja.set(en, ja);
   }
-  const shopOwner = buildShopOwnership(
+  const mapMeta = buildMapMeta(data.mapParams, data.connections, data.gatherPoints);
+  const { shopOwner, shops } = buildShopOwnership(
     data.shopsFunc,
     npcIdMap,
     npcEn2Ja,
     zhDict.npc || {},
-    data.mapParams
+    data.mapParams,
+    mapMeta.blocks
   );
+  mapMeta.shops = shops;
+
+  const revGather = parseGatherCsv(data.revGatherCsv);
+  const risGatherNormal = parseGatherCsv(data.risGatherNormal);
+  const risGatherCh4 = parseGatherCsv(data.risGatherCh4);
+  const legGather = parseLegacyGatherJson(data.legGather);
 
   // Build per-server item sources (drop, gather, shop, exchange)
   const assembleServerSources = (label, craftMode, maps) => {
@@ -1089,7 +1247,7 @@ async function main() {
 
   const revSources = assembleServerSources("DDON Revival", "native", [
     collectDropsForServer(serversOut.revival),
-    parseGatherCsv(data.revGatherCsv),
+    revGather.sources,
     parseShopsJson(data.revShops, shopOwner),
     parseSpecialShopsJson(data.revSpecShops),
   ]);
@@ -1097,8 +1255,8 @@ async function main() {
   const risSources = assembleServerSources("DDO Rising", "reference-revival", [
     collectDropsForServer(serversOut.rising),
     mergeVariantMaps([
-      ["normal", parseGatherCsv(data.risGatherNormal)],
-      ["channel4", parseGatherCsv(data.risGatherCh4)],
+      ["normal", risGatherNormal.sources],
+      ["channel4", risGatherCh4.sources],
     ]),
     mergeVariantMaps([
       ["normal", parseShopsJson(data.risShopsNormal, shopOwner)],
@@ -1113,7 +1271,7 @@ async function main() {
   const legacyCraftMode = legacyCraft.length >= 500 ? "native-craft-ref-gradeup" : "reference-revival";
   const legSources = assembleServerSources("LegacyDDON", legacyCraftMode, [
     collectDropsForServer(serversOut.legacy),
-    parseLegacyGatherJson(data.legGather),
+    legGather.sources,
     parseShopsJson(data.legShops, shopOwner),
     parseSpecialShopsJson(data.legSpecShops),
   ]);
@@ -1194,6 +1352,35 @@ async function main() {
     },
   };
 
+  const mapSpawns = {
+    servers: {
+      revival: {
+        variants: {
+          normal: packMapSpawns(data.revSpawnNormal, revVariants.normal.spots),
+          br: packMapSpawns(data.revSpawnBr, revVariants.br.spots),
+          collab: packMapSpawns(data.revSpawnCollab, revVariants.collab.spots),
+          custom: packMapSpawns(data.revSpawnCustom, revVariants.custom.spots),
+        },
+        gather: { normal: revGather.gather },
+      },
+      rising: {
+        variants: {
+          normal: packMapSpawns(data.risSpawnNormal, risVariants.normal.spots),
+          channel4: packMapSpawns(data.risSpawnCh4, risVariants.channel4.spots),
+        },
+        gather: { normal: risGatherNormal.gather, channel4: risGatherCh4.gather },
+      },
+      legacy: {
+        variants: {
+          normal: packMapSpawns(data.legSpawn, legVariants.normal.spots),
+          quest: packLegacyMapSpawns(data.legQuestSpawns, legVariants.quest.spots, "questTitle"),
+          caution: packLegacyMapSpawns(data.legCautionSpawns, legVariants.caution.spots, "spotName"),
+        },
+        gather: legGather.gather,
+      },
+    },
+  };
+
   // Sanity checks before writing (cover all servers, all variants, and all source kinds)
   for (const [k, s] of Object.entries(serversOut)) {
     if (s.stats.monsters < 100 || s.stats.spots < 1000) {
@@ -1218,14 +1405,17 @@ async function main() {
   if (coordsStats.total < 180) {
     throw new Error(`Sanity check failed for coords: only ${coordsStats.total} stages`);
   }
+  checkMapExports(mapMeta, mapSpawns);
 
   writeJsonAtomic(path.join(OUT_DIR, "index.json"), indexPayload);
   writeJsonAtomic(path.join(OUT_DIR, "item-sources.json"), itemSourcesPayload);
   writeJsonAtomic(path.join(OUT_DIR, "craft.json"), craftPayload);
   writeJsonAtomic(path.join(OUT_DIR, "coords.json"), coordsPayload);
+  writeJsonAtomic(path.join(OUT_DIR, "map-meta.json"), mapMeta);
+  writeJsonAtomic(path.join(OUT_DIR, "map-spawns.json"), mapSpawns);
 
   console.log("\n=== Sync Summary ===");
-  for (const f of ["index.json", "item-sources.json", "craft.json", "coords.json"]) {
+  for (const f of ["index.json", "item-sources.json", "craft.json", "coords.json", "map-meta.json", "map-spawns.json"]) {
     const kb = (fs.statSync(path.join(OUT_DIR, f)).size / 1024).toFixed(1);
     console.log(`  ${f.padEnd(20)} ${kb} KB`);
   }
