@@ -104,6 +104,9 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
   if (!root.isConnected) return;
 
   const variants = srvInfo.variants || {};
+  const continentOptions = (mapMeta.continentTree || [])
+    .filter((grp) => grp.blocks?.length > 0)
+    .map((grp) => grp.continent);
   const variantEntries = Object.entries(variants);
   const blocks = mapMeta.blocks || {};
   const stageToBlock = mapMeta.stageToBlock || {};
@@ -234,7 +237,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
           <input id="treeSearchInput" value="" placeholder="搜索地图 / 副本 / 大陆…">
           <select id="continentSel" style="padding:4px 7px;font-size:12px">
             <option value="all">全部大陆</option>
-            ${CONTINENT_ORDER.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("")}
+            ${(continentOptions.length ? continentOptions : CONTINENT_ORDER).map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("")}
           </select>
           <div class="layerGrid">
             <label class="layerCheck"><input type="checkbox" data-layer="enemies" checked> 怪物刷点</label>

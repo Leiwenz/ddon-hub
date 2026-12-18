@@ -43,6 +43,15 @@ Disallow: /
 
 const HEADERS = `/*
   Referrer-Policy: no-referrer
+
+/js/*
+  Cache-Control: no-cache
+
+/data/*
+  Cache-Control: no-cache
+
+/styles.css
+  Cache-Control: no-cache
 `
 
 function readJson(name) {
