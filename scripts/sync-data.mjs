@@ -747,9 +747,19 @@ function buildMapMeta(mapParams, rawConnections, rawGatherPoints, stageNames, zh
     const matchedStage = name_en && Object.values(stage_ids).map((sid) => lookupNameEntry(stageNames, sid))
       .find(({ en }) => titleKey(en) === titleKey(name_en));
     const name_zh = formalName || resolveStageZh(matchedStage?.ja || name_jp, zhDict.spot, zhDict.stage);
+    const pdPieces = Array.isArray(v.pd_pieces) && v.pd_pieces.length
+      ? v.pd_pieces.map((p) => [
+          p.connect_z,
+          p.full_size ?? p.size ?? 0,
+          p.pixel_y_start,
+          p.pixel_y_entrance,
+          p.pixel_y_entrance_v ?? p.pixel_y_entrance,
+        ])
+      : undefined;
     blocks[id] = {
       name_en, name_jp, name_zh, continent, quest_area_id, img_file, img_width, img_height,
       center_x, center_y, scale, scale_z: v.scale_z || scale, stage_ids,
+      ...(pdPieces ? { pd_pieces: pdPieces } : {}),
     };
 
     const stages = [];

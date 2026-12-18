@@ -177,7 +177,12 @@ function checkMap(mapMeta) {
     assert.deepEqual([Math.floor(px / 10), Math.floor(py / 10)], expected, `Map projection for ${name}`)
     assert.deepEqual(coords[sid], expected, `Coordinate snapshot for ${name}`)
   }
-  console.log(`  ok  map: ${count(blocks)} blocks, ${count(stageToBlock)} stages, ${count(gatherPoints)} gather stages, ${count(coords)} coords`)
+  const pdBlocks = Object.values(blocks).filter((b) => Array.isArray(b.pd_pieces) && b.pd_pieces.length > 0)
+  assert(pdBlocks.length >= 200, `Missing pd_pieces projection data: ${pdBlocks.length}`)
+  for (const bid of ['st0507', 'st0804', 'st0807']) {
+    assert(blocks[bid]?.pd_pieces?.length > 0, `Missing pd_pieces for procedural dungeon ${bid}`)
+  }
+  console.log(`  ok  map: ${count(blocks)} blocks (${pdBlocks.length} pd_pieces dungeons), ${count(stageToBlock)} stages, ${count(gatherPoints)} gather stages, ${count(coords)} coords`)
   console.log(`  ok  entrance grid benchmarks: ${benchmarks.map(([sid, , , xy]) => `${sid}=[${xy}]`).join(', ')}`)
 }
 

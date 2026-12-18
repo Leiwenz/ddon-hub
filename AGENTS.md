@@ -62,6 +62,7 @@
    - 无怪地点不显示 `Lv0`（显示 `—`）；选「全部频道」时必须合并当前服全部变体并准确统计 `monsters`/`locations`。
 3. **工程安全红线**：
    - 地图刷点和掉落从当前服完整分包读取。所有生成文件均小于 15 MiB。
+   - 238 个拼接地下城（`map_params.json` 含 `pd_pieces`）在 `map-meta.json` 中保留紧凑 5 元组 `[connect_z, rangeSize, pixel_y_start, pixel_y_entrance, pixel_y_entrance_v]`，`map-view.js` 必须按分段线性公式正反投影（严禁删去 `pd_pieces` 退回单线性公式，否则所有拼接地下城刷点 Y 坐标会为负并被全部过滤）。
    - GitHub Raw 的 `enemyPositions` 按地图舞台编号、`GroupId` 和位置序号关联。外层键是刷怪组编号，服务器表的 `LayerNo` 不参与坐标匹配。
    - Rising URL 禁止重复拼接 `Normal%20Channels/`；Legacy 切勿退回旧 Arrowgene 底表。
    - 掉率统一归一化到 `0..1`（含 Legacy 任务/警戒怪 `Rate` 钳制上限 1），前端按 `<=1` 比例乘 100 格式化；`item-sources.json` 的掉落条目按变体独立隔离，所有变体标签 `v` 严格按服务器声明顺序（`normal` 最前，严禁字母排序把 `br`/`channel4`/`caution` 排到前面）。`buildCraftData` 中若强化步前后物品具有不同日文原名（如改色转换 `21707 -> 21709`），保留配方但不计入 `starBase`/`starOf`。

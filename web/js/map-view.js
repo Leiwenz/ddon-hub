@@ -31,8 +31,46 @@ const CONTINENT_ORDER = ["雷斯塔尼亞", "魔赤島", "芬達姆", "阿卡謝
 
 function toPx(wx, wz, block) {
   const sc = block.scale;
+  const px = block.center_x + wx * sc;
+  if (block.pd_pieces?.length) {
+    // Piecewise-linear projection for procedural dungeons (stacked deepest=top, entrance=bottom).
+    // Tuple: [connect_z, rangeSize, pixel_y_start, pixel_y_entrance, pixel_y_entrance_v]
+    const pieces = block.pd_pieces;
+    let piece = null;
+    for (const p of pieces) {
+      if (wz >= p[0] + p[1] && wz <= p[0]) {
+        piece = p;
+        break;
+      }
+    }
+    if (!piece) {
+      piece = wz > pieces[0][0] ? pieces[0] : pieces[pieces.length - 1];
+    }
+    const localZ = wz - piece[0];
+    const py = Math.max(piece[2], Math.min(piece[3], piece[4] + localZ * sc));
+    return [px, py];
+  }
   const scz = block.scale_z || sc;
-  return [block.center_x + wx * sc, block.center_y + wz * scz];
+  return [px, block.center_y + wz * scz];
+}
+
+function fromPx(px, py, block) {
+  const sc = block.scale;
+  const wx = (px - block.center_x) / sc;
+  if (block.pd_pieces?.length) {
+    const pieces = block.pd_pieces;
+    let piece = pieces[0];
+    for (const p of pieces) {
+      if (py >= p[2] && py <= p[3]) {
+        piece = p;
+        break;
+      }
+    }
+    const wz = piece[0] + (py - piece[4]) / sc;
+    return [wx, wz];
+  }
+  const scz = block.scale_z || sc;
+  return [wx, (py - block.center_y) / scz];
 }
 
 function toLatLng(wx, wz, block) {
@@ -1059,8 +1097,9 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
     const py = block.img_height - ev.latlng.lat;
     const gx = Math.floor(px / 10);
     const gy = Math.floor(py / 10);
-    const wx = Math.round((px - block.center_x) / block.scale);
-    const wz = Math.round((py - block.center_y) / (block.scale_z || block.scale));
+    const [rawWx, rawWz] = fromPx(px, py, block);
+    const wx = Math.round(rawWx);
+    const wz = Math.round(rawWz);
     cursorGridEl.textContent = `(${gx}, ${gy})`;
     cursorWorldEl.textContent = `(${wx}, ${wz})`;
   });
