@@ -24,6 +24,16 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
   const statKeys = weapon ? ["atk", "matk"] : ["def", "mdef"];
   const statNames = statKeys.map((key) => LEGACY_STATS[key]);
   const server = meta.servers[serverKey];
+  const variantOrder = Object.keys(server.variants || {});
+  const variantRank = new Map(variantOrder.map((vk, idx) => [vk, idx]));
+  const defaultVar = server.defaultVariant || variantOrder[0] || "normal";
+  const orderVariants = (vArr) =>
+    [...new Set(vArr || [])].sort((a, b) => (variantRank.get(a) ?? 99) - (variantRank.get(b) ?? 99));
+  const pickVariant = (vArr) => {
+    const ordered = orderVariants(vArr);
+    if (ordered.includes(defaultVar)) return defaultVar;
+    return ordered[0] || defaultVar || "";
+  };
   const activeCraft = serverKey === "legacy" && craft.legacyCraft?.length ? craft.legacyCraft : craft.craft;
   const products = new Set(activeCraft.map((row) => row.id));
   const upgrades = new Set(craft.gradeup.flatMap(({ f, t }) => [f, t]));
@@ -75,15 +85,18 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
   }
 
   function sourceHtml(source, dropSpots) {
-    const variant = source.v?.[0];
+    const orderedVars = orderVariants(source.v);
+    const variant = pickVariant(orderedVars);
     let text;
     let links = "";
     if (source.k === "drop") {
-      const spot = (source.v || Object.keys(pack.server.variants))
+      const spot = (orderedVars.length ? orderedVars : variantOrder)
         .map((vk) => dropSpots.get(`${vk}|${source.m}|${source.id}`)).find(Boolean);
-      text = `${monsterDisplayName(meta, source.m).label} · ${chanceText(source.c)}${spot ? ` · ${stageDisplayName(meta, spot.stage).label}` : ""}`;
-      links = mapLink(spot ? { stage: spot.stage, enemy: source.m, lv: spot.lv, variant: spot.variant }
-        : { enemy: source.m, variant });
+      const stageLabel = spot ? ` · ${stageDisplayName(meta, spot.stage).label} Lv${spot.lv}` : "";
+      text = `${monsterDisplayName(meta, source.m).label} · ${chanceText(spot?.chance ?? source.c)}${stageLabel}`;
+      links = mapLink(spot
+        ? { stage: spot.stage, enemy: source.m, lv: spot.lv, variant: spot.variant, dropItem: source.id }
+        : { enemy: source.m, variant, dropItem: source.id });
     } else if (source.k === "shop") {
       const owners = [...new Set((source.o || []).map((owner) => owner.npc))];
       text = `${owners.join(" / ") || `商店 #${source.id}`} · ${source.p ?? "—"} ${walletLabel(source.w)}`;
@@ -96,7 +109,7 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
       text = stageDisplayName(meta, source.s).label;
       links = mapLink({ stage: source.s, gatherItem: source.id, variant });
     }
-    const channels = source.v?.map((vk) => server.variants[vk]?.label || vk).join(" / ");
+    const channels = orderedVars.map((vk) => server.variants[vk]?.label || vk).join(" / ");
     return `<li><span>${esc(text)} <small>${esc([source.id, channels].filter(Boolean).join(" · "))}</small></span>${links}</li>`;
   }
 
@@ -104,25 +117,46 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
     const drops = new Set(sources.filter((source) => source.k === "drop").map((source) => source.id));
     const dropSpots = new Map();
     if (drops.size) {
-      for (const [variant, data] of Object.entries(pack.server.variants)) {
+      for (const variant of variantOrder) {
+        const data = pack.server.variants[variant];
+        if (!data) continue;
         const tableItems = new Map();
         for (const [id, table] of Object.entries(data.drops)) {
-          const found = table.items.map(([itemId]) => String(itemId)).filter((itemId) => drops.has(itemId));
+          const found = table.items
+            .filter(([itemId]) => drops.has(String(itemId)))
+            .map(([itemId, , , chance]) => [String(itemId), Number(chance || 0)]);
           if (found.length) tableItems.set(id, found);
         }
         for (const [mid, stage, lv, , , , tables] of data.spots) {
           if (!mapMeta.stageToBlock[stage]) continue;
           for (const table of tables || []) {
-            for (const id of tableItems.get(String(table)) || []) {
+            for (const [id, chance] of tableItems.get(String(table)) || []) {
               const key = `${variant}|${mid}|${id}`;
-              if (!dropSpots.has(key)) dropSpots.set(key, { variant, stage, lv });
+              const prev = dropSpots.get(key);
+              if (!prev || chance > prev.chance) dropSpots.set(key, { variant, stage, lv, chance });
             }
           }
         }
       }
     }
     const groups = Object.entries(SOURCE_LABELS).map(([k, label]) => {
-      const matches = sources.filter((source) => source.k === k);
+      let matches = sources.filter((source) => source.k === k);
+      if (k === "drop") {
+        // Merge per-variant drop rows for the same (item id, monster) while preserving ordered channels.
+        const merged = new Map();
+        for (const src of matches) {
+          const mk = `${src.id}|${src.m}`;
+          let entry = merged.get(mk);
+          if (!entry) {
+            entry = { ...src, v: [...(src.v || [])] };
+            merged.set(mk, entry);
+          } else {
+            entry.v.push(...(src.v || []));
+            if ((src.c || 0) > (entry.c || 0)) entry.c = src.c;
+          }
+        }
+        matches = [...merged.values()].map((e) => ({ ...e, v: orderVariants(e.v) }));
+      }
       return matches.length ? `<h4>${label}（${matches.length}）</h4><ul class="catalogueSources">${matches.map((source) => sourceHtml(source, dropSpots)).join("")}</ul>` : "";
     }).join("");
     const recipe = (text, id, tab) => id

@@ -39,6 +39,9 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
   const variants = srvInfo.variants || {};
   const variantEntries = Object.entries(variants);
   const hasVariants = variantEntries.length > 1;
+  const variantOrder = variantEntries.map(([vk]) => vk);
+  const variantRank = new Map(variantOrder.map((vk, idx) => [vk, idx]));
+  const defaultVar = srvInfo.defaultVariant || variantOrder[0] || "normal";
 
   const variant = query.get("variant");
   const kind = query.get("kind");
@@ -56,14 +59,133 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     return variants[vk]?.label || vk;
   }
 
+  function orderVariants(vArr) {
+    return [...new Set(vArr || [])].sort(
+      (a, b) => (variantRank.get(a) ?? 99) - (variantRank.get(b) ?? 99)
+    );
+  }
+
+  function pickVariant(vArr) {
+    if (state.variant !== "all") return state.variant;
+    const ordered = orderVariants(vArr);
+    if (ordered.includes(defaultVar)) return defaultVar;
+    return ordered[0] || defaultVar || "";
+  }
+
   function formatVariantTags(vArr) {
-    if (!hasVariants || !Array.isArray(vArr) || vArr.length === 0) return "";
-    if (vArr.length >= variantEntries.length) return "";
-    return vArr.map((v) => variantLabel(v)).join("/");
+    const ordered = orderVariants(vArr);
+    if (!hasVariants || ordered.length === 0) return "";
+    if (ordered.length >= variantEntries.length) return "";
+    return ordered.map((v) => variantLabel(v)).join("/");
+  }
+
+  function normChance(raw) {
+    const num = Number(raw || 0);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    return num <= 1 ? num : Math.min(1, num / 100);
+  }
+
+  function buildExactDropMap() {
+    const srvVariants = pack.server?.variants || {};
+    const selectedVars =
+      state.variant === "all" && variantEntries.length > 0
+        ? variantOrder.filter((vk) => srvVariants[vk]).map((vk) => [vk, srvVariants[vk]])
+        : [[state.variant === "all" ? defaultVar : state.variant, srvVariants[state.variant] || pack.server]].filter(
+            ([, vd]) => vd && Array.isArray(vd.spots)
+          );
+
+    // itemId -> Map<mid, { m, c, vs: Set, stages: Set, locMap: Map<"vk|sid|lv", loc> }>
+    const byItem = new Map();
+    for (const [vkey, vd] of selectedVars) {
+      const drops = vd.drops || {};
+      const tableItems = new Map();
+      for (const [tid, tbl] of Object.entries(drops)) {
+        if (!tbl?.items?.length) continue;
+        tableItems.set(
+          String(tid),
+          tbl.items.map((it) => ({
+            iid: String(it[0]),
+            min: Number(it[1] || 1),
+            max: Number(it[2] || 1),
+            chance: normChance(it[3]),
+          }))
+        );
+      }
+
+      for (const sp of vd.spots || []) {
+        const mid = sp[0];
+        const sid = String(sp[1]);
+        const lv = Number(sp[2] || 0);
+        const repop = Number(sp[4] || 1);
+        const tids = sp[6] || [];
+        for (const tid of tids) {
+          const items = tableItems.get(String(tid));
+          if (!items) continue;
+          for (const it of items) {
+            let monMap = byItem.get(it.iid);
+            if (!monMap) {
+              monMap = new Map();
+              byItem.set(it.iid, monMap);
+            }
+            let mon = monMap.get(mid);
+            if (!mon) {
+              mon = { m: mid, c: 0, vs: new Set(), stages: new Set(), locMap: new Map() };
+              monMap.set(mid, mon);
+            }
+            if (it.chance > mon.c) mon.c = it.chance;
+            mon.vs.add(vkey);
+            mon.stages.add(sid);
+
+            const lkey = `${vkey}|${sid}|${lv}`;
+            let loc = mon.locMap.get(lkey);
+            if (!loc) {
+              loc = { vkey, sid, lv, c: it.chance, min: it.min, max: it.max, count: 0 };
+              mon.locMap.set(lkey, loc);
+            } else {
+              if (it.chance > loc.c) loc.c = it.chance;
+              if (it.min < loc.min) loc.min = it.min;
+              if (it.max > loc.max) loc.max = it.max;
+            }
+            loc.count += repop > 0 ? repop : 1;
+          }
+        }
+      }
+    }
+
+    const out = new Map();
+    for (const [iid, monMap] of byItem.entries()) {
+      const entries = [...monMap.values()]
+        .map((mon) => {
+          const vs = orderVariants([...mon.vs]);
+          const locs = [...mon.locMap.values()].sort(
+            (a, b) =>
+              (variantRank.get(a.vkey) ?? 99) - (variantRank.get(b.vkey) ?? 99) ||
+              b.c - a.c ||
+              a.lv - b.lv ||
+              String(a.sid).localeCompare(String(b.sid))
+          );
+          return {
+            m: mon.m,
+            c: mon.c,
+            n: mon.stages.size,
+            vs,
+            locs,
+          };
+        })
+        .sort(
+          (a, b) =>
+            Number(b.vs.includes(defaultVar)) - Number(a.vs.includes(defaultVar)) ||
+            b.c - a.c ||
+            b.locs.length - a.locs.length
+        );
+      out.set(iid, entries);
+    }
+    return out;
   }
 
   function buildItemsIndex() {
     const srvItems = pack.itemSources?.items || {};
+    const exactDropsByItem = buildExactDropMap();
     const craftList =
       serverKey === "legacy" && Array.isArray(craft.legacyCraft) && craft.legacyCraft.length > 0
         ? craft.legacyCraft
@@ -73,7 +195,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
 
     const craftByItem = new Map();
     const gradeByItem = new Map();
-    const allIds = new Set(Object.keys(srvItems));
+    const allIds = new Set([...Object.keys(srvItems), ...exactDropsByItem.keys()]);
 
     for (const r of craftList) {
       if (!craftByItem.has(r.id)) craftByItem.set(r.id, []);
@@ -93,7 +215,6 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
       if (iid === deepLinkId && disp.label === iid && query.get("q")) disp.label = query.get("q");
       const raw = srvItems[iid] || [];
       const rec = {
-        drop: [],
         gather: [],
         shop: [],
         exchange: [],
@@ -102,25 +223,14 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
       };
 
       for (const src of raw) {
+        if (src.k === "drop") continue;
         if (state.variant !== "all" && Array.isArray(src.v) && src.v.length > 0) {
           if (!src.v.includes(state.variant)) continue;
         }
         if (rec[src.k]) rec[src.k].push(src);
       }
 
-      // Deduplicate drop per monster + chance summary
-      const dropByMon = new Map();
-      for (const d of rec.drop) {
-        let m = dropByMon.get(d.m);
-        if (!m) {
-          m = { m: d.m, n: 0, c: 0, vs: new Set() };
-          dropByMon.set(d.m, m);
-        }
-        m.n += d.n || 1;
-        if ((d.c || 0) > m.c) m.c = d.c;
-        for (const vk of d.v || []) m.vs.add(vk);
-      }
-      const dropEntries = [...dropByMon.values()].sort((a, b) => b.c - a.c);
+      const dropEntries = exactDropsByItem.get(iid) || [];
 
       const counts = {
         drop: dropEntries.length,
@@ -134,11 +244,20 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
       if (kinds.length === 0 && iid !== deepLinkId) continue;
 
       const textBits = [iid, disp.label, disp.zh, disp.ja, disp.en];
+      const seenStages = new Set();
       for (const d of dropEntries) {
         const md = monsterDisplayName(meta, d.m);
         textBits.push(md.zh, md.ja, md.en);
+        for (const loc of d.locs) {
+          if (seenStages.has(loc.sid)) continue;
+          seenStages.add(loc.sid);
+          const sd = stageDisplayName(meta, loc.sid);
+          textBits.push(sd.zh, sd.ja, sd.en);
+        }
       }
       for (const g of rec.gather) {
+        if (seenStages.has(g.s)) continue;
+        seenStages.add(g.s);
         const sd = stageDisplayName(meta, g.s);
         textBits.push(sd.zh, sd.ja, sd.en);
       }
@@ -240,32 +359,57 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     const sections = [];
 
     if ((want === "all" || want === "drop") && entry.dropEntries.length > 0) {
-      const chips = entry.dropEntries
+      const renderLocChip = (mid, loc) => {
+        const sd = stageDisplayName(meta, loc.sid);
+        const qty = loc.min !== loc.max ? ` ×${loc.min}-${loc.max}` : loc.max > 1 ? ` ×${loc.max}` : "";
+        const mapHref = buildHash(`/s/${serverKey}/map`, {
+          stage: loc.sid,
+          enemy: mid,
+          lv: loc.lv,
+          variant: loc.vkey,
+          dropItem: entry.id,
+        });
+        return `
+          <span class="chip">
+            <span>${esc(sd.label)}</span>
+            <span class="tag accent">Lv${loc.lv}</span>
+            <b>${esc(chanceText(loc.c))}</b>${esc(qty)}
+            ${hasVariants && state.variant === "all" ? `<span class="cardSub">${esc(variantLabel(loc.vkey))}</span>` : ""}
+            <a class="mapBtn" href="${esc(mapHref)}" style="padding:1px 6px;font-size:11px">📍 地图</a>
+          </span>`;
+      };
+
+      const monBlocks = entry.dropEntries
         .slice(0, 40)
         .map((d) => {
           const md = monsterDisplayName(meta, d.m);
-          const vs = [...d.vs];
-          const vtag = formatVariantTags(vs);
+          const vtag = formatVariantTags(d.vs);
+          const targetVar = pickVariant(d.vs);
           const enemyHref = buildHash(`/s/${serverKey}/enemies`, {
-            q: md.label,
             open: d.m,
-            variant: state.variant !== "all" ? state.variant : vs[0] || "",
+            item: entry.id,
+            variant: state.variant !== "all" ? state.variant : targetVar,
           });
-          const mapHref = buildHash(`/s/${serverKey}/map`, {
-            enemy: d.m,
-            variant: state.variant !== "all" ? state.variant : vs[0] || "",
-          });
+          const headLocs = d.locs.slice(0, 8).map((loc) => renderLocChip(d.m, loc)).join("");
+          const extraLocs = d.locs.length > 8
+            ? `<details class="dropMoreLocs"><summary>展开其余 ${d.locs.length - 8} 处掉落副本/等级</summary><div class="itemSourceList" style="margin-top:5px">${d.locs.slice(8, 60).map((loc) => renderLocChip(d.m, loc)).join("")}</div></details>`
+            : "";
           return `
-            <span class="chip">
-              <a href="${esc(enemyHref)}">${esc(md.label)}</a>
-              <b>${esc(chanceText(d.c))}</b>
-              ${vtag ? `<span class="cardSub">${esc(vtag)}</span>` : ""}
-              <a class="mapBtn" href="${esc(mapHref)}" style="padding:1px 6px;font-size:11px">📍 地图</a>
-            </span>`;
+            <div class="dropMonBlock">
+              <div class="dropMonHead">
+                <a href="${esc(enemyHref)}"><b>${esc(md.label)}</b></a>
+                <span class="cardSub">${esc(md.ja || md.en || "")} · ${esc(d.m)}</span>
+                <span class="tag accent">最高 ${esc(chanceText(d.c))}</span>
+                <span class="tag">${d.locs.length} 组掉落分布</span>
+                ${vtag ? `<span class="tag">${esc(vtag)}</span>` : ""}
+              </div>
+              <div class="itemSourceList">${headLocs}</div>
+              ${extraLocs}
+            </div>`;
         })
         .join("");
       sections.push(
-        `<div class="itemSourceGroup"><span class="itemSourceKind">掉落 (${entry.dropEntries.length})</span><span class="itemSourceList">${chips}</span></div>`
+        `<div class="itemSourceGroup"><span class="itemSourceKind">掉落 (${entry.dropEntries.length})</span><div class="dropMonList">${monBlocks}</div></div>`
       );
     }
 
@@ -279,7 +423,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
           const mapHref = buildHash(`/s/${serverKey}/map`, {
             stage: g.s,
             gatherItem: entry.id,
-            variant: state.variant !== "all" ? state.variant : (g.v && g.v[0]) || "",
+            variant: pickVariant(g.v),
           });
           return `
             <span class="chip">
@@ -403,7 +547,12 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
 
       let preview = "";
       if ((want === "all" || want === "drop") && e.dropEntries[0]) {
-        preview = `掉落：${monsterDisplayName(meta, e.dropEntries[0].m).label}`;
+        const firstDrop = e.dropEntries[0];
+        const firstLoc = firstDrop.locs[0];
+        const locHint = firstLoc
+          ? `（${stageDisplayName(meta, firstLoc.sid).label} Lv${firstLoc.lv}${firstDrop.locs.length > 1 ? ` 等${firstDrop.locs.length}处` : ""}）`
+          : "";
+        preview = `掉落：${monsterDisplayName(meta, firstDrop.m).label}${locHint}`;
       } else if ((want === "all" || want === "gather") && e.gatherEntries[0]) {
         preview = `采集：${stageDisplayName(meta, e.gatherEntries[0].s).label}`;
       } else if ((want === "all" || want === "shop") && e.shopEntries[0]) {
@@ -476,7 +625,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
   });
 
   tbody.addEventListener("click", (ev) => {
-    if (ev.target.closest("a, button, input, select")) return;
+    if (ev.target.closest("a, button, input, select, summary")) return;
     const row = ev.target.closest("tr[data-item-row]");
     if (row) {
       const iid = row.getAttribute("data-item-row");

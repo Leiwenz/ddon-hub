@@ -113,6 +113,13 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
   const qEnemy = query.get("enemy") || "";
   const qLv = query.get("lv") ? Number(query.get("lv")) : null;
   const qGatherItem = query.get("gatherItem") || "";
+  const qDropItem = query.get("dropItem") || "";
+  const qDropTables = new Set(
+    (query.get("dropTable") || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
   const qBlock = query.get("block") || "";
   const qShop = query.get("shop") || "";
   const qVar = query.get("variant") || "";
@@ -120,13 +127,29 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
   const normalizeArea = (value) => value?.replace("Plataeu", "Plateau").replace("BloodbaneIsland", "BloodbaneIsle");
   const qQuestArea = qQuest ? normalizeArea(query.get("area")) : "";
 
+  const isFieldBlock = (bid) => /^field/i.test(String(bid || ""));
+  const tableHasItem = (tid, dropsDict, iid) => {
+    if (!tid || !iid) return false;
+    const tbl = dropsDict?.[String(tid)];
+    return Boolean(tbl?.items?.some((it) => String(it[0]) === String(iid)));
+  };
+
   const initVariant =
     Object.hasOwn(variants, qVar)
       ? qVar
       : srvInfo.defaultVariant || (variantEntries[0] ? variantEntries[0][0] : "normal");
 
+  const initDrops = pack.server?.variants?.[initVariant]?.drops || pack.server?.drops || {};
+  const initSpawns = pack.mapSpawns?.[initVariant]?.spawns || [];
   const spawnStage = qEnemy && !qStage
-    ? pack.mapSpawns?.[initVariant]?.spawns.find(([mid, sid]) => mid === qEnemy && stageToBlock[sid])?.[1]
+    ? initSpawns.find(([mid, sid, lv, tid]) =>
+        mid === qEnemy &&
+        stageToBlock[sid] &&
+        (qLv === null || lv === qLv) &&
+        (!qDropTables.size || qDropTables.has(String(tid))) &&
+        (!qDropItem || tableHasItem(tid, initDrops, qDropItem))
+      )?.[1] ||
+      initSpawns.find(([mid, sid]) => mid === qEnemy && stageToBlock[sid])?.[1]
     : "";
   const targetStage = qStage || spawnStage || "";
   let initBlock = Object.hasOwn(blocks, qBlock) ? qBlock : "";
@@ -137,9 +160,22 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
     initBlock = blocks.field000_m00 ? "field000_m00" : Object.keys(blocks)[0];
   }
 
+  function defaultStageFilterForBlock(bid, preferredSid = "") {
+    const blk = blocks[bid];
+    if (!blk) return "";
+    const sids = Object.values(blk.stage_ids || {}).map(String);
+    if (sids.length <= 1) return sids[0] || "";
+    if (preferredSid && sids.includes(String(preferredSid))) {
+      return String(preferredSid);
+    }
+    // Shared non-field templates (dungeons/rooms/towers) must always isolate one stage so different dungeons never mix.
+    return isFieldBlock(bid) ? "" : sids[0];
+  }
+
   const state = {
     variant: initVariant,
     blockId: initBlock,
+    stageFilter: defaultStageFilterForBlock(initBlock, targetStage),
     continentFilter: "all",
     treeSearch: "",
     timeFilter: "all",
@@ -152,6 +188,8 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
     highlightQuest: qQuest,
     highlightLv: qLv,
     highlightGatherItem: qGatherItem,
+    highlightDropItem: qDropItem,
+    highlightDropTables: qDropTables,
     highlightStage: targetStage,
     leftOpen: false,
     rightOpen: false,
@@ -192,6 +230,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
                 </select>`
               : ""
           }
+          <div id="mapStageSelHost"></div>
           <input id="treeSearchInput" value="" placeholder="搜索地图 / 副本 / 大陆…">
           <select id="continentSel" style="padding:4px 7px;font-size:12px">
             <option value="all">全部大陆</option>
@@ -230,11 +269,12 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
             <b style="font-size:13.5px">刷点检索 (Spot Search)</b>
             <span class="spacer"></span>
             ${
-              state.highlightEnemy || state.highlightQuest || state.highlightGatherItem
+              state.highlightEnemy || state.highlightQuest || state.highlightGatherItem || state.highlightDropItem || state.highlightDropTables.size
                 ? `<button type="button" id="clearHighlightBtn" style="padding:2px 7px;font-size:11px">清除高亮</button>`
                 : ""
             }
           </div>
+          <div id="mapFilterNoteHost"></div>
           <div class="pills" style="margin:0" id="rightTabPills">
             <button type="button" class="pill ${state.rightTab === "enemies" ? "on" : ""}" data-rtab="enemies" style="padding:3px 9px;font-size:12px">敌人</button>
             <button type="button" class="pill ${state.rightTab === "gather" ? "on" : ""}" data-rtab="gather" style="padding:3px 9px;font-size:12px">采集</button>
@@ -282,6 +322,57 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
   let currentData = { enemies: [], gathers: [], itemDrops: [] };
   const pagerIdx = new Map();
 
+  function renderStageSelector() {
+    const host = root.querySelector("#mapStageSelHost");
+    const block = blocks[state.blockId];
+    if (!host || !block) return;
+    const entries = Object.entries(block.stage_ids || {});
+    if (entries.length <= 1) {
+      host.innerHTML = "";
+      return;
+    }
+    const field = isFieldBlock(state.blockId);
+    const options = [];
+    if (field) {
+      options.push(`<option value="" ${state.stageFilter === "" ? "selected" : ""}>本图全部区域 (${entries.length})</option>`);
+    }
+    for (const [stKey, rawSid] of entries) {
+      const sid = String(rawSid);
+      const sd = stageDisplayName(meta, sid);
+      const label = `${sd.label} (${stKey} · #${sid})`;
+      options.push(`<option value="${esc(sid)}" ${state.stageFilter === sid ? "selected" : ""}>${esc(label)}</option>`);
+    }
+    host.innerHTML = `
+      <select id="mapStageSel" style="width:100%;padding:4px 7px;font-size:12px" title="切换共用底图下的具体副本/区域">
+        ${options.join("")}
+      </select>`;
+    host.querySelector("#mapStageSel")?.addEventListener("change", (ev) => {
+      state.stageFilter = ev.target.value;
+      state.highlightStage = state.stageFilter;
+      renderTree();
+      loadAndRenderBlock(false);
+    });
+  }
+
+  function renderFilterNote() {
+    const host = root.querySelector("#mapFilterNoteHost");
+    if (!host) return;
+    const bits = [];
+    if (state.highlightDropItem) {
+      const it = itemDisplay(meta, craft, state.highlightDropItem);
+      bits.push(`仅高亮掉落「<b>${esc(it.label)}</b>」的刷点`);
+    } else if (state.highlightDropTables.size > 0) {
+      bits.push(`仅高亮匹配目标掉落表的刷点`);
+    }
+    if (state.highlightGatherItem) {
+      const it = itemDisplay(meta, craft, state.highlightGatherItem);
+      bits.push(`高亮采集物「<b>${esc(it.label)}</b>」`);
+    }
+    host.innerHTML = bits.length
+      ? `<div class="cardSub" style="color:var(--warn)">${bits.join(" · ")}</div>`
+      : "";
+  }
+
   function renderTree() {
     const host = root.querySelector("#continentTreeHost");
     const q = foldText(state.treeSearch.trim(), meta.charMap);
@@ -291,9 +382,10 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
       if (state.continentFilter !== "all" && grp.continent !== state.continentFilter) continue;
       const matchedBlocks = [];
       for (const b of grp.blocks || []) {
-        const stageNames = (b.stages || []).map((st) => {
+        const stages = b.stages || [];
+        const stageNames = stages.map((st) => {
           const sd = stageDisplayName(meta, st.sid);
-          return `${sd.zh} ${sd.ja} ${st.stageKey}`;
+          return `${sd.zh} ${sd.ja} ${st.stageKey} ${st.sid}`;
         });
         const hay = foldText(`${grp.continent} ${b.id} ${b.name_zh} ${b.name_jp} ${b.name_en} ${stageNames.join(" ")}`, meta.charMap);
         if (q && !hay.includes(q)) continue;
@@ -312,11 +404,35 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
             ${matchedBlocks
               .map((b) => {
                 const title = b.name_zh || b.name_jp || b.name_en || b.id;
+                const stages = b.stages || [];
+                const isActiveBlock = b.id === state.blockId;
+                const showSubStages =
+                  stages.length > 1 && (isActiveBlock || Boolean(q));
+                const subHtml = showSubStages
+                  ? `<div class="treeSubList">${stages
+                      .filter((st) => {
+                        if (!q || isActiveBlock) return true;
+                        const sd = stageDisplayName(meta, st.sid);
+                        const shay = foldText(`${sd.zh} ${sd.ja} ${st.stageKey} ${st.sid}`, meta.charMap);
+                        return shay.includes(q);
+                      })
+                      .map((st) => {
+                        const sd = stageDisplayName(meta, st.sid);
+                        const activeSub = isActiveBlock && state.stageFilter === String(st.sid);
+                        return `
+                          <div class="treeSubItem ${activeSub ? "on" : ""}" data-select-block="${esc(b.id)}" data-select-stage="${esc(st.sid)}">
+                            <span>${esc(sd.label)}</span>
+                            <span class="treeItemSub">${esc(st.stageKey)}</span>
+                          </div>`;
+                      })
+                      .join("")}</div>`
+                  : "";
                 return `
-                  <div class="treeItem ${b.id === state.blockId ? "on" : ""}" data-select-block="${esc(b.id)}">
+                  <div class="treeItem ${isActiveBlock && !state.stageFilter ? "on" : ""}" data-select-block="${esc(b.id)}">
                     <span>${esc(title)}</span>
-                    <span class="treeItemSub">${esc(b.name_en || b.id)} (${b.stages?.length || 0} 区域)</span>
+                    <span class="treeItemSub">${esc(b.name_en || b.id)} (${stages.length} ${isFieldBlock(b.id) ? "区域" : "独立副本"})</span>
                   </div>
+                  ${subHtml}
                 `;
               })
               .join("")}
@@ -331,12 +447,26 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
     if (!dropTableId) return "";
     const table = dropsDict?.[String(dropTableId)];
     if (!table || !table.items?.length) return "";
-    const chips = table.items
-      .slice(0, 12)
+    const ordered = [...table.items];
+    if (state.highlightDropItem) {
+      ordered.sort(
+        (a, b) =>
+          Number(String(b[0]) === String(state.highlightDropItem)) -
+          Number(String(a[0]) === String(state.highlightDropItem))
+      );
+    }
+    const chips = ordered
+      .slice(0, 14)
       .map((it) => {
         const info = itemDisplay(meta, craft, it[0]);
         const qty = it[1] !== it[2] ? `×${it[1]}-${it[2]}` : "";
-        return `<a class="chip" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: info.label, open: it[0] }))}">${esc(info.label)} <b>${esc(chanceText(it[3]))}</b>${esc(qty)}</a>`;
+        const isHl = Boolean(state.highlightDropItem && String(it[0]) === String(state.highlightDropItem));
+        const href = buildHash(`/s/${serverKey}/materials`, {
+          q: info.label,
+          open: it[0],
+          variant: state.variant,
+        });
+        return `<a class="chip${isHl ? " hl" : ""}" href="${esc(href)}">${esc(info.label)} <b>${esc(chanceText(it[3]))}</b>${esc(qty)}</a>`;
       })
       .join("");
     return `<div style="margin-top:6px"><div class="cardSub" style="margin-bottom:4px">掉落物（点击查素材来源）：</div><div class="chipRow" style="margin:0">${chips}</div></div>`;
@@ -347,9 +477,21 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
     const block = blocks[state.blockId];
     if (!block) return;
 
-    const title = block.name_zh || block.name_jp || block.name_en || state.blockId;
-    root.querySelector("#mobBlockTag").textContent = title;
-    root.querySelector("#mapTitleBadge").textContent = title;
+    renderStageSelector();
+    renderFilterNote();
+
+    const blockTitle = block.name_zh || block.name_jp || block.name_en || state.blockId;
+    const stageCount = Object.keys(block.stage_ids || {}).length;
+    let displayTitle = blockTitle;
+    if (state.stageFilter && stageCount > 1) {
+      const sd = stageDisplayName(meta, state.stageFilter);
+      const stEntry = Object.entries(block.stage_ids || {}).find(([, sid]) => String(sid) === state.stageFilter);
+      const stKey = stEntry ? stEntry[0] : "";
+      displayTitle = sd.label + (stKey ? ` · ${stKey}` : "");
+      if (sd.label !== blockTitle) displayTitle += `（共用底图：${blockTitle}）`;
+    }
+    root.querySelector("#mobBlockTag").textContent = displayTitle;
+    root.querySelector("#mapTitleBadge").textContent = displayTitle;
     const summaryEl = root.querySelector("#mapRenderSummary");
     summaryEl.textContent = "正在加载地图与刷点坐标…";
 
@@ -376,11 +518,13 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
       map.fitBounds(bounds);
     }
 
-    // Stage mappings in this block
+    // Stage mappings in this block — strictly isolated by state.stageFilter when set
     const blockStages = new Map(); // sid -> { stageKey, stageNo }
     for (const [stKey, sid] of Object.entries(block.stage_ids || {})) {
+      const sidStr = String(sid);
+      if (state.stageFilter && sidStr !== state.stageFilter) continue;
       const stageNo = /^st\d+$/i.test(stKey) ? String(Number.parseInt(stKey.slice(2), 10)) : null;
-      blockStages.set(String(sid), { stageKey: stKey, stageNo });
+      blockStages.set(sidStr, { stageKey: stKey, stageNo });
     }
 
     // 1. Connections & Shops
@@ -400,8 +544,8 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
         const targetBlock = sid && stageToBlock[String(sid)]?.block;
         marker.bindPopup(
           `<div><b>入口：${esc(stName)}</b><div class="cardSub">坐标 (${gx}, ${gy}) · ${esc(toMap)}</div>${
-            targetBlock && blocks[targetBlock] && targetBlock !== state.blockId
-              ? `<button type="button" class="mapBtn" data-jump-block="${esc(targetBlock)}" style="margin-top:6px">进入该区域地图 →</button>`
+            targetBlock && blocks[targetBlock] && (targetBlock !== state.blockId || (sid && String(sid) !== state.stageFilter))
+              ? `<button type="button" class="mapBtn" data-jump-block="${esc(targetBlock)}" data-jump-stage="${esc(sid || "")}" style="margin-top:6px">进入该区域地图 →</button>`
               : ""
           }</div>`
         );
@@ -468,13 +612,22 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
           }).addTo(layerGroups.gather);
 
           const stDisp = stageDisplayName(meta, sid);
-          const itemRows = items
-            .slice(0, 14)
+          const orderedItems = [...items];
+          if (state.highlightGatherItem) {
+            orderedItems.sort(
+              (a, b) =>
+                Number(String(b[0]) === String(state.highlightGatherItem)) -
+                Number(String(a[0]) === String(state.highlightGatherItem))
+            );
+          }
+          const itemRows = orderedItems
+            .slice(0, 16)
             .map((it) => {
               const idisp = itemDisplay(meta, craft, it[0]);
               const qty = serverKey === "legacy" ? `×${it[1]}-${it[2]}` : it[1] !== it[2] ? `×${it[1]}-${it[2]}` : `×${it[1]}`;
               const prob = serverKey !== "legacy" && it[3] != null ? ` <b>${esc(chanceText(it[3]))}</b>` : "";
-              return `<a class="chip" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: idisp.label, open: it[0] }))}">${esc(idisp.label)} ${qty}${prob}</a>`;
+              const isHl = Boolean(state.highlightGatherItem && String(it[0]) === String(state.highlightGatherItem));
+              return `<a class="chip${isHl ? " hl" : ""}" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: idisp.label, open: it[0], variant: state.variant }))}">${esc(idisp.label)} ${qty}${prob}</a>`;
             })
             .join("");
 
@@ -482,6 +635,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
             <div>
               <b>${esc(gatherTypeLabel(gtype))}</b> <span class="tag">${esc(stDisp.label)}</span>
               <div class="cardSub">坐标 (${gx}, ${gy}) · Group ${gid} / Pos ${posId}</div>
+              ${serverKey === "legacy" ? `<div class="cardSub">Legacy 本服仅提供本区域采集汇总（共 ${items.length} 项，未细分单点）</div>` : ""}
               <div class="chipRow" style="margin-top:6px">${itemRows}</div>
             </div>
           `);
@@ -497,20 +651,33 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
     const vDrops = (pack.server?.variants?.[state.variant]?.drops) || pack.server?.drops || {};
 
     const enemyPins = [];
+    let unmappedEnemyCount = 0;
+    const matchesDropCriteria = (tid) => {
+      if (state.highlightDropTables.size > 0 && !state.highlightDropTables.has(String(tid))) return false;
+      if (state.highlightDropItem && !tableHasItem(tid, vDrops, state.highlightDropItem)) return false;
+      return true;
+    };
     if (mapSpawnVar) {
       if (isDirectCoord) {
         for (const sp of mapSpawnVar.spawns || []) {
           const [mid, sid, lv, tid, wx, wz, flags, label, questId, area] = sp;
           if (!blockStages.has(String(sid))) continue;
           const [px, py] = toPx(wx, wz, block);
-          if (!inBlockBounds(px, py, block)) continue;
+          if (!inBlockBounds(px, py, block)) {
+            unmappedEnemyCount++;
+            continue;
+          }
           const [lat, lng, gx, gy] = toLatLng(wx, wz, block);
           const matchesStage = !state.highlightStage || String(sid) === state.highlightStage;
           const matchesQuest = state.highlightQuest && state.variant === "quest" && String(questId) === state.highlightQuest &&
             (!qQuestArea || normalizeArea(area) === qQuestArea);
           const matchesEnemy = state.highlightEnemy && mid === state.highlightEnemy &&
-            (state.highlightLv === null || lv === state.highlightLv);
-          const matchesHighlight = matchesStage && (matchesQuest || matchesEnemy);
+            (state.highlightLv === null || lv === state.highlightLv) &&
+            matchesDropCriteria(tid);
+          const matchesDropOnly = !state.highlightEnemy && !state.highlightQuest &&
+            (state.highlightDropItem || state.highlightDropTables.size > 0) &&
+            matchesDropCriteria(tid);
+          const matchesHighlight = matchesStage && (matchesQuest || matchesEnemy || matchesDropOnly);
           enemyPins.push({
             mid,
             sid: String(sid),
@@ -566,16 +733,26 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
         for (const { sp, stageNo } of blockRows) {
           const [mid, sid, lv, tid, , groupId, posIdx, flags, spawnTime] = sp;
           const position = lookupByStageNo.get(stageNo)?.get(`${groupId}|${posIdx}`);
-          if (!position) continue;
+          if (!position) {
+            unmappedEnemyCount++;
+            continue;
+          }
           const { x: wx, z: wz } = position;
           const [px, py] = toPx(wx, wz, block);
-          if (!inBlockBounds(px, py, block)) continue;
+          if (!inBlockBounds(px, py, block)) {
+            unmappedEnemyCount++;
+            continue;
+          }
           const [lat, lng, gx, gy] = toLatLng(wx, wz, block);
-          const matchesHighlight =
-            state.highlightEnemy &&
+          const matchesStage = !state.highlightStage || String(sid) === state.highlightStage;
+          const matchesEnemy = state.highlightEnemy &&
             mid === state.highlightEnemy &&
             (state.highlightLv === null || lv === state.highlightLv) &&
-            (!state.highlightStage || String(sid) === state.highlightStage);
+            matchesDropCriteria(tid);
+          const matchesDropOnly = !state.highlightEnemy &&
+            (state.highlightDropItem || state.highlightDropTables.size > 0) &&
+            matchesDropCriteria(tid);
+          const matchesHighlight = matchesStage && (matchesEnemy || matchesDropOnly);
           enemyPins.push({
             mid,
             sid: String(sid),
@@ -652,7 +829,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
       itemDrops: [...itemDropMap.entries()].map(([iid, pins]) => ({ iid, pins })),
     };
 
-    summaryEl.textContent = `当前地图：怪物 ${enemyPins.length} 处 · 采集/宝箱 ${gatheredPins.length} 处`;
+    summaryEl.textContent = `当前地图：怪物 ${enemyPins.length} 处${unmappedEnemyCount ? `（另有 ${unmappedEnemyCount} 处无坐标）` : ""} · 采集/宝箱 ${gatheredPins.length} 处`;
     renderSpotSearch();
 
     if (autoFocusTarget) {
@@ -694,11 +871,14 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
       }
 
       const items = [];
+      const hasDropFilter = Boolean(state.highlightDropItem || state.highlightDropTables.size > 0);
       for (const [gk, pins] of groups.entries()) {
         const [mid, lvStr] = gk.split("|");
         const md = monsterDisplayName(meta, mid);
         if (q && !foldText(`${mid} ${md.label} ${md.zh} ${md.ja} ${md.en}`, meta.charMap).includes(q)) continue;
-        items.push({ gk, mid, lv: Number(lvStr), md, pins, highlighted: pins.some((p) => p.matchesHighlight) });
+        const matchedPins = pins.filter((p) => p.matchesHighlight);
+        const displayPins = hasDropFilter && matchedPins.length > 0 ? matchedPins : pins;
+        items.push({ gk, mid, lv: Number(lvStr), md, pins: displayPins, highlighted: matchedPins.length > 0 });
       }
       items.sort((a, b) => Number(b.highlighted) - Number(a.highlighted) || a.lv - b.lv || b.pins.length - a.pins.length);
 
@@ -887,7 +1067,17 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
     const el = ev.popup.getElement();
     el?.querySelectorAll("[data-jump-block]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.blockId = btn.getAttribute("data-jump-block");
+        const targetBlk = btn.getAttribute("data-jump-block");
+        const targetSid = btn.getAttribute("data-jump-stage") || "";
+        state.blockId = targetBlk;
+        state.stageFilter = defaultStageFilterForBlock(targetBlk, targetSid);
+        state.highlightEnemy = "";
+        state.highlightQuest = "";
+        state.highlightLv = null;
+        state.highlightGatherItem = "";
+        state.highlightDropItem = "";
+        state.highlightDropTables = new Set();
+        state.highlightStage = state.stageFilter;
         renderTree();
         loadAndRenderBlock(false);
       });
@@ -923,11 +1113,17 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
     }
     const blk = ev.target.closest("[data-select-block]");
     if (blk) {
-      state.blockId = blk.getAttribute("data-select-block");
+      const nextBlock = blk.getAttribute("data-select-block");
+      const nextStage = blk.getAttribute("data-select-stage") || "";
+      state.blockId = nextBlock;
+      state.stageFilter = defaultStageFilterForBlock(nextBlock, nextStage);
       state.highlightEnemy = "";
       state.highlightQuest = "";
+      state.highlightLv = null;
       state.highlightGatherItem = "";
-      state.highlightStage = "";
+      state.highlightDropItem = "";
+      state.highlightDropTables = new Set();
+      state.highlightStage = state.stageFilter;
       renderTree();
       loadAndRenderBlock(false);
     }
@@ -979,6 +1175,8 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
     state.highlightQuest = "";
     state.highlightLv = null;
     state.highlightGatherItem = "";
+    state.highlightDropItem = "";
+    state.highlightDropTables = new Set();
     state.highlightStage = "";
     state.spotQuery = "";
     state.lvMin = "";
@@ -1003,5 +1201,5 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
   });
 
   renderTree();
-  await loadAndRenderBlock(Boolean(state.highlightEnemy || state.highlightQuest || state.highlightGatherItem));
+  await loadAndRenderBlock(Boolean(state.highlightEnemy || state.highlightQuest || state.highlightGatherItem || state.highlightDropItem || state.highlightDropTables.size));
 }

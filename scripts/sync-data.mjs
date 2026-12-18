@@ -71,6 +71,13 @@ function parseArgs(argv) {
   return { cacheDir };
 }
 
+function normalizeChance(raw) {
+  const num = Number(raw || 0);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const ratio = num <= 1 ? num : Math.min(1, num / 100);
+  return Number(ratio.toFixed(4));
+}
+
 function parseSpawn(spawn, ensureMonster, ensureStage, ensureItem) {
   const cols = spawn?.schemas?.enemies;
   if (!Array.isArray(cols) || !Array.isArray(spawn?.enemies)) {
@@ -119,7 +126,7 @@ function parseSpawn(spawn, ensureMonster, ensureStage, ensureItem) {
         const iid = String(it[0]);
         ensureItem(iid);
         usedItems.add(iid);
-        items.push([iid, it[1], it[2], it[5]]);
+        items.push([iid, it[1], it[2], normalizeChance(it[5])]);
       }
       usedTables[key] = { name: t.name || "", items };
     }
@@ -168,7 +175,7 @@ function parseLegacyExtraSpawns(payload, dropKey, idPrefix, ensureMonster, ensur
           max = Number(range[2]);
         }
       }
-      const rate = Number((Number(d.Rate || 0) / 100).toFixed(4));
+      const rate = Number(Math.min(1, Math.max(0, Number(d.Rate || 0) / 100)).toFixed(4));
       items.push([iid, min, max, rate]);
       usedItems.add(iid);
       ensureItem(iid);
@@ -239,7 +246,7 @@ function packLegacyMapSpawns(payload, spots, labelKey) {
   return { spawns };
 }
 
-function buildCraftData(craftRaw, gradeRaw, capturedAt) {
+function buildCraftData(craftRaw, gradeRaw, capturedAt, allItems = new Map()) {
   const craft = [];
   const craftMade = new Set();
   const craftMats = new Set();
@@ -288,9 +295,24 @@ function buildCraftData(craftRaw, gradeRaw, capturedAt) {
         cur = nxt ? String(nxt.GradeupItemID) : null;
       }
       chains++;
+      // Only treat steps sharing the same base Japanese item name (or unnamed upgrade tiers)
+      // as star-upgrade chains; cross-item conversions (e.g. color swaps) keep independent names/groups.
+      const jaOf = (id) => allItems.get(id)?.ja || "";
+      let curBase = chain[0];
+      let curStar = 0;
       for (let i = 0; i < chain.length; i++) {
-        baseOf[chain[i]] = start;
-        starOf[chain[i]] = i;
+        if (i > 0) {
+          const prevJa = jaOf(chain[i - 1]);
+          const nextJa = jaOf(chain[i]);
+          if (prevJa && nextJa && prevJa !== nextJa) {
+            curBase = chain[i];
+            curStar = 0;
+          } else {
+            curStar++;
+          }
+        }
+        baseOf[chain[i]] = curBase;
+        starOf[chain[i]] = curStar;
       }
       for (let i = 0; i < chain.length - 1; i++) {
         const src = chain[i];
@@ -301,7 +323,7 @@ function buildCraftData(craftRaw, gradeRaw, capturedAt) {
           c: cid,
           f: src,
           t: dst,
-          star: i + 1,
+          star: starOf[dst] || 0,
           cost: r.Cost,
           m: mats,
         });
@@ -439,8 +461,13 @@ function collectDropsForServer(serverObj) {
     variants.push(["default", serverObj]);
   }
 
-  // itemId -> Map("mid|sid|vkey", maxChance)
-  const dropPairs = new Map();
+  // Keep each variant's drop rate and stage count isolated so single-variant filtering
+  // never shows distorted cross-variant rates or alphabetical variant order (e.g. br/channel4 before normal).
+  const variantOrder = variants.map(([vkey]) => vkey);
+  const variantRank = new Map(variantOrder.map((vkey, idx) => [vkey, idx]));
+
+  // itemId -> Map("mid|vkey", { stages: Set<sid>, chance: number })
+  const byItem = new Map();
   for (const [vkey, vdata] of variants) {
     for (const sp of vdata.spots) {
       const mid = sp[0];
@@ -450,47 +477,41 @@ function collectDropsForServer(serverObj) {
         if (!table) continue;
         for (const it of table.items || []) {
           const iid = String(it[0]);
-          const chance = Number(it[3] || 0);
-          let bucket = dropPairs.get(iid);
+          const chance = normalizeChance(it[3]);
+          let bucket = byItem.get(iid);
           if (!bucket) {
             bucket = new Map();
-            dropPairs.set(iid, bucket);
+            byItem.set(iid, bucket);
           }
-          const k = `${mid}|${sid}|${vkey}`;
-          const prev = bucket.get(k);
-          if (prev === undefined || chance > prev) bucket.set(k, chance);
+          const k = `${mid}|${vkey}`;
+          let info = bucket.get(k);
+          if (!info) {
+            info = { mid, vkey, stages: new Set(), chance: 0 };
+            bucket.set(k, info);
+          }
+          info.stages.add(sid);
+          if (chance > info.chance) info.chance = chance;
         }
       }
     }
   }
 
   const out = new Map();
-  for (const [iid, pairs] of dropPairs.entries()) {
-    const byMon = new Map();
-    for (const [k, chance] of pairs.entries()) {
-      const [mid, sid, vkey] = k.split("|");
-      let info = byMon.get(mid);
-      if (!info) {
-        info = { stages: new Set(), chance: 0, variants: new Set() };
-        byMon.set(mid, info);
-      }
-      info.stages.add(sid);
-      info.variants.add(vkey);
-      if (chance > info.chance) info.chance = chance;
-    }
-    const entries = [];
-    for (const [mid, info] of byMon.entries()) {
-      const entry = {
-        k: "drop",
-        m: mid,
-        n: info.stages.size,
-        c: Number(info.chance.toFixed(4)),
-      };
-      if (hasVariants) {
-        entry.v = [...info.variants].sort();
-      }
-      entries.push(entry);
-    }
+  for (const [iid, bucket] of byItem.entries()) {
+    const entries = [...bucket.values()]
+      .sort((a, b) => (variantRank.get(a.vkey) ?? 99) - (variantRank.get(b.vkey) ?? 99) || b.chance - a.chance)
+      .map((info) => {
+        const entry = {
+          k: "drop",
+          m: info.mid,
+          n: info.stages.size,
+          c: info.chance,
+        };
+        if (hasVariants) {
+          entry.v = [info.vkey];
+        }
+        return entry;
+      });
     out.set(iid, entries);
   }
   return out;
@@ -662,7 +683,8 @@ function parseSpecialShopsJson(specRaw) {
 
 function mergeVariantMaps(variantMaps) {
   // variantMaps: Array<[vkey, Map<iid, entries[]>]>
-  // Deduplicates identical entries across variants and attaches sorted `v: [...]`.
+  // Deduplicates identical entries across variants and attaches `v: [...]` in declared variant order.
+  const variantOrder = variantMaps.map(([vkey]) => vkey);
   const out = new Map();
   for (const [vkey, map] of variantMaps) {
     for (const [iid, entries] of map.entries()) {
@@ -687,7 +709,7 @@ function mergeVariantMaps(variantMaps) {
   for (const [iid, bucket] of out.entries()) {
     const arr = [];
     for (const { entry, variants } of bucket.values()) {
-      entry.v = [...variants].sort();
+      entry.v = variantOrder.filter((vkey) => variants.has(vkey));
       arr.push(entry);
     }
     finalMap.set(iid, arr);
@@ -1211,7 +1233,7 @@ async function main() {
   };
 
   // Craft & gradeup
-  const craftPayload = buildCraftData(data.craftRaw, data.gradeRaw, capturedAt);
+  const craftPayload = buildCraftData(data.craftRaw, data.gradeRaw, capturedAt, allItems);
   const legacyCraft = await fetchLegacyCraft(craftPayload.craft, fetchOpts);
   craftPayload.legacyCraft = legacyCraft;
   craftPayload.stats.legacyRecipes = legacyCraft.length;

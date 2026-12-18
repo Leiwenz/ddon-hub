@@ -1,6 +1,6 @@
 # ddon-hub 项目共享记忆（Antigravity ↔ Codex）
 
-> 最后同步：2026-12-06
+> 最后同步：2026-12-18
 
 ## 项目定位与当前形态
 - **仓库**：`CHENKEHAN001/ddon-hub`（本地 `E:\gemini\ddon-hub`）
@@ -56,14 +56,16 @@
    - 服务器按钮固定顺序：**DDON Revival → DDO Rising → LegacyDDON**；图鉴标题为「资料图鉴 · 怪物 / 地点 / 物品」。
    - 星级统一用 `★`~`★★★★`（不用数字），星级物品在「日文原名」列需同步拼出 `基础日文名 + ★`。
    - **展开详情不加多余关闭按钮**，点击详情面板收起，点 `a`、`button`、`input`、`select` 保留面板状态。展开/收起锚定行顶并执行滚动容器内补偿（`overflowAnchor='none'` + `scrollBoxOf`/`scrollBack`），避免顶飞原表。
-   - 敌人和素材的列表与详情仅提供地图深链，坐标在互动地图中查看。敌人深链带 `stage`、`enemy`、`lv` 和 `variant`，采集深链带 `stage`、`gatherItem` 和适用频道。
+   - 敌人和素材的列表与详情仅提供地图深链，坐标在互动地图中查看。敌人深链带 `stage`、`enemy`、`lv`、`variant`（同地同级多掉落表时附带 `dropTable`，按素材过滤时附带 `dropItem`）；素材掉落详情按怪物分组列出真实 `(副本, 等级, 掉率, 频道)` 并直连地图（带 `stage`/`enemy`/`lv`/`variant`/`dropItem`）与敌人图鉴（带 `open`/`item`/`variant`）；采集深链带 `stage`、`gatherItem` 和按声明顺序优先 `normal` 的频道。
+   - 共用底图（41 个 multi-stage block）中的非 `field*` 独立副本（如 `rm011_m00` 智慧小塔/伊瓦諾斯之塔/黒咒迷宮等）在互动地图上严格按 `stageFilter` 隔离渲染单个子副本，地图标题显示真实子副本名并提供 `#mapStageSel` 下拉切换；`field*` 大地图支持全部区域或单区域筛选。
    - 保留两侧隐藏式宽度拖动条（`#widthGripL`/`#widthGripR`）与 62vh 独立详情滚动区。
    - 无怪地点不显示 `Lv0`（显示 `—`）；选「全部频道」时必须合并当前服全部变体并准确统计 `monsters`/`locations`。
 3. **工程安全红线**：
    - 地图刷点和掉落从当前服完整分包读取。所有生成文件均小于 15 MiB。
    - GitHub Raw 的 `enemyPositions` 按地图舞台编号、`GroupId` 和位置序号关联。外层键是刷怪组编号，服务器表的 `LayerNo` 不参与坐标匹配。
    - Rising URL 禁止重复拼接 `Normal%20Channels/`；Legacy 切勿退回旧 Arrowgene 底表。
-   - 掉率统一按 `<=1` 比例乘 100、`>1` 百分数上限 100 格式化；Legacy 任务/警戒怪的 `Rate`（0..100）在同步期归一化为 `0..1`。
+   - 掉率统一归一化到 `0..1`（含 Legacy 任务/警戒怪 `Rate` 钳制上限 1），前端按 `<=1` 比例乘 100 格式化；`item-sources.json` 的掉落条目按变体独立隔离，所有变体标签 `v` 严格按服务器声明顺序（`normal` 最前，严禁字母排序把 `br`/`channel4`/`caution` 排到前面）。`buildCraftData` 中若强化步前后物品具有不同日文原名（如改色转换 `21707 -> 21709`），保留配方但不计入 `starBase`/`starOf`。
+   - `build/web-check.js` 额外断言：三服全部掉落率处于 `[0, 1]`、掉落来源按变体独立且无幽灵掉落、变体列表符合声明顺序。
    - Worker 严禁把 `null`/空数组误报为 `0 人在线`。
 
 ## 常用验收命令

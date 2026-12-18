@@ -89,6 +89,49 @@ function checkServers(meta, packs) {
     const requiredGather = key === 'legacy' ? [mapGather] :
       (key === 'rising' ? ['normal', 'channel4'] : ['normal']).map((variant) => mapGather?.[variant])
     assert(requiredGather.every((stages) => count(stages) > 0), `Missing map gather for ${key}`)
+
+    // Verify per-variant drop isolation, normalized drop chances (0..1), and declared variant order.
+    const variantOrder = Object.keys(info.variants)
+    const variantRank = new Map(variantOrder.map((vk, idx) => [vk, idx]))
+    const dropTruth = new Set()
+    for (const [vk, vd] of Object.entries(server.variants)) {
+      const itemsByTable = new Map()
+      for (const [tid, tbl] of Object.entries(vd.drops)) {
+        const set = new Set()
+        for (const it of tbl.items || []) {
+          const rate = Number(it[3])
+          assert(Number.isFinite(rate) && rate >= 0 && rate <= 1, `Unnormalized drop rate in ${key}:${vk} table ${tid}: ${it[3]}`)
+          set.add(String(it[0]))
+        }
+        itemsByTable.set(String(tid), set)
+      }
+      for (const sp of vd.spots) {
+        const mid = sp[0]
+        for (const tid of sp[6] || []) {
+          for (const iid of itemsByTable.get(String(tid)) || []) {
+            dropTruth.add(`${vk}|${iid}|${mid}`)
+          }
+        }
+      }
+    }
+    for (const [iid, entries] of Object.entries(itemSources.items)) {
+      for (const entry of entries) {
+        if (Array.isArray(entry.v) && entry.v.length > 1) {
+          for (let i = 1; i < entry.v.length; i++) {
+            assert((variantRank.get(entry.v[i - 1]) ?? 99) < (variantRank.get(entry.v[i]) ?? 99),
+              `Out-of-order variants for ${key} item ${iid}: ${entry.v.join(',')}`)
+          }
+        }
+        if (entry.k === 'drop') {
+          assert(Number.isFinite(entry.c) && entry.c >= 0 && entry.c <= 1,
+            `Unnormalized itemSources drop rate for ${key} item ${iid}: ${entry.c}`)
+          assert(Array.isArray(entry.v) && entry.v.length === 1,
+            `Drop entry must stay isolated per variant for ${key} item ${iid}`)
+          assert(dropTruth.has(`${entry.v[0]}|${iid}|${entry.m}`),
+            `Ghost drop entry for ${key}:${entry.v[0]} item ${iid} monster ${entry.m}`)
+        }
+      }
+    }
     console.log(`  ok  ${key}: ${info.stats.monsters} monsters, ${info.stats.spots} spots, ${count(info.variants)} variants, ${count(itemSources.items)} items`)
   }
 
