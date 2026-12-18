@@ -37,7 +37,7 @@ export const FORMAL_STAGE_ZH = {
 };
 
 export const MANUAL_COORDS = {
-  "374": { xy: [190, 309], continent: "芬迪姆" },
+  "374": { xy: [190, 309], continent: "芬達姆" },
 };
 
 const BRACKET_RE = /\s*[（(][^）)]*[）)]/g;
@@ -339,8 +339,8 @@ export function continentOfArea(areaId) {
   if (!Number.isFinite(a)) return "";
   if (a === 13) return "魔赤島";
   if (a === 24) return "黒咒迷宮";
-  if (a >= 14 && a <= 17) return "芬迪姆";
-  if (a >= 18 && a <= 23) return "阿克塞爾隆德";
+  if (a >= 14 && a <= 17) return "芬達姆";
+  if (a >= 18 && a <= 23) return "阿卡謝蘭";
   if (a >= 1 && a <= 13) return "雷斯塔尼亞";
   return "";
 }

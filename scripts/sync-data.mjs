@@ -1522,9 +1522,9 @@ async function main() {
     writeJsonAtomic(ZH_DICT_PATH, zhDict);
     writeJsonAtomic(ZH_QUESTS_PATH, translations);
     console.log("\n=== Online Chinese Dictionary ===");
-    for (const type of ["enemy", "spot", "stage", "item", "npc"]) {
-      const before = previousDict[type];
-      const after = Object.entries(zhDict[type]);
+    for (const type of ["enemy", "spot", "stage", "item", "npc", "skill"]) {
+      const before = previousDict[type] || {};
+      const after = Object.entries(zhDict[type] || {});
       const added = after.filter(([key]) => !Object.hasOwn(before, key)).length;
       const corrected = after.filter(([key, value]) => Object.hasOwn(before, key) && before[key] !== value).length;
       const removed = Object.keys(before).length - after.length + added;

@@ -130,6 +130,61 @@ function main() {
   for (const name of ['map-meta.json', 'craft.json', 'equipment.json', 'quests.json']) {
     fs.copyFileSync(path.join(SOURCE_DIR, name), path.join(dataDir, name))
   }
+  const zhDict = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'zh-dict.json'), 'utf8'))
+  const skillDict = zhDict.skill || {}
+  const sortedSkillEntries = Object.entries(skillDict)
+    .filter(([jp, zh]) => jp && zh && jp !== zh)
+    .sort((a, b) => b[0].length - a[0].length)
+
+  function alignSkillTitle(ja, curZh) {
+    if (!ja) return curZh
+    const direct = skillDict[ja.trim()]
+    let out = direct || curZh || ''
+    if (!direct) {
+      // Handle multi-step combos separated by →
+      if (ja.includes('→') && curZh && curZh.includes('→')) {
+        const jaParts = ja.split('→')
+        const zhParts = curZh.split('→')
+        if (jaParts.length === zhParts.length) {
+          return jaParts.map((part, idx) => alignSkillTitle(part.trim(), zhParts[idx].trim())).join('→')
+        }
+      }
+      const baseMatch = /^([^\s(（【+＋→]+)/.exec(ja.trim())
+      const baseJa = baseMatch ? baseMatch[1] : ''
+      const baseWb = baseJa && skillDict[baseJa]
+      if (baseWb && out) {
+        const zhMatch = /^([^\s(（【·+＋→]+)(.*)$/.exec(out.trim())
+        if (zhMatch && zhMatch[1] !== baseWb) {
+          const fullPrefix = /^([^\s(（【+＋→]+)(.*)$/.exec(out.trim())
+          if (fullPrefix && /·(?:技|剛)/.test(fullPrefix[1])) {
+            const modeMatch = /^(.*?)(·(?:技|剛).*)$/.exec(fullPrefix[1])
+            if (modeMatch) out = baseWb + modeMatch[2] + fullPrefix[2]
+          } else if (fullPrefix) {
+            out = baseWb + fullPrefix[2]
+          }
+        }
+      }
+    }
+    // Align embedded ability/skill Japanese-kanji forms (e.g. 連撃 -> 連擊, 空撃 -> 空擊)
+    for (const [jp, zh] of sortedSkillEntries) {
+      if (jp.length >= 2 && out.includes(jp) && jp !== zh) {
+        out = out.split(jp).join(zh)
+      }
+    }
+    return out
+  }
+
+  function alignSkillText(text) {
+    if (!text) return text
+    let out = text
+    for (const [jp, zh] of sortedSkillEntries) {
+      if (jp.length >= 2 && out.includes(jp) && jp !== zh) {
+        out = out.split(jp).join(zh)
+      }
+    }
+    return out
+  }
+
   const jobKeys = {
     ファイター: 'fighter', シーカー: 'seeker', ハンター: 'hunter', プリースト: 'priest',
     シールドセージ: 'shield_sage', ソーサラー: 'sorcerer', ウォーリアー: 'warrior',
@@ -144,7 +199,20 @@ function main() {
       const key = jobKeys[job.ja]
       const zh = terms.jobs[key]
       if (!zh) throw new Error(`Missing glossary label for ${job.ja}`)
-      return { ...job, key, zh, ...(zh !== job.zh ? { noteJob: job.zh } : {}) }
+      const summaryRows = (job.summaryRows || []).map((row) => ({
+        ...row,
+        zh: alignSkillTitle(row.ja, row.zh),
+        ...(row.zhNote ? { zhNote: alignSkillText(row.zhNote) } : {}),
+      }))
+      const details = (job.details || []).map((det) => ({
+        ...det,
+        zh: alignSkillTitle(det.ja, det.zh),
+        detail: (det.detail || []).map((cell) => ({
+          ...cell,
+          ...(cell.zhValue ? { zhValue: alignSkillText(cell.zhValue) } : {}),
+        })),
+      }))
+      return { ...job, key, zh, summaryRows, details, ...(zh !== job.zh ? { noteJob: job.zh } : {}) }
     }),
   })
 

@@ -11,7 +11,7 @@
 
 ## 关键目录与入口
 - `scripts/sync-data.mjs` + `scripts/lib/sources.mjs`：自包含三服实时数据同步管线（默认每次直连拉最新，绝不使用永久 `%TEMP%` 缓存；支持 `--cache-dir` 仅限本地调试）。
-- `data/zh-dict.json` 保存从 GitHub 实时重建的 `enemy`、`spot`、`stage`、`item`、`npc` 和术语快照。`data/zh-quests.json` 保存任务、布告栏标题及额外装备和 NPC 译文。两份快照均随每日同步更新，可供翻译上游超时后继续构建。
+- `data/zh-dict.json` 保存从 GitHub 实时重建的 `enemy`、`spot`、`stage`、`item`、`npc`、`skill`（含 `custom_skill_name_*` / `normal_skill_name_*` / `ability_name` 共 843 条）和术语快照。`data/zh-quests.json` 保存任务、布告栏标题及额外装备和 NPC 译文。两份快照均随每日同步更新，可供翻译上游超时后继续构建。
 - `build/make-web.js` 重建 `dist/site/`，复制 `web/`，解码两个 PNG 并输出九个 JSON。 `meta.json` 含字典、服务器元信息及 `phase2Counts`。三份 `server-*.json` 各自包含该服完整变体、物品来源、地图刷点和采集。共享包为 `map-meta.json`、`craft.json`、`skills.json`、`equipment.json` 和 `quests.json`。
 - `build/web-check.js` 校验 12 个 ES Modules、Worker 的 6 条路由、9 个 JSON 与所有静态文件的 15 MiB 上限，以及三服隔离、配方、坐标和本机路径限制。图鉴校验包括 `meta.phase2Counts`、装备星级和至少 95% 大图标覆盖、11 职业图标、任务汉化、NPC、奖励池及本服数据。
 - `worker/index.js` 代理三服状态、公告、`/api/legacy-boardquests` 和 `/api/map-asset/*`。布告栏的上游 GET 在边缘缓存 60 秒，浏览器响应使用 CORS 和 `no-store`。地图底图、刷点、装备大图标与小图标及职业图标缓存 24 小时，可回退到 GitHub Raw。
@@ -42,7 +42,7 @@
 - `#/s/:server/weapons`、`#/s/:server/armors` 和 `#/s/:server/quests` 支持 `?open=`。装备链接接受基础与星级 ID。两组世界任务各自复用一个任务 ID，链接额外携带 `group`，保留两地独立任务和奖励。
 - Hub 首次输入后才请求装备和任务分包。任务奖励、素材、配方与装备属性使用物品 ID 互跳。Legacy 任务怪从当前服分包的 `mapSpawns.quest.spawns` 读取，舞台 ID、标题、任务 ID、区域分别位于索引 `1`、`7`、`8`、`9`。任务图鉴按 ID 与区域匹配有坐标的记录，地图链接按任务、区域和舞台高亮。
 - `scripts/lib/translations.mjs` 按 GMD 路径和读取序号连接 DDON-translation 的英文与繁中 CSV，用 Key、日文原文和归档路径校验。工作台归档里的 `batch_*.json` 按行或 `refs` 补充译文，`gmd_supplement.csv` 同键优先。五类词库和任务均用这一套数据，`spot_name.gmd` 优先于 `stage_list.gmd`。工作台的 `glossary.md` 提供正式职业名和固定术语，`charMap` 用于折叠简繁及日文新字体搜索。
-- 装备、技能和任务使用正式中文词形，例如「霊槍手」「黒咒迷宮」「英靈深眠之路」。地图树的中文名来自景点及舞台词库。货币标签统一经 `walletLabel`，材料搜索可匹配商店货币，Hub 快搜可直达对应地点、职业与任务。保留 5 个既定舞台覆写。
+- 装备、技能和任务使用正式中文词形，例如「霊槍手」「黒咒迷宮」「英靈深眠之路」「芬達姆」「阿卡謝蘭」。地图树的中文名来自景点及舞台词库，大陆名统一对齐工作台（`雷斯塔尼亞 / 魔赤島 / 芬達姆 / 阿卡謝蘭 / 黒咒迷宮`）。`build/make-web.js` 生成 `skills.json` 时自动按 `data/zh-dict.json` 的 `skill` 词库校准技能名、详表标题与内嵌能力名（保留用户以日文 `row.ja` 为键的本地备注）。货币标签统一经 `walletLabel`，材料搜索可匹配商店货币，Hub 快搜可直达对应地点、职业与任务。保留 5 个既定舞台覆写。
 - `quests.json` 的 `serverData` 保存 Revival 的 `LightQuests.json` 生成配置、Rising 的 `worldQuestFlags.json` 和 Legacy 的 `/rpc/light-quests`。三个页签独立编排，完整任务表沿用解包基座。Rising 的 QuestNo 精确匹配时生成任务链接，有已知主线章节时提供章节参考。
 - 装备图片按 `icon[0]` 查找 `iiXXXXXX.png`，第二项是调色编号。同步用上游文件树核验大图标、小图标和职业图标。前端加载失败时切换一次到 Raw，随后展示占位。
 

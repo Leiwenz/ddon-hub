@@ -1,10 +1,11 @@
 import { parseCsv, TRANSLATION_SOURCES } from "./sources.mjs";
 
-const NAME_FILES = /\/(enemy_name|spot_name|area\d+_spot_name|stage_list|area_list|field_area_name|land_name|item_name|npc_name)\.gmd$/;
+const NAME_FILES = /\/(enemy_name|spot_name|area\d+_spot_name|stage_list|area_list|field_area_name|land_name|item_name|npc_name|custom_skill_name_\d+|normal_skill_name_\d+|ability_name)\.gmd$/;
 const QUEST_FILE = /\/quest_info\/q(\d{8})_(\d+)\.gmd$/;
 const WORD_TABLES = {
   enemy: ["enemy_name"], spot: ["spot_name", "area_spot_name"],
   stage: ["stage_list", "area_list", "land_name", "field_area_name"], item: ["item_name"], npc: ["npc_name"],
+  skill: ["custom_skill_name", "normal_skill_name", "ability_name"],
 };
 const SYSTEM_TERMS = {
   temple: "White Dragon Temple", lestania: "Lestania", mysree: "Mysree Forest", volden: "Volden",
@@ -104,7 +105,9 @@ function collectRows(raw) {
     const path = file?.replace(/\\/g, "/").toLowerCase();
     const slot = Number(readIndex);
     if (!path || !readIndex?.toString().trim() || !Number.isSafeInteger(slot) || slot < 0) return;
-    const nameType = path.match(NAME_FILES)?.[1].replace(/^area\d+_/, "area_");
+    const nameType = path.match(NAME_FILES)?.[1]
+      .replace(/^area\d+_/, "area_")
+      .replace(/^(custom_skill_name|normal_skill_name)_\d+$/, "$1");
     const quest = path.match(QUEST_FILE);
     if (!nameType && !quest) return;
     const id = `${path}:${slot}`;
@@ -172,7 +175,7 @@ function questInfo(groups, quest) {
 }
 
 function compactAliases(raw, zhDict, translations) {
-  const used = new Set(JSON.stringify([zhDict.enemy, zhDict.item, zhDict.npc, zhDict.spot, zhDict.stage, zhDict.terms, translations]));
+  const used = new Set(JSON.stringify([zhDict.enemy, zhDict.item, zhDict.npc, zhDict.spot, zhDict.stage, zhDict.skill, zhDict.terms, translations]));
   const aliasByTarget = new Map();
   const simplified = new Set();
   for (const { target, alias } of raw?.aliases || []) {
@@ -226,7 +229,7 @@ export function buildTranslationIndex(raw, previous) {
     const sorted = [...unique].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     dict[name] = Object.fromEntries(sorted.map(([ja, { zh }]) => [ja, zh]));
     if (name === "item") Object.assign(dict[name], ITEM_ZH_OVERRIDES);
-    if (sorted.length < Object.keys(previous[name]).length * 0.8) throw new Error(`Incomplete online translation dictionary: ${name}`);
+    if (sorted.length < Object.keys(previous[name] || {}).length * 0.8) throw new Error(`Incomplete online translation dictionary: ${name}`);
     lookup[name] = nameIndex(rows);
   }
   return { dict, lookup, questGroups, boardTitles, aliases: raw.aliases };

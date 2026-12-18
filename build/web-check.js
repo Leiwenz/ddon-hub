@@ -183,7 +183,7 @@ function checkMap(mapMeta) {
 
 function checkLocalization(meta, equipment, skills, quests, mapMeta) {
   const dict = require('../data/zh-dict.json')
-  const types = ['enemy', 'spot', 'stage', 'item', 'npc']
+  const types = ['enemy', 'spot', 'stage', 'item', 'npc', 'skill']
   assert(types.every((type) => count(dict[type]) >= 350), 'Missing online glossary dictionaries')
   assert(dict.sources?.glossary.endsWith('/glossary.md'), 'Missing glossary provenance')
   assert.deepEqual(meta.terms, dict.terms, 'Stale glossary in index')
@@ -198,7 +198,15 @@ function checkLocalization(meta, equipment, skills, quests, mapMeta) {
   assert.equal(dict.spot['ボルド鉱山'], `${system.volden}礦山`)
   assert.equal(dict.stage['英霊眠りし道'], system.epitaphRoad)
   assert.equal(quests.areaLabels.MysreeForest, system.mysree)
-  assert(mapMeta.continentTree.some(({ continent }) => continent === system.bitterblack), 'Missing glossary map region')
+  const continents = new Set(mapMeta.continentTree.map(({ continent }) => continent))
+  assert(continents.has(system.bitterblack) && continents.has('芬達姆') && continents.has('阿卡謝蘭'),
+    'Map continents must align with workbench names')
+  assert(!continents.has('芬迪姆') && !continents.has('阿克塞爾隆德'),
+    'Legacy unaligned continent names leaked into mapMeta')
+  const allSkillZh = new Set(skills.jobs.flatMap((job) => job.summaryRows.map((row) => row.zh)))
+  for (const expectedSkill of ['連擊', '強連擊', '觸裂魔矢', '煉成·環爆', '煉成·遁走']) {
+    assert(allSkillZh.has(expectedSkill), `Skill table missing workbench-aligned name: ${expectedSkill}`)
+  }
   const formal = { 200: system.temple, 201: '謁見之庁', 202: '工房', 203: '港洞', 307: '民宅' }
   for (const [number, name] of Object.entries(formal)) {
     const [stage, mapping] = Object.entries(mapMeta.stageToBlock).find(([, { stageNo }]) => stageNo === number) || []

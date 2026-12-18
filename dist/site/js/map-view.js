@@ -27,7 +27,7 @@ export function destroyActiveMap() {
   }
 }
 
-const CONTINENT_ORDER = ["雷斯塔尼亞", "魔赤島", "芬迪姆", "阿克塞爾隆德", "黒咒迷宮", "其他"];
+const CONTINENT_ORDER = ["雷斯塔尼亞", "魔赤島", "芬達姆", "阿卡謝蘭", "黒咒迷宮", "其他"];
 
 function toPx(wx, wz, block) {
   const sc = block.scale;
