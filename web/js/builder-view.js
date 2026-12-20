@@ -461,6 +461,245 @@ function decodeBuild(raw) {
   }
 }
 
+function shortenRollKey(k) {
+  const s = String(k || "");
+  if (s.startsWith("INFLICT_")) return `I:${s.slice(8)}`;
+  if (s.endsWith("_SLAYER")) return `S:${s.slice(0, -7)}`;
+  if (s.startsWith("RESIST_")) return `R:${s.slice(7)}`;
+  if (s.endsWith("_RESIST")) return `E:${s.slice(0, -7)}`;
+  if (s.startsWith("STAT_")) return `T:${s.slice(5)}`;
+  return s;
+}
+
+function expandRollKey(k) {
+  const s = String(k || "");
+  if (s.startsWith("I:")) return `INFLICT_${s.slice(2)}`;
+  if (s.startsWith("S:")) return `${s.slice(2)}_SLAYER`;
+  if (s.startsWith("R:")) return `RESIST_${s.slice(2)}`;
+  if (s.startsWith("E:")) return `${s.slice(2)}_RESIST`;
+  if (s.startsWith("T:")) return `STAT_${s.slice(2)}`;
+  return s;
+}
+
+function trimArrayEnd(arr) {
+  while (arr.length && (arr[arr.length - 1] === 0 || arr[arr.length - 1] === "" || arr[arr.length - 1] == null)) {
+    arr.pop();
+  }
+  return arr;
+}
+
+function numOrStr(val) {
+  const s = String(val || "");
+  return /^[1-9]\d*$/.test(s) ? Number(s) : s;
+}
+
+function bytesToB64Url(bytes) {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function b64UrlToBytes(str) {
+  const pad = str.length % 4 === 0 ? "" : "=".repeat(4 - (str.length % 4));
+  const bin = atob(str.replace(/-/g, "+").replace(/_/g, "/") + pad);
+  return Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+}
+
+function packBuildV2(state) {
+  const jobIdx = Math.max(0, JOB_ORDER.indexOf(state.job));
+  const costCap = Number.isFinite(Number(state.costCap)) ? Math.max(20, Math.min(99, Math.round(Number(state.costCap)))) : 63;
+  const name = state.name?.trim() ? state.name.trim().slice(0, 40) : "";
+
+  const gearEntries = [];
+  for (let slotIdx = 0; slotIdx < GEAR_SLOTS.length; slotIdx++) {
+    const def = GEAR_SLOTS[slotIdx];
+    const v = state.gear?.[def.key];
+    if (!v?.id) continue;
+    const isCustom = v.id === CUSTOM_GEAR_ID && v.custom;
+    const maxRolls = isCustom ? 5 : 3;
+    const plus = isCustom ? 0 : clampInt(v.plus, 0, 3, 0);
+    const crests = trimArrayEnd((v.crests || []).map((x) => (x ? numOrStr(x) : 0)));
+    const rolls = (v.rolls || [])
+      .filter((r) => Array.isArray(r) && r[0] && Number.isFinite(Number(r[1])) && Number(r[1]) !== 0)
+      .slice(0, maxRolls)
+      .map(([pk, pv]) => [shortenRollKey(pk), Math.round(Number(pv))]);
+    const bonuses = (v.bonuses || [])
+      .filter((b) => b && (b.id || b.text))
+      .slice(0, 2)
+      .map((b) => {
+        if (b.t === "red") return ["r", String(b.text || "").slice(0, 60)];
+        if (b.t === "pur") return ["p", String(b.text || "").slice(0, 60)];
+        return [numOrStr(b.id), Math.max(1, Math.min(10, Number(b.lv || 6)))];
+      });
+
+    let entry;
+    if (isCustom) {
+      const c = normalizeCustomGear(v.custom, def.key === "main" || def.key === "sub");
+      const customTuple = trimArrayEnd([
+        c.name, c.q, c.crest, c.ir, c.lv, c.w,
+        c.atk, c.matk, c.def, c.mdef, c.blow, c.ko, c.crit, c.end, c.hp, c.st,
+        c.phys, c.ele, c.iconId,
+      ]);
+      entry = [slotIdx, "~", customTuple];
+    } else {
+      const idVal = numOrStr(v.id);
+      const tidVal = numOrStr(v.tierId || v.id);
+      const tidDiff = typeof idVal === "number" && typeof tidVal === "number" ? tidVal - idVal : tidVal;
+      entry = [slotIdx, idVal, tidDiff];
+    }
+    if (crests.length || rolls.length || bonuses.length || plus > 0) entry.push(crests);
+    if (rolls.length || bonuses.length || plus > 0) entry.push(rolls);
+    if (bonuses.length || plus > 0) entry.push(bonuses);
+    if (plus > 0) entry.push(plus);
+    gearEntries.push(entry);
+  }
+
+  const skillsArr = trimArrayEnd(Array.from({ length: 8 }, (_, i) => (state.skills?.[i] ? numOrStr(state.skills[i]) : 0)));
+  const abilitiesArr = (state.abilities || []).slice(0, 10).map((id) => numOrStr(id));
+
+  const emStats = {};
+  for (const [k, v] of Object.entries(state.emblem?.stats || {})) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n !== 0) emStats[k] = Math.round(n);
+  }
+  const emGems = trimArrayEnd((state.emblem?.gems || []).slice(0, 4).map((g) => {
+    if (!g) return 0;
+    if (g.t === "ab" && g.id) return [numOrStr(g.id), Math.max(1, Math.min(10, Number(g.lv || 6)))];
+    if (g.t === "red" && g.text) return ["r", String(g.text).slice(0, 60)];
+    return 0;
+  }));
+
+  const out = [2, jobIdx, costCap, name, gearEntries, skillsArr, abilitiesArr];
+  if (Object.keys(emStats).length || emGems.length) {
+    out.push(trimArrayEnd([Object.keys(emStats).length ? emStats : 0, emGems.length ? emGems : 0]));
+  }
+  return out;
+}
+
+function unpackBuildV2(arr) {
+  if (!Array.isArray(arr) || arr[0] !== 2) return null;
+  const job = JOB_ORDER[Number(arr[1])] || "high_scepter";
+  const costCap = Number.isFinite(Number(arr[2])) ? Math.max(20, Math.min(99, Number(arr[2]))) : 63;
+  const name = typeof arr[3] === "string" ? arr[3].slice(0, 40) : "";
+  const gear = {};
+
+  for (const entry of Array.isArray(arr[4]) ? arr[4] : []) {
+    if (!Array.isArray(entry) || entry.length < 3) continue;
+    const def = GEAR_SLOTS[Number(entry[0])];
+    if (!def) continue;
+    const key = def.key;
+    const isCustom = entry[1] === "~" && Array.isArray(entry[2]);
+    const maxRolls = isCustom ? 5 : 3;
+    const crests = Array.isArray(entry[3]) ? entry[3].map((x) => (x && x !== 0 ? String(x) : "")) : [];
+    const rolls = Array.isArray(entry[4])
+      ? entry[4]
+          .filter((r) => Array.isArray(r) && r[0])
+          .slice(0, maxRolls)
+          .map(([pk, pv]) => [expandRollKey(pk), Number(pv || 0)])
+      : [];
+    const bonuses = Array.isArray(entry[5])
+      ? entry[5]
+          .filter((b) => Array.isArray(b) && b[0] != null && b[0] !== "")
+          .slice(0, 2)
+          .map(([a, b]) => {
+            if (a === "r" || a === "red") return { t: "red", text: String(b || "").slice(0, 60) };
+            if (a === "p" || a === "pur") return { t: "pur", text: String(b || "").slice(0, 60) };
+            return { t: "ab", id: String(a), lv: Math.max(1, Math.min(10, Number(b || 6))) };
+          })
+      : [];
+
+    if (isCustom) {
+      const t = entry[2];
+      gear[key] = {
+        id: CUSTOM_GEAR_ID,
+        tierId: CUSTOM_GEAR_ID,
+        custom: normalizeCustomGear({
+          name: t[0], q: t[1], crest: t[2], ir: t[3], lv: t[4], w: t[5],
+          atk: t[6], matk: t[7], def: t[8], mdef: t[9], blow: t[10], ko: t[11],
+          crit: t[12], end: t[13], hp: t[14], st: t[15],
+          phys: t[16] || "", ele: t[17] || "", iconId: t[18] || 0,
+        }, key === "main" || key === "sub"),
+        crests,
+        rolls,
+        bonuses,
+      };
+    } else {
+      const baseId = String(entry[1]);
+      const tierId = typeof entry[1] === "number" && typeof entry[2] === "number"
+        ? String(entry[1] + entry[2])
+        : String(entry[2] || baseId);
+      gear[key] = {
+        id: baseId,
+        tierId,
+        crests,
+        rolls,
+        bonuses,
+        plus: clampInt(entry[6], 0, 3, 0),
+      };
+    }
+  }
+
+  const skills = Array.isArray(arr[5]) ? arr[5].slice(0, 8).map((x) => (x && x !== 0 ? String(x) : "")) : [];
+  const abilities = Array.isArray(arr[6]) ? arr[6].slice(0, 10).map((x) => String(x)) : [];
+
+  const emblem = emptyEmblemState();
+  const emRaw = Array.isArray(arr[7]) ? arr[7] : null;
+  if (emRaw) {
+    if (emRaw[0] && typeof emRaw[0] === "object") {
+      for (const [k] of EMBLEM_STAT_DEFS) {
+        const n = Number(emRaw[0][k]);
+        if (Number.isFinite(n) && n !== 0) emblem.stats[k] = Math.max(-999, Math.min(999, Math.round(n)));
+      }
+    }
+    const gems = Array.isArray(emRaw[1]) ? emRaw[1] : [];
+    for (let i = 0; i < 4; i++) {
+      const g = gems[i];
+      if (!Array.isArray(g)) continue;
+      if ((g[0] === "r" || g[0] === "red") && g[1]) {
+        emblem.gems[i] = { t: "red", text: String(g[1]).slice(0, 60) };
+      } else if (g[0] != null && g[0] !== "" && g[0] !== 0) {
+        emblem.gems[i] = { t: "ab", id: String(g[0]), lv: Math.max(1, Math.min(10, Number(g[1] || 6))) };
+      }
+    }
+  }
+
+  return { name, job, costCap, gear, skills, abilities, emblem };
+}
+
+async function encodeBuildCompressed(state) {
+  const bytes = new TextEncoder().encode(JSON.stringify(packBuildV2(state)));
+  if (typeof CompressionStream === "function") {
+    try {
+      const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+      const buf = new Uint8Array(await new Response(stream).arrayBuffer());
+      return `z.${bytesToB64Url(buf)}`;
+    } catch {
+      // fallback to uncompressed v2
+    }
+  }
+  return `2.${bytesToB64Url(bytes)}`;
+}
+
+async function decodeBuildAny(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  try {
+    if (raw.startsWith("z.")) {
+      if (typeof DecompressionStream !== "function") return null;
+      const bytes = b64UrlToBytes(raw.slice(2));
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      const text = new TextDecoder().decode(await new Response(stream).arrayBuffer());
+      return unpackBuildV2(JSON.parse(text));
+    }
+    if (raw.startsWith("2.")) {
+      const text = new TextDecoder().decode(b64UrlToBytes(raw.slice(2)));
+      return unpackBuildV2(JSON.parse(text));
+    }
+  } catch {
+    return null;
+  }
+  return decodeBuild(raw);
+}
+
 export async function renderBuilderView(root, meta, serverKey, query, navigate) {
   const srvInfo = meta.servers?.[serverKey];
   if (!srvInfo) {
@@ -548,7 +787,31 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     };
   });
 
-  const decoded = decodeBuild(query.get("b"));
+  let decoded = null;
+  const shortId = query.get("id");
+  if (shortId) {
+    try {
+      const res = await fetch(`/api/build/${encodeURIComponent(shortId)}`, {
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!root.isConnected) return;
+      if (res.ok) {
+        const payload = await res.json();
+        if (payload?.ok && payload.code) {
+          decoded = await decodeBuildAny(payload.code);
+        }
+      }
+    } catch {
+      // fall through to toast below
+    }
+    if (!root.isConnected) return;
+    if (!decoded) {
+      toast("短链接不存在或暂不可用，已打开空白配装", true);
+    }
+  } else if (query.get("b")) {
+    decoded = await decodeBuildAny(query.get("b"));
+    if (!root.isConnected) return;
+  }
   const state = decoded || {
     name: "",
     job: JOB_ORDER.includes(query.get("job")) ? query.get("job") : "high_scepter",
@@ -2873,16 +3136,43 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       mainTab = btn.dataset.mtab;
       render();
     });
-    root.querySelector("#bShareBtn")?.addEventListener("click", async () => {
-      const code = encodeBuild(state);
-      const url = `${location.origin}${location.pathname}${buildHash(`/s/${serverKey}/builder`, { b: code })}`;
+    root.querySelector("#bShareBtn")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
       try {
-        await navigator.clipboard.writeText(url);
-        toast("配装分享链接已复制到剪贴板");
-      } catch {
-        window.prompt("复制以下配装分享链接：", url);
+        const code = await encodeBuildCompressed(state);
+        let shareHash = buildHash(`/s/${serverKey}/builder`, { b: code });
+        let isShort = false;
+        try {
+          const res = await fetch("/api/build", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ code, server: serverKey }),
+            signal: AbortSignal.timeout(4000),
+          });
+          if (res.ok) {
+            const payload = await res.json();
+            if (payload?.ok && typeof payload.id === "string" && payload.id) {
+              shareHash = buildHash(`/s/${serverKey}/builder`, { id: payload.id });
+              isShort = true;
+            }
+          }
+        } catch {
+          // Worker KV not bound or offline: seamlessly fall back to compact compressed URL
+        }
+        const url = `${location.origin}${location.pathname}${shareHash}`;
+        try {
+          await navigator.clipboard.writeText(url);
+          toast(isShort
+            ? `配装短链接已复制到剪贴板（${url.length} 字符）`
+            : `压缩分享链接已复制到剪贴板（${url.length} 字符）`);
+        } catch {
+          window.prompt(isShort ? "复制以下配装短链接：" : "复制以下压缩分享链接：", url);
+        }
+        history.replaceState(null, "", shareHash);
+      } finally {
+        btn.disabled = false;
       }
-      history.replaceState(null, "", buildHash(`/s/${serverKey}/builder`, { b: code }));
     });
     function renameCurrentBuild() {
       const prevName = state.name || "";

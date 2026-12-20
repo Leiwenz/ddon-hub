@@ -6,6 +6,8 @@
  *   - GET /api/rising      : 代理 Dogma Rising 在线人数（缓存 20s）
  *   - GET /api/news        : 实时抓取 Revival 与 Legacy 官方公告（缓存 300s）
  *   - GET /api/map-asset/* : 边缘代理与缓存地图底图、图标及刷怪点坐标 JSON（缓存 24h）
+ *   - POST /api/build      : 保存配装短链并返回 8 位短码（需 Cloudflare KV 绑定 BUILDS，未绑定时返回 503）
+ *   - GET /api/build/:id   : 按短码读取配装压缩编码（边缘缓存 24h）
  *
  * 其余路径由静态资源 assets.directory 直接响应，不会进入此 Worker。
  */
@@ -27,7 +29,123 @@ const NEWS_SOURCES = [
 const STATUS_CACHE_SECONDS = 20
 const NEWS_CACHE_SECONDS = 300
 const ASSET_CACHE_SECONDS = 86400
+const BUILD_CACHE_SECONDS = 86400
+const BUILD_ID_RE = /^[A-Za-z0-9_-]{6,16}$/
+const BUILD_CODE_RE = /^[A-Za-z0-9._-]{4,4096}$/
+const BUILD_SERVERS = new Set(['revival', 'rising', 'legacy'])
 const UA = 'Mozilla/5.0 (compatible; ddon-hub-worker/2.0)'
+
+function toBase64Url(bytes) {
+  let bin = ''
+  for (const b of bytes) bin += String.fromCharCode(b)
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+}
+
+function buildKvReady(env) {
+  return Boolean(env?.BUILDS && typeof env.BUILDS.get === 'function' && typeof env.BUILDS.put === 'function')
+}
+
+async function handleBuildCreate(request, env) {
+  const headers = {
+    'access-control-allow-origin': '*',
+    'cache-control': 'no-store',
+  }
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: { ...headers, 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'content-type' },
+    })
+  }
+  headers['content-type'] = 'application/json; charset=utf-8'
+  if (request.method !== 'POST') {
+    return new Response(JSON.stringify({ ok: false, error: 'Method not allowed' }), {
+      status: 405, headers: { ...headers, allow: 'POST, OPTIONS' },
+    })
+  }
+  if (!buildKvReady(env)) {
+    return new Response(JSON.stringify({ ok: false, configured: false, error: 'shortlink_not_configured' }), {
+      status: 503, headers,
+    })
+  }
+  try {
+    const rawBody = await request.text()
+    if (rawBody.length > 6144) {
+      return new Response(JSON.stringify({ ok: false, error: 'payload_too_large' }), { status: 400, headers })
+    }
+    const payload = JSON.parse(rawBody)
+    const code = typeof payload?.code === 'string' ? payload.code.trim() : ''
+    const server = typeof payload?.server === 'string' ? payload.server.trim() : ''
+    if (!BUILD_CODE_RE.test(code) || !BUILD_SERVERS.has(server)) {
+      return new Response(JSON.stringify({ ok: false, error: 'invalid_payload' }), { status: 400, headers })
+    }
+    const digest = new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${server}:${code}`)),
+    )
+    const candidates = [
+      toBase64Url(digest.subarray(0, 6)),
+      toBase64Url(digest.subarray(6, 12)),
+      toBase64Url(digest.subarray(0, 9)),
+    ]
+    const stored = JSON.stringify({ code, server })
+    for (const id of candidates) {
+      const existing = await env.BUILDS.get(id)
+      if (existing === null) {
+        await env.BUILDS.put(id, stored)
+        return new Response(JSON.stringify({ ok: true, id }), { status: 200, headers })
+      }
+      try {
+        const parsed = JSON.parse(existing)
+        if (parsed?.code === code && parsed?.server === server) {
+          return new Response(JSON.stringify({ ok: true, id }), { status: 200, headers })
+        }
+      } catch {
+        // collision with malformed entry, try next candidate
+      }
+    }
+    return new Response(JSON.stringify({ ok: false, error: 'id_collision' }), { status: 500, headers })
+  } catch (err) {
+    return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), { status: 400, headers })
+  }
+}
+
+async function handleBuildGet(id, env) {
+  const baseHeaders = {
+    'access-control-allow-origin': '*',
+    'content-type': 'application/json; charset=utf-8',
+  }
+  if (!BUILD_ID_RE.test(id)) {
+    return new Response(JSON.stringify({ ok: false, error: 'invalid_id' }), {
+      status: 400, headers: { ...baseHeaders, 'cache-control': 'no-store' },
+    })
+  }
+  if (!buildKvReady(env)) {
+    return new Response(JSON.stringify({ ok: false, configured: false, error: 'shortlink_not_configured' }), {
+      status: 503, headers: { ...baseHeaders, 'cache-control': 'no-store' },
+    })
+  }
+  try {
+    const raw = await env.BUILDS.get(id)
+    if (raw === null) {
+      return new Response(JSON.stringify({ ok: false, error: 'not_found' }), {
+        status: 404, headers: { ...baseHeaders, 'cache-control': 'no-store' },
+      })
+    }
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed.code !== 'string' || !BUILD_SERVERS.has(parsed.server)) {
+      return new Response(JSON.stringify({ ok: false, error: 'corrupted_entry' }), {
+        status: 500, headers: { ...baseHeaders, 'cache-control': 'no-store' },
+      })
+    }
+    return new Response(
+      JSON.stringify({ ok: true, id, code: parsed.code, server: parsed.server }),
+      { status: 200, headers: { ...baseHeaders, 'cache-control': `public, max-age=${BUILD_CACHE_SECONDS}` } },
+    )
+  } catch (err) {
+    return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), {
+      status: 500, headers: { ...baseHeaders, 'cache-control': 'no-store' },
+    })
+  }
+}
 
 function jsonResponse(body, status, maxAge) {
   return new Response(JSON.stringify(body), {
@@ -324,13 +442,17 @@ async function handleMapAsset(subpath) {
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url)
     if (url.pathname === '/api/revival') return handleRevival()
     if (url.pathname === '/api/legacy') return handleLegacy()
     if (url.pathname === '/api/legacy-boardquests') return handleLegacyBoard(request)
     if (url.pathname === '/api/rising') return handleRising()
     if (url.pathname === '/api/news') return handleNews()
+    if (url.pathname === '/api/build') return handleBuildCreate(request, env)
+    if (url.pathname.startsWith('/api/build/')) {
+      return handleBuildGet(url.pathname.slice('/api/build/'.length), env)
+    }
     if (url.pathname.startsWith('/api/map-asset/')) {
       return handleMapAsset(url.pathname.slice('/api/map-asset/'.length))
     }
