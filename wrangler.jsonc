@@ -3,7 +3,7 @@
   //
   // build/make-web.js 生成 dist/site 的 HTML、CSS、ES Modules、PNG 及七个 JSON 分包。
   // robots.txt 允许搜索引擎收录，_headers 下发 Referrer-Policy。
-  // worker/index.js 代理三服状态、公告、/api/map-asset/* 与配装短链 /api/build（可选 KV 绑定 BUILDS，请在 Cloudflare 后台手动绑定）。其余路径直接读取静态文件。
+  // worker/index.js 代理三服状态、公告、/api/map-asset/* 与配装短链 /api/build（已绑定 KV 命名空间 BUILDS -> ddon-hub-builds）。其余路径直接读取静态文件。
   //
   // 部署由仓库根目录的 wrangler 完成，所以 Cloudflare 控制台里的
   // Build command 留空、Deploy command 保持默认的 `npx wrangler deploy`。
@@ -23,6 +23,13 @@
   "name": "ddon-hub",
   "compatibility_date": "2026-09-12",
   "main": "worker/index.js",
+
+  "kv_namespaces": [
+    {
+      "binding": "BUILDS",
+      "id": "b110b76b0b5a41dc99fd542ffabfdbcc"
+    }
+  ],
 
   "assets": {
     "directory": "./dist/site",
