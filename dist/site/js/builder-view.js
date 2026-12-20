@@ -99,21 +99,14 @@ function getInnateJewelryBonus(item) {
 const EMBLEM_STAT_DEFS = [
   ["atk", "物理攻擊力", 20],
   ["matk", "魔法攻擊力", 20],
-  ["def", "物理防禦力", 20],
-  ["mdef", "魔法防禦力", 20],
-  ["hp", "最大體力", 200],
-  ["st", "最大耐力", 150],
-  ["heal", "生命治癒力", 100],
-  ["end", "耐久力", 100],
   ["blow", "擊飛強度", 60],
   ["crit", "暴擊", 20],
   ["fat", "疲勞攻擊力", 20],
   ["ko", "眩暈攻擊力", 20],
-  ["fire", "火炎抗性", 30],
-  ["ice", "冰抗性", 30],
-  ["thu", "雷抗性", 30],
-  ["holy", "聖耐性", 30],
-  ["dark", "黑暗抗性", 30],
+  ["end", "耐久力", 100],
+  ["heal", "生命治癒力", 100],
+  ["hp", "最大體力", 200],
+  ["st", "最大耐力", 150],
 ];
 
 const EXTRA_ROLL_STAT_DEFS = [
@@ -1064,22 +1057,15 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     const emS = state.emblem?.stats || {};
     equipAtk += Number(emS.atk || 0);
     equipMatk += Number(emS.matk || 0);
-    equipDef += Number(emS.def || 0);
-    equipMdef += Number(emS.mdef || 0);
-    maxHp += Number(emS.hp || 0);
-    maxSt += Number(emS.st || 0);
-    healing += Number(emS.heal || 0);
-    endurance += Number(emS.end || 0);
     blowSlash += Number(emS.blow || 0);
     blowBlunt += Number(emS.blow || 0);
     crit += Number(emS.crit || 0);
     fatigue += Number(emS.fat || 0);
     knockout += Number(emS.ko || 0);
-    elemResists.FIRE_RESIST += Number(emS.fire || 0);
-    elemResists.ICE_RESIST += Number(emS.ice || 0);
-    elemResists.THUNDER_RESIST += Number(emS.thu || 0);
-    elemResists.HOLY_RESIST += Number(emS.holy || 0);
-    elemResists.DARK_RESIST += Number(emS.dark || 0);
+    endurance += Number(emS.end || 0);
+    healing += Number(emS.heal || 0);
+    maxHp += Number(emS.hp || 0);
+    maxSt += Number(emS.st || 0);
 
     const embItem = currentEmblemItem();
     const embName = embItem ? equipmentDisplay(meta, embItem).label : `${jobLabels[state.job] || state.job} 徽章石`;
@@ -2176,6 +2162,9 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   }
 
   function render() {
+    const prevScrollY = window.scrollY;
+    const prevEmGridScroll = root.querySelector(".emblemStatGrid")?.scrollTop || 0;
+    const activeEmKey = document.activeElement?.matches?.("[data-em-stat]") ? document.activeElement.dataset.emStat : "";
     const totals = computeTotals();
     const hasSub = jobsWithSub.has(state.job);
     if (selectedSlot === "sub" && !hasSub) selectedSlot = "main";
@@ -3457,6 +3446,16 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         }
       }
     });
+
+    const nextEmGrid = root.querySelector(".emblemStatGrid");
+    if (nextEmGrid && prevEmGridScroll > 0) nextEmGrid.scrollTop = prevEmGridScroll;
+    if (activeEmKey) {
+      const targetInp = root.querySelector(`[data-em-stat="${activeEmKey}"]`);
+      if (targetInp) targetInp.focus({ preventScroll: true });
+    }
+    if (prevScrollY > 0 || window.scrollY !== prevScrollY) {
+      window.scrollTo({ top: prevScrollY, behavior: "instant" });
+    }
   }
 
   render();

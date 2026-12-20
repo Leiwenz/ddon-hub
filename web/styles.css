@@ -1330,9 +1330,6 @@ td.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 5px 10px;
-  max-height: 210px;
-  overflow: auto;
-  padding-right: 2px;
 }
 .emblemStatItem {
   display: flex;
