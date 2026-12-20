@@ -212,6 +212,57 @@ const CREST_COLORS = [
   "#e0b153", "#c886ff", "#ff9d66", "#5bd3d3", "#ff7db8",
 ];
 
+const CUSTOM_GEAR_ID = "__custom__";
+const CUSTOM_PARAM_LABELS = { STAT_CRIT: "暴擊" };
+
+function clampInt(val, min, max, fallback = 0) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function normalizeCustomGear(raw, isWeapon = true) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const name = String(r.n ?? r.name ?? "").trim().slice(0, 40) || "自訂裝備";
+  return {
+    name,
+    ir: clampInt(r.ir, 0, 999, 115),
+    lv: clampInt(r.lv, 1, 999, 95),
+    q: clampInt(r.q, 0, 5, 4),
+    w: clampInt(r.w, 0, 999, isWeapon ? 70 : 30),
+    atk: clampInt(r.atk, 0, 99999, 0),
+    matk: clampInt(r.matk, 0, 99999, 0),
+    def: clampInt(r.def, 0, 99999, 0),
+    mdef: clampInt(r.mdef, 0, 99999, 0),
+    blow: clampInt(r.blow, 0, 9999, 0),
+    ko: clampInt(r.ko, 0, 9999, 0),
+    crit: clampInt(r.crit, 0, 999, 0),
+    end: clampInt(r.end, 0, 9999, 0),
+    hp: clampInt(r.hp, 0, 99999, 0),
+    st: clampInt(r.st, 0, 99999, 0),
+    crest: clampInt(r.cr ?? r.crest, 0, 4, 4),
+    phys: String(r.ph ?? r.phys ?? ""),
+    ele: String(r.el ?? r.ele ?? ""),
+    iconId: clampInt(r.ic ?? r.iconId, 0, 999999, 0),
+  };
+}
+
+function packCustomGear(c) {
+  const out = { n: c.name, q: c.q, cr: c.crest };
+  for (const k of ["ir", "lv", "w", "atk", "matk", "def", "mdef", "blow", "ko", "crit", "end", "hp", "st"]) {
+    if (c[k]) out[k] = c[k];
+  }
+  if (c.phys) out.ph = c.phys;
+  if (c.ele) out.el = c.ele;
+  if (c.iconId) out.ic = c.iconId;
+  return out;
+}
+
+function starText(q) {
+  if (q === 5) return "★★★★+";
+  return starLabel(q);
+}
+
 function loadSavedBuilds() {
   try {
     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
@@ -267,6 +318,7 @@ function encodeBuild(state) {
     s: state.skills.filter(Boolean),
     a: state.abilities.slice(0, 10),
   };
+  if (state.name?.trim()) compact.n = state.name.trim().slice(0, 40);
   const emStats = {};
   for (const [k, v] of Object.entries(state.emblem?.stats || {})) {
     const n = Number(v);
@@ -285,10 +337,13 @@ function encodeBuild(state) {
   }
   for (const [k, v] of Object.entries(state.gear)) {
     if (!v?.id) continue;
+    const isCustom = v.id === CUSTOM_GEAR_ID && v.custom;
+    const maxRolls = isCustom ? 5 : 3;
+    const plus = isCustom ? 0 : clampInt(v.plus, 0, 3, 0);
     const crests = (v.crests || []).map((x) => x || "");
     const rolls = (v.rolls || [])
       .filter((r) => Array.isArray(r) && r[0] && Number.isFinite(Number(r[1])) && Number(r[1]) !== 0)
-      .slice(0, 3)
+      .slice(0, maxRolls)
       .map(([pk, pv]) => [String(pk), Math.round(Number(pv))]);
     const bonuses = (v.bonuses || [])
       .filter((b) => b && (b.id || b.text))
@@ -297,10 +352,11 @@ function encodeBuild(state) {
         if (b.t === "red" || b.t === "pur") return [b.t, String(b.text || "").slice(0, 60)];
         return [String(b.id), Math.max(1, Math.min(10, Number(b.lv || 6)))];
       });
-    const entry = [v.id, v.tierId];
-    if (crests.some(Boolean) || rolls.length || bonuses.length) entry.push(crests);
-    if (rolls.length || bonuses.length) entry.push(rolls);
-    if (bonuses.length) entry.push(bonuses);
+    const entry = isCustom ? ["~", packCustomGear(v.custom)] : [v.id, v.tierId];
+    if (crests.some(Boolean) || rolls.length || bonuses.length || plus > 0) entry.push(crests);
+    if (rolls.length || bonuses.length || plus > 0) entry.push(rolls);
+    if (bonuses.length || plus > 0) entry.push(bonuses);
+    if (plus > 0) entry.push(plus);
     compact.g[k] = entry;
   }
   const bytes = new TextEncoder().encode(JSON.stringify(compact));
@@ -320,8 +376,10 @@ function decodeBuild(raw) {
     const gear = {};
     for (const [k, val] of Object.entries(obj.g || {})) {
       if (Array.isArray(val) && val[0]) {
+        const isCustom = val[0] === "~" && val[1] && typeof val[1] === "object";
+        const maxRolls = isCustom ? 5 : 3;
         const rolls = Array.isArray(val[3])
-          ? val[3].filter((r) => Array.isArray(r) && r[0]).slice(0, 3).map(([pk, pv]) => [String(pk), Number(pv || 0)])
+          ? val[3].filter((r) => Array.isArray(r) && r[0]).slice(0, maxRolls).map(([pk, pv]) => [String(pk), Number(pv || 0)])
           : [];
         const bonuses = Array.isArray(val[4])
           ? val[4].filter((b) => Array.isArray(b) && b[0]).slice(0, 2).map(([a, b]) => {
@@ -329,16 +387,29 @@ function decodeBuild(raw) {
               return { t: "ab", id: String(a), lv: Math.max(1, Math.min(10, Number(b || 6))) };
             })
           : [];
-        gear[k] = {
-          id: String(val[0]),
-          tierId: String(val[1] || val[0]),
-          crests: Array.isArray(val[2]) ? val[2].map((x) => String(x || "")) : [],
-          rolls,
-          bonuses,
-        };
+        if (isCustom) {
+          gear[k] = {
+            id: CUSTOM_GEAR_ID,
+            tierId: CUSTOM_GEAR_ID,
+            custom: normalizeCustomGear(val[1], k === "main" || k === "sub"),
+            crests: Array.isArray(val[2]) ? val[2].map((x) => String(x || "")) : [],
+            rolls,
+            bonuses,
+          };
+        } else {
+          gear[k] = {
+            id: String(val[0]),
+            tierId: String(val[1] || val[0]),
+            crests: Array.isArray(val[2]) ? val[2].map((x) => String(x || "")) : [],
+            rolls,
+            bonuses,
+            plus: clampInt(val[5], 0, 3, 0),
+          };
+        }
       }
     }
     return {
+      name: typeof obj.n === "string" ? obj.n.slice(0, 40) : "",
       job: JOB_ORDER.includes(obj.j) ? obj.j : "high_scepter",
       costCap: Number.isFinite(Number(obj.c)) ? Math.max(20, Math.min(99, Number(obj.c))) : 63,
       gear,
@@ -418,7 +489,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   const crestIndex = (builder.crests || []).map((c) => {
     const label = c.zh || c.ja || c.en || c.id;
     const paramText = (c.params || [])
-      .map(([k, v]) => `${crestParamLabels[k] || k}${v ? ` +${v}` : ""}`)
+      .map(([k, v]) => `${crestParamLabels[k] || k}${v ? ` +${v}${k === "WEIGHT_DOWN_ELEMENT" ? "%" : ""}` : ""}`)
       .join(" / ");
     return {
       ...c,
@@ -440,6 +511,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
 
   const decoded = decodeBuild(query.get("b"));
   const state = decoded || {
+    name: "",
     job: JOB_ORDER.includes(query.get("job")) ? query.get("job") : "high_scepter",
     costCap: 63,
     gear: {},
@@ -448,14 +520,29 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     emblem: emptyEmblemState(),
   };
   if (!state.emblem) state.emblem = emptyEmblemState();
+  if (typeof state.name !== "string") state.name = "";
   let mainTab = "equip"; // "equip" | "resist" | "skills" | "sources"
   let selectedSlot = "main";
-  let currentBuildName = "";
   let savedBuilds = loadSavedBuilds();
   let activeModal = null;
 
   function currentEmblemItem() {
     return equipment.byId.get(JOB_EMBLEM_IDS[state.job]) || null;
+  }
+
+  function defaultIconForSlot(slotDef) {
+    const list = equipBySlot.get(slotDef.slot) || [];
+    const hit = list.find((e) => e.item.jobs.includes(state.job) && e.item.iconId) || list.find((e) => e.item.iconId);
+    return hit ? hit.item.iconId : 0;
+  }
+
+  function slotItemDisplay(item, tier) {
+    if (item?.id === CUSTOM_GEAR_ID) {
+      const q = Number(tier?.q || 0);
+      const stars = q === 5 ? "★★★★+" : q > 0 ? "★".repeat(Math.min(q, 4)) : "";
+      return { label: `${item.nameZh || "自訂裝備"}${stars}`, sub: "自訂 / 私服裝備", zh: item.nameZh || "自訂裝備", ja: "", en: "" };
+    }
+    return equipmentDisplay(meta, item, tier?.id);
   }
 
   function tierStats(tier) {
@@ -468,15 +555,65 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   function resolveSlot(slotKey) {
     const g = state.gear[slotKey];
     if (!g?.id) return null;
+    if (g.id === CUSTOM_GEAR_ID && g.custom) {
+      const slotDef = SLOT_BY_KEY.get(slotKey);
+      if (!slotDef) return null;
+      const isWeapon = slotDef.slot === "main" || slotDef.slot === "sub";
+      const c = normalizeCustomGear(g.custom, isWeapon);
+      const params = [];
+      if (c.blow) {
+        params.push(["BLOW_POWER_SLASHING", c.blow]);
+        params.push(["BLOW_POWER_BBLUNT", c.blow]);
+      }
+      if (c.ko) params.push(["KNOCKOUT_POWER", c.ko]);
+      if (c.crit) params.push(["STAT_CRIT", c.crit]);
+      if (c.end) params.push(["ENDURANCE", c.end]);
+      if (c.hp) params.push(["MAX_HEALTH", c.hp]);
+      if (c.st) params.push(["MAX_STAMINA", c.st]);
+      const tier = {
+        id: CUSTOM_GEAR_ID,
+        q: c.q,
+        ir: c.ir,
+        lv: c.lv,
+        atk: c.atk,
+        matk: c.matk,
+        def: c.def,
+        mdef: c.mdef,
+        w: c.w,
+        crest: c.crest,
+        params,
+      };
+      const item = {
+        id: CUSTOM_GEAR_ID,
+        kind: isWeapon ? "weapon" : "armor",
+        slot: slotDef.slot,
+        jobs: [state.job],
+        nameZh: c.name,
+        iconId: c.iconId || defaultIconForSlot(slotDef),
+        phys: c.phys || "",
+        ele: c.ele || "",
+        bazaar: false,
+        sell: 0,
+        tiers: [tier],
+      };
+      const crestCount = Math.max(0, Math.min(4, Number(c.crest || 0)));
+      const crests = Array.from({ length: crestCount }, (_, i) => g.crests?.[i] || "");
+      const rolls = Array.isArray(g.rolls) ? g.rolls : [];
+      const bonuses = Array.isArray(g.bonuses) ? g.bonuses : [];
+      return { item, tier, stats: tier, crestCount, baseCrest: crestCount, plus: 0, maxPlus: 0, crests, rolls, bonuses, isCustom: true, custom: c };
+    }
     const item = equipment.byId.get(g.id);
     if (!item) return null;
     const tier = item.tiers.find((t) => t.id === g.tierId) || item.tiers[item.tiers.length - 1];
     const stats = tierStats(tier);
-    const crestCount = Math.max(0, Number(tier.crest || 0));
+    const baseCrest = Math.max(0, Number(tier.crest || 0));
+    const maxPlus = baseCrest >= 1 && baseCrest < 4 ? (4 - baseCrest) : 0;
+    const plus = Math.min(maxPlus, clampInt(g.plus, 0, 3, 0));
+    const crestCount = Math.min(4, baseCrest + plus);
     const crests = Array.from({ length: crestCount }, (_, i) => g.crests?.[i] || "");
     const rolls = Array.isArray(g.rolls) ? g.rolls : [];
     const bonuses = Array.isArray(g.bonuses) ? g.bonuses : [];
-    return { item, tier, stats, crestCount, crests, rolls, bonuses };
+    return { item, tier, stats, crestCount, baseCrest, plus, maxPlus, crests, rolls, bonuses, isCustom: false };
   }
 
   function computeTotals() {
@@ -524,15 +661,16 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       if (def.key === "sub" && !jobsWithSub.has(state.job)) continue;
       const eq = resolveSlot(def.key);
       if (!eq) continue;
-      const { item, tier, stats, crests, rolls, bonuses } = eq;
-      const disp = equipmentDisplay(meta, item, tier.id);
-      usedGearList.push({ slotLabel: def.label, item, tier, stats });
+      const { item, tier, stats, crests, rolls, bonuses, isCustom, plus } = eq;
+      const disp = slotItemDisplay(item, tier);
+      usedGearList.push({ slotLabel: def.label, item, tier, stats, isCustom, plus });
       if (def.irCount && Number.isFinite(stats.ir) && stats.ir > 0) irValues.push(stats.ir);
       equipAtk += Number(stats.atk || 0);
       equipMatk += Number(stats.matk || 0);
       equipDef += Number(stats.def || 0);
       equipMdef += Number(stats.mdef || 0);
-      weight += Number(stats.w || 0);
+      const rawW = Number(stats.w || 0);
+      let itemWeightPct = 0;
 
       for (const [pk, pvRaw] of tier.params || []) {
         const pv = Array.isArray(pvRaw) ? Number(pvRaw[0] || 0) : Number(pvRaw || 0);
@@ -566,7 +704,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           else if (statKey === "mdef") crestMdef += cv;
           else if (statKey === "blow") crestBlow += cv;
           else if (statKey === "knockout") crestKo += cv;
-          else if (statKey === "weightDown") crestWeightDown += cv;
+          else if (statKey === "weightDown") itemWeightPct += cv;
           else if (statKey === "endurance") endurance += cv;
           else if (statKey === "healing") healing += cv;
           else if (statKey === "maxHp") maxHp += cv;
@@ -588,6 +726,9 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           }
         }
       }
+      const netW = itemWeightPct > 0 ? Math.max(0, Math.round(rawW * (100 - Math.min(99, itemWeightPct)) / 100)) : rawW;
+      weight += rawW;
+      crestWeightDown += rawW - netW;
     }
 
     // Apply Job Emblem Stone self-allocated EP stats & 4 gem slots
@@ -667,6 +808,13 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     for (const def of GEAR_SLOTS) {
       const g = state.gear[def.key];
       if (!g?.id) continue;
+      if (g.id === CUSTOM_GEAR_ID) {
+        if (def.key === "sub" && !jobsWithSub.has(nextJob)) {
+          delete state.gear[def.key];
+          removed++;
+        }
+        continue;
+      }
       const item = equipment.byId.get(g.id);
       if (!item || !item.jobs.includes(nextJob) || (def.key === "sub" && !jobsWithSub.has(nextJob))) {
         delete state.gear[def.key];
@@ -729,6 +877,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           <option value="def">按最高物防</option>
           <option value="mdef">按最高魔防</option>
         </select>
+        <button type="button" class="primary" data-open-custom>✨ 自訂裝備</button>
       </div>
       <div class="cardSub" data-m-status style="margin-bottom:6px"></div>
       <div class="builderPickerList" data-m-list></div>
@@ -773,6 +922,10 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
 
         qInput.addEventListener("input", () => { q = qInput.value; limit = 80; draw(); });
         sortSel.addEventListener("change", () => { sortKey = sortSel.value; draw(); });
+        body.querySelector("[data-open-custom]")?.addEventListener("click", () => {
+          const prefill = qInput.value.trim();
+          openCustomGearEditor(slotDef, null, prefill);
+        });
         listEl.addEventListener("click", (ev) => {
           const btn = ev.target.closest("[data-pick-item]");
           if (!btn) return;
@@ -786,6 +939,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
             crests: sameItem ? (prev.crests || []) : [],
             rolls: sameItem ? (prev.rolls || []) : [],
             bonuses: sameItem ? (prev.bonuses || []) : [],
+            plus: sameItem ? clampInt(prev.plus, 0, 3, 0) : 0,
           };
           selectedSlot = slotDef.key;
           closeModal();
@@ -796,6 +950,167 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         });
         draw();
         qInput.focus();
+      }
+    );
+  }
+
+  function openCustomGearEditor(slotDef, existingGear = null, prefillName = "") {
+    const isWeapon = slotDef.slot === "main" || slotDef.slot === "sub";
+    const base = existingGear?.custom
+      ? normalizeCustomGear(existingGear.custom, isWeapon)
+      : normalizeCustomGear({
+          n: prefillName || "",
+          ir: 115,
+          lv: 95,
+          q: 4,
+          w: isWeapon ? 70 : 30,
+          cr: 4,
+        }, isWeapon);
+    const title = existingGear ? `編輯自訂${slotDef.label}` : `新增自訂${slotDef.label}（私服 / 改版裝備）`;
+
+    openModal(
+      title,
+      `<form class="customGearForm" data-custom-form>
+        <div class="customGearGrid">
+          <label class="customGearField full">
+            <span>裝備名稱（必填）</span>
+            <input name="name" maxlength="40" required value="${esc(base.name === "自訂裝備" && !existingGear ? prefillName : base.name)}" placeholder="${isWeapon ? "如：虛空彎刀" : "如：自訂終局鎧甲"}">
+          </label>
+          <label class="customGearField">
+            <span>星級</span>
+            <select name="q">
+              ${[
+                [0, "0★"], [1, "★"], [2, "★★"], [3, "★★★"], [4, "★★★★"], [5, "★★★★+ (極限金星)"],
+              ].map(([qv, ql]) => `<option value="${qv}" ${Number(base.q) === qv ? "selected" : ""}>${ql}</option>`).join("")}
+            </select>
+          </label>
+          <label class="customGearField">
+            <span>紋章槽數 (0~4)</span>
+            <select name="crest">
+              ${[4, 3, 2, 1, 0].map((n) => `<option value="${n}" ${Number(base.crest) === n ? "selected" : ""}>${n} 槽</option>`).join("")}
+            </select>
+          </label>
+          <label class="customGearField">
+            <span>IR (道具等級)</span>
+            <input type="number" name="ir" min="0" max="999" value="${base.ir}">
+          </label>
+          <label class="customGearField">
+            <span>需求等級 LV</span>
+            <input type="number" name="lv" min="1" max="999" value="${base.lv}">
+          </label>
+          <label class="customGearField">
+            <span>重量</span>
+            <input type="number" name="w" min="0" max="999" value="${base.w}">
+          </label>
+          ${isWeapon ? `
+            <label class="customGearField">
+              <span>物理攻擊力</span>
+              <input type="number" name="atk" min="0" max="99999" value="${base.atk}">
+            </label>
+            <label class="customGearField">
+              <span>魔法攻擊力</span>
+              <input type="number" name="matk" min="0" max="99999" value="${base.matk}">
+            </label>
+            <label class="customGearField">
+              <span>物理屬性</span>
+              <select name="phys">
+                <option value="">無</option>
+                ${Object.entries(PHYS_LABELS).map(([k, v]) => `<option value="${k}" ${base.phys === k ? "selected" : ""}>${v}</option>`).join("")}
+              </select>
+            </label>
+            <label class="customGearField">
+              <span>附加元素屬性</span>
+              <select name="ele">
+                <option value="">無</option>
+                ${Object.entries(ELEM_LABELS).map(([k, v]) => `<option value="${k}" ${base.ele === k ? "selected" : ""}>${v}</option>`).join("")}
+              </select>
+            </label>
+          ` : `
+            <label class="customGearField">
+              <span>物理防禦力</span>
+              <input type="number" name="def" min="0" max="99999" value="${base.def}">
+            </label>
+            <label class="customGearField">
+              <span>魔法防禦力</span>
+              <input type="number" name="mdef" min="0" max="99999" value="${base.mdef}">
+            </label>
+          `}
+          <label class="customGearField">
+            <span>擊飛強度</span>
+            <input type="number" name="blow" min="0" max="9999" value="${base.blow}">
+          </label>
+          <label class="customGearField">
+            <span>眩暈攻擊力</span>
+            <input type="number" name="ko" min="0" max="9999" value="${base.ko}">
+          </label>
+          <label class="customGearField">
+            <span>暴擊</span>
+            <input type="number" name="crit" min="0" max="999" value="${base.crit}">
+          </label>
+          <label class="customGearField">
+            <span>耐久力</span>
+            <input type="number" name="end" min="0" max="9999" value="${base.end}">
+          </label>
+          <label class="customGearField">
+            <span>最大體力 (HP)</span>
+            <input type="number" name="hp" min="0" max="99999" value="${base.hp}">
+          </label>
+          <label class="customGearField">
+            <span>最大耐力 (ST)</span>
+            <input type="number" name="st" min="0" max="99999" value="${base.st}">
+          </label>
+        </div>
+        <div class="cardSub" style="margin-top:8px">
+          保存後可在右側詳情卡鑲嵌紋章，並自由添加特攻（如人類 / 龍族特攻）、異常積蓄（如聖吸）與附帶能力。
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+          <button type="button" data-close-modal>取消</button>
+          <button type="submit" class="primary">${existingGear ? "保存修改" : "裝備到當前槽位"}</button>
+        </div>
+      </form>`,
+      (body) => {
+        const form = body.querySelector("[data-custom-form]");
+        const nameInp = form.querySelector('input[name="name"]');
+        form.addEventListener("submit", (ev) => {
+          ev.preventDefault();
+          const fd = new FormData(form);
+          const custom = normalizeCustomGear({
+            name: fd.get("name"),
+            q: fd.get("q"),
+            crest: fd.get("crest"),
+            ir: fd.get("ir"),
+            lv: fd.get("lv"),
+            w: fd.get("w"),
+            atk: fd.get("atk"),
+            matk: fd.get("matk"),
+            def: fd.get("def"),
+            mdef: fd.get("mdef"),
+            blow: fd.get("blow"),
+            ko: fd.get("ko"),
+            crit: fd.get("crit"),
+            end: fd.get("end"),
+            hp: fd.get("hp"),
+            st: fd.get("st"),
+            phys: fd.get("phys") || "",
+            ele: fd.get("ele") || "",
+            iconId: base.iconId || defaultIconForSlot(slotDef),
+          }, isWeapon);
+          const keep = existingGear || {};
+          const prevCrests = Array.isArray(keep.crests) ? keep.crests.slice(0, custom.crest) : [];
+          state.gear[slotDef.key] = {
+            id: CUSTOM_GEAR_ID,
+            tierId: CUSTOM_GEAR_ID,
+            custom,
+            crests: prevCrests,
+            rolls: Array.isArray(keep.rolls) ? keep.rolls : [],
+            bonuses: Array.isArray(keep.bonuses) ? keep.bonuses : [],
+          };
+          selectedSlot = slotDef.key;
+          closeModal();
+          toast(`${existingGear ? "已更新" : "已裝備"}自訂${slotDef.label}「${custom.name}」`);
+          render();
+        });
+        nameInp?.focus();
       }
     );
   }
@@ -866,6 +1181,167 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         });
         draw();
         qInput.focus();
+      }
+    );
+  }
+
+  function openCustomGearEditor(slotDef, existingGear = null, prefillName = "") {
+    const isWeapon = slotDef.slot === "main" || slotDef.slot === "sub";
+    const base = existingGear?.custom
+      ? normalizeCustomGear(existingGear.custom, isWeapon)
+      : normalizeCustomGear({
+          n: prefillName || "",
+          ir: 115,
+          lv: 95,
+          q: 4,
+          w: isWeapon ? 70 : 30,
+          cr: 4,
+        }, isWeapon);
+    const title = existingGear ? `編輯自訂${slotDef.label}` : `新增自訂${slotDef.label}（私服 / 改版裝備）`;
+
+    openModal(
+      title,
+      `<form class="customGearForm" data-custom-form>
+        <div class="customGearGrid">
+          <label class="customGearField full">
+            <span>裝備名稱（必填）</span>
+            <input name="name" maxlength="40" required value="${esc(base.name === "自訂裝備" && !existingGear ? prefillName : base.name)}" placeholder="${isWeapon ? "如：虛空彎刀" : "如：自訂終局鎧甲"}">
+          </label>
+          <label class="customGearField">
+            <span>星級</span>
+            <select name="q">
+              ${[
+                [0, "0★"], [1, "★"], [2, "★★"], [3, "★★★"], [4, "★★★★"], [5, "★★★★+ (極限金星)"],
+              ].map(([qv, ql]) => `<option value="${qv}" ${Number(base.q) === qv ? "selected" : ""}>${ql}</option>`).join("")}
+            </select>
+          </label>
+          <label class="customGearField">
+            <span>紋章槽數 (0~4)</span>
+            <select name="crest">
+              ${[4, 3, 2, 1, 0].map((n) => `<option value="${n}" ${Number(base.crest) === n ? "selected" : ""}>${n} 槽</option>`).join("")}
+            </select>
+          </label>
+          <label class="customGearField">
+            <span>IR (道具等級)</span>
+            <input type="number" name="ir" min="0" max="999" value="${base.ir}">
+          </label>
+          <label class="customGearField">
+            <span>需求等級 LV</span>
+            <input type="number" name="lv" min="1" max="999" value="${base.lv}">
+          </label>
+          <label class="customGearField">
+            <span>重量</span>
+            <input type="number" name="w" min="0" max="999" value="${base.w}">
+          </label>
+          ${isWeapon ? `
+            <label class="customGearField">
+              <span>物理攻擊力</span>
+              <input type="number" name="atk" min="0" max="99999" value="${base.atk}">
+            </label>
+            <label class="customGearField">
+              <span>魔法攻擊力</span>
+              <input type="number" name="matk" min="0" max="99999" value="${base.matk}">
+            </label>
+            <label class="customGearField">
+              <span>物理屬性</span>
+              <select name="phys">
+                <option value="">無</option>
+                ${Object.entries(PHYS_LABELS).map(([k, v]) => `<option value="${k}" ${base.phys === k ? "selected" : ""}>${v}</option>`).join("")}
+              </select>
+            </label>
+            <label class="customGearField">
+              <span>附加元素屬性</span>
+              <select name="ele">
+                <option value="">無</option>
+                ${Object.entries(ELEM_LABELS).map(([k, v]) => `<option value="${k}" ${base.ele === k ? "selected" : ""}>${v}</option>`).join("")}
+              </select>
+            </label>
+          ` : `
+            <label class="customGearField">
+              <span>物理防禦力</span>
+              <input type="number" name="def" min="0" max="99999" value="${base.def}">
+            </label>
+            <label class="customGearField">
+              <span>魔法防禦力</span>
+              <input type="number" name="mdef" min="0" max="99999" value="${base.mdef}">
+            </label>
+          `}
+          <label class="customGearField">
+            <span>擊飛強度</span>
+            <input type="number" name="blow" min="0" max="9999" value="${base.blow}">
+          </label>
+          <label class="customGearField">
+            <span>眩暈攻擊力</span>
+            <input type="number" name="ko" min="0" max="9999" value="${base.ko}">
+          </label>
+          <label class="customGearField">
+            <span>暴擊</span>
+            <input type="number" name="crit" min="0" max="999" value="${base.crit}">
+          </label>
+          <label class="customGearField">
+            <span>耐久力</span>
+            <input type="number" name="end" min="0" max="9999" value="${base.end}">
+          </label>
+          <label class="customGearField">
+            <span>最大體力 (HP)</span>
+            <input type="number" name="hp" min="0" max="99999" value="${base.hp}">
+          </label>
+          <label class="customGearField">
+            <span>最大耐力 (ST)</span>
+            <input type="number" name="st" min="0" max="99999" value="${base.st}">
+          </label>
+        </div>
+        <div class="cardSub" style="margin-top:8px">
+          保存後可在右側詳情卡鑲嵌紋章，並自由添加特攻（如人類 / 龍族特攻）、異常積蓄（如聖吸）與附帶能力。
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+          <button type="button" data-close-modal>取消</button>
+          <button type="submit" class="primary">${existingGear ? "保存修改" : "裝備到當前槽位"}</button>
+        </div>
+      </form>`,
+      (body) => {
+        const form = body.querySelector("[data-custom-form]");
+        const nameInp = form.querySelector('input[name="name"]');
+        form.addEventListener("submit", (ev) => {
+          ev.preventDefault();
+          const fd = new FormData(form);
+          const custom = normalizeCustomGear({
+            name: fd.get("name"),
+            q: fd.get("q"),
+            crest: fd.get("crest"),
+            ir: fd.get("ir"),
+            lv: fd.get("lv"),
+            w: fd.get("w"),
+            atk: fd.get("atk"),
+            matk: fd.get("matk"),
+            def: fd.get("def"),
+            mdef: fd.get("mdef"),
+            blow: fd.get("blow"),
+            ko: fd.get("ko"),
+            crit: fd.get("crit"),
+            end: fd.get("end"),
+            hp: fd.get("hp"),
+            st: fd.get("st"),
+            phys: fd.get("phys") || "",
+            ele: fd.get("ele") || "",
+            iconId: base.iconId || defaultIconForSlot(slotDef),
+          }, isWeapon);
+          const keep = existingGear || {};
+          const prevCrests = Array.isArray(keep.crests) ? keep.crests.slice(0, custom.crest) : [];
+          state.gear[slotDef.key] = {
+            id: CUSTOM_GEAR_ID,
+            tierId: CUSTOM_GEAR_ID,
+            custom,
+            crests: prevCrests,
+            rolls: Array.isArray(keep.rolls) ? keep.rolls : [],
+            bonuses: Array.isArray(keep.bonuses) ? keep.bonuses : [],
+          };
+          selectedSlot = slotDef.key;
+          closeModal();
+          toast(`${existingGear ? "已更新" : "已裝備"}自訂${slotDef.label}「${custom.name}」`);
+          render();
+        });
+        nameInp?.focus();
       }
     );
   }
@@ -1395,8 +1871,8 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
             <span class="dollSlotPlus">+</span>
           </button>`;
       }
-      const { item, tier, crestCount, crests, rolls, bonuses } = eq;
-      const disp = equipmentDisplay(meta, item, tier.id);
+      const { item, tier, crestCount, plus, crests, rolls, bonuses, isCustom } = eq;
+      const disp = slotItemDisplay(item, tier);
       const filledCrests = crests.filter(Boolean);
       const extraDotCount = rolls.length + bonuses.length;
       const crestDots = crestCount > 0
@@ -1414,11 +1890,18 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
               ...rolls.map(() => `<i class="on" style="background:#e0b153"></i>`),
             ].join("")}</span>`
           : "";
+      const rightTag = plus > 0
+        ? `<small class="plusTag">+${plus}</small>`
+        : filledCrests.length
+          ? `<small>+${filledCrests.length}</small>`
+          : extraDotCount
+            ? `<small>+${extraDotCount}</small>`
+            : "";
       return `
-        <button type="button" class="dollSlot filled${isSelected ? " active" : ""}" data-doll-slot="${esc(slotKey)}" title="${esc(def.label)}：${esc(disp.label)}（单击查看/編輯，双击更换）">
+        <button type="button" class="dollSlot filled${isSelected ? " active" : ""}" data-doll-slot="${esc(slotKey)}" title="${esc(def.label)}：${esc(disp.label)}${plus > 0 ? `+${plus}` : ""}${isCustom ? "（自訂裝備）" : ""}（单击查看/編輯，双击更换）">
           ${equipIconHtml(item, 48)}
           ${crestDots}
-          <span class="dollStarBar">${esc(tier.q > 0 ? "★".repeat(Math.min(4, tier.q)) : "0★")}${filledCrests.length ? `<small>+${filledCrests.length}</small>` : extraDotCount ? `<small>+${extraDotCount}</small>` : ""}</span>
+          <span class="dollStarBar">${esc(tier.q === 5 ? "★★★★+" : tier.q > 0 ? "★".repeat(Math.min(4, tier.q)) : "0★")}${rightTag}</span>
         </button>`;
     };
 
@@ -1551,12 +2034,12 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           </div>`;
       }
 
-      const { item, tier, stats, crestCount, crests, rolls, bonuses } = eq;
-      const disp = equipmentDisplay(meta, item, tier.id);
+      const { item, tier, stats, crestCount, baseCrest, plus, maxPlus, crests, rolls, bonuses, isCustom } = eq;
+      const disp = slotItemDisplay(item, tier);
       const isWeapon = item.kind === "weapon";
 
       // Per-item crest bonus preview
-      let itemCrestAtk = 0, itemCrestMatk = 0, itemCrestDef = 0, itemCrestMdef = 0;
+      let itemCrestAtk = 0, itemCrestMatk = 0, itemCrestDef = 0, itemCrestMdef = 0, itemWeightPct = 0;
       for (const cid of crests) {
         const c = cid ? builder.crestById.get(cid) : null;
         if (!c) continue;
@@ -1565,6 +2048,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           if (ck === "MAGICATTACK_UP_ELEMENT") itemCrestMatk += Number(cv || 0);
           if (ck === "DEFENCE_UP_ELEMENT") itemCrestDef += Number(cv || 0);
           if (ck === "MAGICDEFENSE_UP_ELEMENT") itemCrestMdef += Number(cv || 0);
+          if (ck === "WEIGHT_DOWN_ELEMENT") itemWeightPct += Number(cv || 0);
         }
       }
 
@@ -1572,7 +2056,12 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         ? `<select class="inspectTierSel" data-change-tier="${esc(def.key)}" aria-label="星级">
             ${item.tiers.map((t) => `<option value="${esc(t.id)}" ${t.id === tier.id ? "selected" : ""}>${esc(starLabel(t.q))} (IR${tierStats(t).ir})</option>`).join("")}
           </select>`
-        : `<span class="inspectStars">${esc(starLabel(tier.q))}</span>`;
+        : `<span class="inspectStars">${esc(starText(tier.q))}</span>`;
+      const plusControl = !isCustom && maxPlus > 0
+        ? `<select class="inspectTierSel" data-change-plus="${esc(def.key)}" aria-label="品質強化擴槽" title="品質強化（擴充紋章槽上限至 4 槽）">
+            ${Array.from({ length: maxPlus + 1 }, (_, p) => `<option value="${p}" ${p === plus ? "selected" : ""}>+${p} (${baseCrest + p}槽)</option>`).join("")}
+          </select>`
+        : "";
 
       const physTag = PHYS_LABELS[item.phys] ? `<span class="inspectMiniTag">${PHYS_LABELS[item.phys]}</span>` : "";
       const eleTag = ELEM_LABELS[item.ele] ? `<span class="inspectMiniTag ele">${ELEM_LABELS[item.ele]}</span>` : "";
@@ -1594,6 +2083,10 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       }).join("");
 
       const detailRows = [];
+      if (!isWeapon) {
+        if (Number(stats.atk || 0) > 0) detailRows.push(["物理攻擊力", `+${stats.atk}`]);
+        if (Number(stats.matk || 0) > 0) detailRows.push(["魔法攻擊力", `+${stats.matk}`]);
+      }
       const paramList = tier.params || [];
       let blowS = 0, blowB = 0;
       for (const [pk, pvRaw] of paramList) {
@@ -1610,9 +2103,12 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         if (pk === "BLOW_POWER_SLASHING" || pk === "BLOW_POWER_S" || pk === "BLOW_POWER_BBLUNT" || pk === "BLOW_POWER_B") continue;
         const pv = Array.isArray(pvRaw) ? Number(pvRaw[0] || 0) : Number(pvRaw || 0);
         if (!Number.isFinite(pv) || pv === 0) continue;
-        detailRows.push([paramLabels[pk] || pk, pv > 0 ? `+${pv}` : String(pv)]);
+        detailRows.push([CUSTOM_PARAM_LABELS[pk] || paramLabels[pk] || pk, pv > 0 ? `+${pv}` : String(pv)]);
       }
-      detailRows.push(["重量", String(stats.w ?? 0)]);
+      const rawItemW = Number(stats.w ?? 0);
+      const clampedPct = Math.min(99, itemWeightPct);
+      const itemNetW = itemWeightPct > 0 ? Math.max(0, Math.round(rawItemW * (100 - clampedPct) / 100)) : rawItemW;
+      detailRows.push(["重量", itemWeightPct > 0 ? `${itemNetW}（原 ${rawItemW} · -${clampedPct}%）` : String(rawItemW)]);
 
       const crestRowsHtml = crestCount > 0
         ? `<div class="inspectCrestSection">
@@ -1628,7 +2124,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
               }
               const dotColor = CREST_COLORS[c.color % CREST_COLORS.length] || "#e07070";
               const label = c.zh || c.ja || c.en || c.id;
-              const pStr = (c.params || []).map(([k, v]) => `${crestParamLabels[k] || k}${v ? `+${v}` : ""}`).join(" ");
+              const pStr = (c.params || []).map(([k, v]) => `${crestParamLabels[k] || k}${v ? `+${v}${k === "WEIGHT_DOWN_ELEMENT" ? "%" : ""}` : ""}`).join(" ");
               const hasEmpty = crests.some((x) => !x);
               return `
                 <div class="inspectCrestRow filled">
@@ -1644,14 +2140,15 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           </div>`
         : "";
 
-      const rollSectionHtml = ROLLABLE_SLOTS.has(def.key)
+      const maxRolls = isCustom ? 5 : 3;
+      const rollSectionHtml = ROLLABLE_SLOTS.has(def.key) || isCustom
         ? `<div class="inspectCrestSection">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:2px">
-              <span class="inspectSectionCap" style="margin:0">隨機鑑定詞條與附帶能力（黑燈 / 龍戒 / 首飾）</span>
+              <span class="inspectSectionCap" style="margin:0">${isCustom ? "自訂附加詞條與附帶能力（特攻 / 積蓄 / 屬性 / 能力）" : "隨機鑑定詞條與附帶能力（黑燈 / 龍戒 / 首飾）"}</span>
             </div>
             ${rolls.map(([pk, pv], ri) => {
               const opt = rollOptionByKey.get(pk);
-              const lbl = opt ? opt.label : (paramLabels[pk] || pk);
+              const lbl = opt ? opt.label : (CUSTOM_PARAM_LABELS[pk] || paramLabels[pk] || pk);
               return `
                 <div class="inspectCrestRow filled">
                   <button type="button" class="inspectCrestPick" data-open-roll="${esc(def.key)}" data-roll-idx="${ri}" title="點擊修改詞條">
@@ -1688,20 +2185,22 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
                 </div>`;
             }).join("")}
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
-              ${rolls.length < 3 ? `<button type="button" class="inspectAddChip" data-open-roll="${esc(def.key)}" data-roll-idx="${rolls.length}">+ 隨機屬性 / 積蓄 (${rolls.length}/3)</button>` : ""}
+              ${rolls.length < maxRolls ? `<button type="button" class="inspectAddChip" data-open-roll="${esc(def.key)}" data-roll-idx="${rolls.length}">+ ${isCustom ? "特攻 / 積蓄 / 屬性" : "隨機屬性 / 積蓄"} (${rolls.length}/${maxRolls})</button>` : ""}
               ${bonuses.length < 2 ? `<button type="button" class="inspectAddChip blue" data-open-slotab="${esc(def.key)}" data-slotab-idx="${bonuses.length}">🔵 + 能力 / 特化 / 紫詞條 (${bonuses.length}/2)</button>` : ""}
             </div>
           </div>`
         : "";
 
-      const srcTags = itemSourcesSummary(tier.id);
-      const baseSrcTags = srcTags.length ? srcTags : itemSourcesSummary(item.id);
-      const matHref = buildHash(`/s/${serverKey}/materials`, { q: disp.label, open: tier.id });
-      const craftHref = craftSet.has(tier.id)
-        ? buildHash(`/s/${serverKey}/craft`, { open: tier.id, tab: "craft" })
-        : gradeSet.has(tier.id)
-          ? buildHash(`/s/${serverKey}/craft`, { open: tier.id, tab: "gradeup" })
-          : "";
+      const srcTags = isCustom ? [] : itemSourcesSummary(tier.id);
+      const baseSrcTags = isCustom ? ["自訂裝備"] : (srcTags.length ? srcTags : itemSourcesSummary(item.id));
+      const matHref = isCustom ? "" : buildHash(`/s/${serverKey}/materials`, { q: disp.label, open: tier.id });
+      const craftHref = isCustom
+        ? ""
+        : craftSet.has(tier.id)
+          ? buildHash(`/s/${serverKey}/craft`, { open: tier.id, tab: "craft" })
+          : gradeSet.has(tier.id)
+            ? buildHash(`/s/${serverKey}/craft`, { open: tier.id, tab: "gradeup" })
+            : "";
 
       return `
         <div class="ddonInspect">
@@ -1711,12 +2210,17 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
               <div class="inspectTopMeta">
                 <span class="cardSub">${esc(def.label)}</span>
                 ${tierControl}
+                ${plusControl}
+                ${isCustom ? `<span class="tag accent">自訂</span>` : ""}
               </div>
               <div class="inspectTitle">
-                <a href="${esc(equipmentHash(serverKey, item, tier.id))}">${esc(disp.label)}</a>
+                ${isCustom
+                  ? `<span>${esc(disp.label)}</span>`
+                  : `<a href="${esc(equipmentHash(serverKey, item, tier.id))}">${esc(disp.label)}${plus > 0 ? `<span class="plusBadge">+${plus}</span>` : ""}</a>`}
               </div>
             </div>
             <div class="inspectTopBtns">
+              ${isCustom ? `<button type="button" data-edit-custom="${esc(def.key)}" title="編輯自訂裝備數值">✏️ 編輯</button>` : ""}
               <button type="button" data-open-gear="${esc(def.key)}">更換</button>
               <button type="button" data-clear-gear="${esc(def.key)}" title="卸下">×</button>
             </div>
@@ -1759,8 +2263,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
             <span>集市 <b style="color:${item.bazaar ? "var(--ok)" : "var(--err)"}">${item.bazaar ? "OK" : "NG"}</b></span>
             ${item.sell ? `<span>出售 <b>${Number(item.sell).toLocaleString()} G</b></span>` : ""}
             <span class="spacer"></span>
-            ${craftHref ? `<a class="chip" href="${esc(craftHref)}">⚒️ 配方</a>` : ""}
-            <a class="chip" href="${esc(matHref)}">🧪 来源</a>
+            ${isCustom ? `<span class="cardSub">自訂裝備 · 隨分享連結保存</span>` : `${craftHref ? `<a class="chip" href="${esc(craftHref)}">⚒️ 配方</a>` : ""}<a class="chip" href="${esc(matHref)}">🧪 来源</a>`}
           </div>
         </div>`;
     };
@@ -1794,7 +2297,10 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
             <div class="ddonCharHead">
               <div class="ddonCharName">
                 <span class="ddonCrestMark">◆</span>
-                <b>${esc(currentBuildName || `${srvInfo.label}`)}</b>
+                <button type="button" class="ddonRenameBtn" data-rename-build title="点击修改当前方案名称">
+                  <b>${esc(state.name || `${srvInfo.label}`)}</b>
+                  <span class="ddonRenameIcon">✏️</span>
+                </button>
               </div>
               <div class="ddonCharMeta">
                 <span class="ddonJobBadge">${jobIconHtml(state.job)} ${esc(jobLabels[state.job] || state.job)}</span>
@@ -2087,8 +2593,19 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
 
     const renderSourcesTab = () => {
       const sourceRows = [];
-      for (const { slotLabel, item, tier } of totals.usedGearList) {
-        const disp = equipmentDisplay(meta, item, tier.id);
+      for (const { slotLabel, item, tier, isCustom, plus } of totals.usedGearList) {
+        const disp = slotItemDisplay(item, tier);
+        if (isCustom) {
+          sourceRows.push(`
+            <div class="builderSourceRow">
+              ${equipIconHtml(item, 24)}
+              <span class="tag">${esc(slotLabel)}</span>
+              <span class="tag accent">自訂</span>
+              <b>${esc(disp.label)}</b>
+              <span class="cardSub">自訂 / 私服裝備（手動錄入）</span>
+            </div>`);
+          continue;
+        }
         const tags = itemSourcesSummary(tier.id);
         const baseTags = tags.length ? tags : itemSourcesSummary(item.id);
         const matHref = buildHash(`/s/${serverKey}/materials`, { q: disp.label, open: tier.id });
@@ -2101,7 +2618,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           <div class="builderSourceRow">
             ${equipIconHtml(item, 24)}
             <span class="tag">${esc(slotLabel)}</span>
-            <a href="${esc(equipmentHash(serverKey, item, tier.id))}"><b>${esc(disp.label)}</b></a>
+            <a href="${esc(equipmentHash(serverKey, item, tier.id))}"><b>${esc(disp.label)}${plus > 0 ? `+${plus}` : ""}</b></a>
             <span class="cardSub">${baseTags.length ? baseTags.join(" / ") : "查看图鉴"}</span>
             <span class="spacer"></span>
             ${craftHref ? `<a class="chip" href="${esc(craftHref)}">⚒️ 配方</a>` : ""}
@@ -2135,7 +2652,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
 
     const sourceItemCount = totals.usedGearList.length + totals.usedCrestCounts.size;
     const savedOptionsHtml = savedBuilds.length
-      ? savedBuilds.map((b, i) => `<option value="${i}">${esc(b.name)} (${esc(jobLabels[b.data.job] || b.data.job)})</option>`).join("")
+      ? savedBuilds.map((b, i) => `<option value="${i}" ${state.name && b.name === state.name ? "selected" : ""}>${esc(b.name)} (${esc(jobLabels[b.data.job] || b.data.job)})</option>`).join("")
       : `<option value="">暂无已保存方案</option>`;
 
     root.innerHTML = `
@@ -2150,6 +2667,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
             <option value="">读取本地方案 (${savedBuilds.length})…</option>
             ${savedOptionsHtml}
           </select>
+          <button type="button" id="bRenameBtn" style="padding:4px 8px;font-size:12px" title="修改当前方案名称">✏️ 改名</button>
           ${savedBuilds.length ? `<button type="button" id="bDelSavedBtn" style="padding:4px 8px;font-size:12px">删方案</button>` : ""}
           <button type="button" id="bResetBtn" style="padding:4px 9px;font-size:12px">清空</button>
         </div>
@@ -2204,12 +2722,43 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       }
       history.replaceState(null, "", buildHash(`/s/${serverKey}/builder`, { b: code }));
     });
+    function renameCurrentBuild() {
+      const prevName = state.name || "";
+      const defName = prevName || `${jobLabels[state.job] || state.job} IR${totals.avgIr || 0}`;
+      const raw = window.prompt("修改当前方案名称：", defName);
+      if (raw === null) return;
+      const nextName = raw.trim().slice(0, 40);
+      if (!nextName) return;
+      const savedIdx = prevName ? savedBuilds.findIndex((b) => b.name === prevName) : -1;
+      if (savedIdx >= 0) {
+        const conflictIdx = savedBuilds.findIndex((b, i) => i !== savedIdx && b.name === nextName);
+        if (conflictIdx >= 0) {
+          toast(`已存在同名方案「${nextName}」，请换一个名字`, true);
+          return;
+        }
+        savedBuilds[savedIdx] = {
+          ...savedBuilds[savedIdx],
+          name: nextName,
+          updatedAt: Date.now(),
+          data: { ...(savedBuilds[savedIdx].data || {}), name: nextName },
+        };
+        saveSavedBuilds(savedBuilds);
+        state.name = nextName;
+        toast(`已重命名为「${nextName}」`);
+      } else {
+        state.name = nextName;
+        toast(`已设置方案名「${nextName}」（点击「保存方案」即可存至本地）`);
+      }
+      render();
+    }
+
+    root.querySelector("#bRenameBtn")?.addEventListener("click", renameCurrentBuild);
     root.querySelector("#bSaveBtn")?.addEventListener("click", () => {
-      const defName = currentBuildName || `${jobLabels[state.job] || state.job} IR${totals.avgIr || 0}`;
+      const defName = state.name || `${jobLabels[state.job] || state.job} IR${totals.avgIr || 0}`;
       const name = window.prompt("给当前配装方案起个名字：", defName);
       if (!name || !name.trim()) return;
-      const trimmed = name.trim();
-      currentBuildName = trimmed;
+      const trimmed = name.trim().slice(0, 40);
+      state.name = trimmed;
       const snap = decodeBuild(encodeBuild(state));
       const idx = savedBuilds.findIndex((b) => b.name === trimmed);
       if (idx >= 0) savedBuilds[idx] = { name: trimmed, updatedAt: Date.now(), data: snap };
@@ -2224,17 +2773,19 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       const loaded = decodeBuild(encodeBuild(savedBuilds[idx].data));
       if (!loaded) return;
       Object.assign(state, loaded);
-      currentBuildName = savedBuilds[idx].name;
+      state.name = savedBuilds[idx].name;
       toast(`已读取方案「${savedBuilds[idx].name}」`);
       render();
     });
     root.querySelector("#bDelSavedBtn")?.addEventListener("click", () => {
       const sel = root.querySelector("#bLoadSel");
-      const names = savedBuilds.map((b, i) => `${i + 1}. ${b.name}`).join("\n");
-      const raw = window.prompt(`输入要删除的方案编号（1~${savedBuilds.length}）：\n${names}`);
+      const curIdx = state.name ? savedBuilds.findIndex((b) => b.name === state.name) : -1;
+      const names = savedBuilds.map((b, i) => `${i + 1}. ${b.name}${i === curIdx ? "（当前）" : ""}`).join("\n");
+      const raw = window.prompt(`输入要删除的方案编号（1~${savedBuilds.length}）：\n${names}`, curIdx >= 0 ? String(curIdx + 1) : "");
       const idx = Number(raw) - 1;
       if (!Number.isInteger(idx) || !savedBuilds[idx]) return;
       const [removed] = savedBuilds.splice(idx, 1);
+      if (state.name === removed.name) state.name = "";
       saveSavedBuilds(savedBuilds);
       toast(`已删除方案「${removed.name}」`);
       if (sel) sel.value = "";
@@ -2245,7 +2796,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       state.skills = [];
       state.abilities = [];
       state.emblem = emptyEmblemState();
-      currentBuildName = "";
+      state.name = "";
       toast("已清空当前配装");
       render();
     });
@@ -2340,6 +2891,18 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         render();
         return;
       }
+      if (ev.target.closest("[data-rename-build]")) {
+        renameCurrentBuild();
+        return;
+      }
+      const editCustom = ev.target.closest("[data-edit-custom]");
+      if (editCustom) {
+        const key = editCustom.dataset.editCustom;
+        const def = SLOT_BY_KEY.get(key);
+        const curGear = state.gear[key];
+        if (def && curGear?.id === CUSTOM_GEAR_ID) openCustomGearEditor(def, curGear);
+        return;
+      }
       const openGear = ev.target.closest("[data-open-gear]");
       if (openGear) {
         const def = SLOT_BY_KEY.get(openGear.dataset.openGear);
@@ -2381,6 +2944,19 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         const g = state.gear[tierSel.dataset.changeTier];
         if (!g) return;
         g.tierId = tierSel.value;
+        render();
+        return;
+      }
+      const plusSel = ev.target.closest("[data-change-plus]");
+      if (plusSel) {
+        const key = plusSel.dataset.changePlus;
+        const g = state.gear[key];
+        if (!g) return;
+        g.plus = clampInt(plusSel.value, 0, 3, 0);
+        const eqAfter = resolveSlot(key);
+        if (eqAfter && Array.isArray(g.crests) && g.crests.length > eqAfter.crestCount) {
+          g.crests = g.crests.slice(0, eqAfter.crestCount);
+        }
         render();
         return;
       }

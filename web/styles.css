@@ -1069,6 +1069,8 @@ td.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color
   align-items: center;
 }
 .dollStarBar small { color: #ff8e8e; font-size: 9.5px; letter-spacing: 0; font-weight: 700; }
+.dollStarBar small.plusTag { color: #f6e59c; text-shadow: 0 0 3px rgba(0, 0, 0, .9); }
+.plusBadge { color: #f6d58b; margin-left: 3px; font-weight: 700; }
 .dollCrestDots {
   position: absolute;
   top: 3px;
@@ -1596,3 +1598,46 @@ td.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color
 .builderPickItem:hover { border-color: var(--accent); }
 .builderPickItem.on { border-color: var(--ok); background: rgba(87, 192, 138, 0.12); }
 .builderPickMain { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+
+/* Custom Gear Form & Inline Build Rename */
+.customGearGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+@media (max-width: 520px) {
+  .customGearGrid { grid-template-columns: 1fr; }
+}
+.customGearField {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.customGearField.full { grid-column: 1 / -1; }
+.customGearField input, .customGearField select {
+  padding: 5px 8px;
+  font-size: 13px;
+  background: #101319;
+  border: 1px solid #353c4a;
+  border-radius: 7px;
+  color: var(--fg);
+}
+.customGearField input:focus, .customGearField select:focus { border-color: #d4af63; outline: none; }
+.ddonRenameBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  padding: 2px 5px;
+  border-radius: 5px;
+  color: var(--fg);
+  font-size: 14px;
+  max-width: 100%;
+  cursor: pointer;
+}
+.ddonRenameBtn:hover { background: rgba(255, 255, 255, .06); }
+.ddonRenameIcon { font-size: 11px; opacity: .65; }
+.ddonRenameBtn:hover .ddonRenameIcon { opacity: 1; }
