@@ -417,7 +417,13 @@ export function buildServerQuestData(data, quests, translations, mapMeta, legacy
   }
 
   return {
-    revival: { source: `${REVIVAL_BASE}LightQuests.json`, lightQuests },
+    revival: {
+      source: `${REVIVAL_BASE}LightQuests.json`,
+      eventsSource: "https://live.ddon.org/",
+      events: Array.isArray(data.revivalEvents) ? data.revivalEvents : [],
+      customQuests: Array.isArray(translations.customQuests) ? translations.customQuests : [],
+      lightQuests,
+    },
     rising: { source: `${MAP_BASE}worldQuestFlags.json`, worldFlags },
     legacy: {
       source: LEGACY_BOARD_URL, capturedAt, boardQuests, areaNames,

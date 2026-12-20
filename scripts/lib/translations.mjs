@@ -232,17 +232,53 @@ export function buildTranslationIndex(raw, previous) {
     if (sorted.length < Object.keys(previous[name] || {}).length * 0.8) throw new Error(`Incomplete online translation dictionary: ${name}`);
     lookup[name] = nameIndex(rows);
   }
-  return { dict, lookup, questGroups, boardTitles, aliases: raw.aliases };
+  const serverArchiveQuestIds = new Set();
+  for (const row of raw.serverArchives || []) {
+    const p = row.gmd_path?.replace(/\\/g, "/").toLowerCase();
+    const m = p?.match(QUEST_FILE);
+    if (m) serverArchiveQuestIds.add(String(Number(m[1])));
+  }
+  return { dict, lookup, questGroups, boardTitles, serverArchiveQuestIds, aliases: raw.aliases };
+}
+
+function customQuestCategory(id) {
+  if (/^50901/.test(id)) return "seasonal_exm";
+  if (/^50902/.test(id)) return "collab_exm";
+  if (/^60301/.test(id)) return "seasonal";
+  return "custom";
 }
 
 export function extractTranslations(index, quests, items, npcNames) {
-  const { dict: zhDict, lookup, questGroups, boardTitles, aliases } = index;
+  const { dict: zhDict, lookup, questGroups, boardTitles, serverArchiveQuestIds, aliases } = index;
+  const baseQuestIds = new Set(quests.map((quest) => String(quest.id)));
+  const customQuests = [];
+  for (const id of [...(serverArchiveQuestIds || [])].sort((a, b) => Number(a) - Number(b))) {
+    if (baseQuestIds.has(id)) continue;
+    const files = questGroups.get(id) || [];
+    const file = [...files].sort((a, b) => a.get(0).path.localeCompare(b.get(0).path))[0];
+    if (!file) continue;
+    const title = file.get(0);
+    if (!title?.zh) continue;
+    const desc = file.get(1);
+    const stepsZh = [...file.values()]
+      .filter((row) => row.slot > 1 && (row.zh || row.en))
+      .sort((a, b) => a.slot - b.slot)
+      .map((row) => row.zh || row.en);
+    customQuests.push({
+      id,
+      category: customQuestCategory(id),
+      titleZh: title.zh,
+      titleOrig: clean(title.jp || title.en || ""),
+      descZh: desc?.zh || "",
+      stepsZh,
+    });
+  }
   const enemyAliases = Object.fromEntries([...lookup.enemy].filter(([key, row]) => row.zh && textKey(row.en) === key)
     .map(([key, row]) => [key, row.zh]));
   const translations = {
     sources: TRANSLATION_SOURCES,
     quests: Object.fromEntries(quests.map((quest) => [`${quest.id}:${quest.group}`, questInfo(questGroups, quest)])),
-    boardTitles, enemyAliases, items: {}, npcs: {}, charMap: {},
+    boardTitles, customQuests, enemyAliases, items: {}, npcs: {}, charMap: {},
   };
   const itemNames = lookup.item;
   for (const [id, { ja, en }] of items) {

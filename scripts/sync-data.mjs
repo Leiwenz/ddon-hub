@@ -31,6 +31,7 @@ import {
   fetchJson,
   fetchMapAssetTree,
   fetchReferenceArchive,
+  fetchRevivalEvents,
   fetchText,
   fetchTranslations,
   findContainingField,
@@ -1057,6 +1058,7 @@ async function main() {
     ["translations", () => fetchTranslations(fetchOpts)],
     ["assetTree", () => fetchMapAssetTree(fetchOpts)],
     ["revLightQuests", () => fetchJson(`${REVIVAL_BASE}LightQuests.json`, fetchOpts("revival-light-quests.json"))],
+    ["revivalEvents", () => fetchRevivalEvents(fetchOpts)],
     ["risWorldFlags", () => fetchJson(`${MAP_BASE}worldQuestFlags.json`, fetchOpts("rising-world-quest-flags.json"))],
     ["legBoardQuests", () => fetchJson(LEGACY_BOARD_URL, fetchOpts("legacy-board-quests.json"))],
 

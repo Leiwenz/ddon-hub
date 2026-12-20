@@ -335,6 +335,12 @@ function checkCatalogues(meta, equipment, quests, craft, mapMeta, legacyQuestPac
   const { revival, rising, legacy } = quests.serverData || {}
   assert(revival?.lightQuests?.length && rising?.worldFlags?.length && legacy?.boardQuests?.length && linkedQuests,
     'Missing native quest data or Legacy map links')
+  assert(Array.isArray(revival.events) && Array.isArray(revival.customQuests) && revival.customQuests.length >= 10,
+    'Missing Revival custom/seasonal quests')
+  for (const id of ['60301058', '60399005', '60399006']) {
+    assert(revival.customQuests.some((q) => q.id === id && q.titleZh), `Missing Revival custom quest ${id}`)
+  }
+  assert(!rising.customQuests && !legacy.customQuests, 'Revival custom quests must stay isolated to Revival')
   assert(revival.lightQuests.every((row) => row.board_id && row.areaZh && mapMeta.stageToBlock[row.stageId] &&
     (row.max_level === null || Number.isFinite(row.max_level)) && Number.isFinite(row.min_quests) &&
     Number.isFinite(row.max_quests) && row.min_quests <= row.max_quests && typeof row.allow_area_orders === 'boolean'),

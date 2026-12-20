@@ -1,6 +1,6 @@
 # ddon-hub 项目共享记忆（Antigravity ↔ Codex）
 
-> 最后同步：2026-12-18
+> 最后同步：2026-12-20
 
 ## 项目定位与当前形态
 - **仓库**：`CHENKEHAN001/ddon-hub`（本地 `E:\gemini\ddon-hub`）
@@ -43,7 +43,7 @@
 - Hub 首次输入后才请求装备和任务分包，并在「资料图鉴」上方动态渲染「本服特色频道与专属玩法」导览卡片（按 `pack.server.variants` 实时计算 Revival `Boss Rush / 联动 / 自定义`、Rising `Channel 4`、Legacy `任务怪 / 警戒怪` 的开放/差异副本按钮，直达对应频道的地图、敌人与掉落）。任务奖励、素材、配方与装备属性使用物品 ID 互跳。Legacy 任务怪从当前服分包的 `mapSpawns.quest.spawns` 读取，舞台 ID、标题、任务 ID、区域分别位于索引 `1`、`7`、`8`、`9`。任务图鉴按 ID 与区域匹配有坐标的记录，地图链接按任务、区域和舞台高亮。
 - `scripts/lib/translations.mjs` 按 GMD 路径和读取序号连接 DDON-translation 的英文与繁中 CSV，用 Key、日文原文和归档路径校验。工作台归档里的 `batch_*.json` 按行或 `refs` 补充译文，`gmd_supplement.csv` 同键优先。五类词库和任务均用这一套数据，`spot_name.gmd` 优先于 `stage_list.gmd`。工作台的 `glossary.md` 提供正式职业名和固定术语，`charMap` 用于折叠简繁及日文新字体搜索。
 - 装备、技能和任务使用正式中文词形，例如「霊槍手」「黒咒迷宮」「英靈深眠之路」「芬達姆」「阿卡謝蘭」。地图树的中文名来自景点及舞台词库，大陆名统一对齐工作台（`雷斯塔尼亞 / 魔赤島 / 芬達姆 / 阿卡謝蘭 / 黒咒迷宮`）。`build/make-web.js` 生成 `skills.json` 时自动按 `data/zh-dict.json` 的 `skill` 词库校准技能名、详表标题与内嵌能力名（保留用户以日文 `row.ja` 为键的本地备注）。货币标签统一经 `walletLabel`，材料搜索可匹配商店货币，Hub 快搜可直达对应地点、职业与任务。保留 5 个既定舞台覆写。
-- `quests.json` 的 `serverData` 保存 Revival 的 `LightQuests.json` 生成配置、Rising 的 `worldQuestFlags.json` 和 Legacy 的 `/rpc/light-quests`。三个页签独立编排，完整任务表沿用解包基座。Rising 的 QuestNo 精确匹配时生成任务链接，有已知主线章节时提供章节参考。
+- `quests.json` 的 `serverData` 保存 Revival 的官网活动卡片（`events`，从 `live.ddon.org` `news/*/card.js` 安全提取）、Revival 专属限时/联动/自定义任务（`customQuests`，从工作台 `batch_e_server_archives.json` 自动提取，按 `seasonal / seasonal_exm / collab_exm / custom` 归类，严格隔离仅在 Revival 展示与快搜）与 `LightQuests.json` 布告栏配置；Rising 保存 `worldQuestFlags.json` 并附 Discord Live News 入口；Legacy 保存 `/rpc/light-quests` 并附官网公告入口。共享解包任务页签明确标注 25 个 `season_events` 为原版历史季节任务。Rising 的 QuestNo 精确匹配时生成任务链接，有已知主线章节时提供章节参考。
 - 装备图片按 `icon[0]` 查找 `iiXXXXXX.png`，第二项是调色编号。同步用上游文件树核验大图标、小图标和职业图标。前端加载失败时切换一次到 Raw，随后展示占位。
 
 ## 用户红线与历史避坑清单（严禁回归）

@@ -429,9 +429,18 @@ export async function renderHub(root, meta, serverKey, navigate) {
           item, label: `${item.kind === "weapon" ? "⚔️" : "🛡️"} ${equipmentDisplay(meta, item).label}`,
           ids: new Set([item.id, ...item.tiers.map((tier) => tier.id)]), hay: equipmentSearchText(meta, item),
         }));
+        const customQuests = serverKey === "revival"
+          ? (quests.serverData?.revival?.customQuests || []).map((row) => ({
+              label: `🎄 ${row.titleZh || row.titleOrig} · Revival 专属`,
+              href: buildHash(`/s/${serverKey}/quests`, { custom: row.id }),
+              ids: new Set([row.id]),
+              hay: foldText([row.id, row.titleZh, row.titleOrig, row.descZh, ...(row.stepsZh || [])].join(" "), meta.charMap),
+            }))
+          : [];
         return [
           gear.filter(({ item }) => item.kind === "weapon"),
           gear.filter(({ item }) => item.kind === "armor"),
+          customQuests,
           quests.quests.map((quest) => ({
             label: `📜 ${quest.nameZh || quest.name} · ${quest.groupLabel}`, href: questHash(serverKey, quest),
             ids: new Set([quest.id]), hay: questSearchText(meta, craft, quest),

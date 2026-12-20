@@ -6,14 +6,20 @@ import {
 
 const REWARD_LABELS = { Fixed: "固定奖励", Select1: "任选 1 项" };
 const NATIVE_TABS = {
-  legacy: "📌 本服布告栏任务 (Legacy)",
-  revival: "📌 本服布告栏配置 (Revival)",
-  rising: "📌 本服任务解锁 Flag (Rising)",
+  legacy: "📌 本服布告栏与活动 (Legacy)",
+  revival: "📌 本服限时活动与专属任务 (Revival)",
+  rising: "📌 本服解锁 Flag 与活动 (Rising)",
 };
 const NATIVE_NOTES = {
-  legacy: "LegacyDDON 当前轮换的布告栏任务，奖励来自本服接口。",
-  revival: "显示 Revival 各布告栏的任务生成配置。节点数取自配置公开的雷斯塔尼亞区域表。",
-  rising: "按赛季查看 Rising 公开的解锁 Flag。章节链接提供相关主线参考。",
+  legacy: "LegacyDDON 当前轮换的布告栏任务（奖励来自本服接口）。限时活动未公开独立任务表，请查看官网公告。",
+  revival: "DDON Revival 官网当前活动卡片（来自 live.ddon.org）、本服专属限时/联动/自定义任务（来自汉化工作台）与布告栏生成配置。",
+  rising: "按赛季查看 Rising 公开的解锁 Flag。限时活动未公开独立任务表，最新活动请查看 Discord Live News。",
+};
+const CUSTOM_QUEST_CATS = {
+  seasonal: "合作／季節性任務",
+  seasonal_exm: "季節極限任務",
+  collab_exm: "連動極限任務",
+  custom: "專屬自訂任務",
 };
 const QUEST_KINDS = { Hunt: "讨伐", Gather: "采集", Gathering: "采集", Deliver: "交付", Delivery: "交付" };
 const CONDITIONS = {
@@ -70,19 +76,196 @@ function lookupEnglish(table) {
   return (key) => exact.get(key) || loose.get(key);
 }
 
-function mountNativeQuests(panel, meta, serverKey, data) {
+function mountNativeQuests(panel, meta, serverKey, data, query) {
   const native = data.serverData[serverKey];
   const legacy = serverKey === "legacy";
   const revival = serverKey === "revival";
   const rising = serverKey === "rising";
-  let rows = native.boardQuests || native.lightQuests || native.worldFlags;
+  const requestedCustom = revival ? query.get("custom") || "" : "";
+
+  const formatDate = (value) => !value || /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? value || "" : new Date(value).toLocaleString("zh-CN", { hour12: false });
+
+  function eventStatusTag(ev) {
+    if (!ev.start && !ev.end) return "";
+    const now = Date.now();
+    const s = ev.start ? Date.parse(ev.start) : -Infinity;
+    const e = ev.end ? Date.parse(ev.end) : Infinity;
+    if (Number.isFinite(s) && now < s) return '<span class="tag accent">⏳ 即将开始</span>';
+    if (Number.isFinite(e) && now > e) return '<span class="tag">已结束</span>';
+    if (Number.isFinite(e)) return '<span class="tag ok">🔥 进行中</span>';
+    return '<span class="tag accent">📢 近期更新</span>';
+  }
+
+  if (revival) {
+    const events = native.events || [];
+    const customQuests = native.customQuests || [];
+    const boards = native.lightQuests || [];
+    let subTab = query.get("tab") === "boards" && !requestedCustom ? "boards" : "events";
+    let customCat = "all";
+    let boardShown = 36;
+
+    panel.innerHTML = `
+      <p class="cardSub">${NATIVE_NOTES.revival}</p>
+      <div class="pills" data-revival-subtabs style="margin-bottom:10px">
+        <button type="button" class="pill ${subTab === "events" ? "on" : ""}" data-sub="events">🎄 限时活动与专属任务 <span class="pillCount">${events.length + customQuests.length}</span></button>
+        <button type="button" class="pill ${subTab === "boards" ? "on" : ""}" data-sub="boards">📋 布告栏生成配置 <span class="pillCount">${boards.length}</span></button>
+      </div>
+      <div data-revival-events>
+        ${events.length ? `
+          <h3 style="margin:6px 0 8px;font-size:13.5px">官网当前活动与更新公告（live.ddon.org）</h3>
+          <div class="nativeQuestGrid" style="margin-bottom:16px">
+            ${events.map((ev) => {
+              const range = ev.start && ev.end
+                ? `${formatDate(ev.start)} ～ ${formatDate(ev.end)}`
+                : ev.start ? `发布/开启：${formatDate(ev.start)}` : "";
+              return `<article class="serverQuestCard">
+                <header>${primaryText(ev.title, ev.titleEn && ev.titleEn !== ev.title ? ev.titleEn : "")}</header>
+                <div class="chipRow">
+                  ${ev.tag ? `<span class="tag warn">${esc(ev.tag)}</span>` : ""}
+                  ${eventStatusTag(ev)}
+                </div>
+                ${range ? `<div class="cardSub">${esc(range)}</div>` : ""}
+                <p>${esc(ev.summary)}</p>
+                <a class="mapBtn" href="${esc(ev.url)}" target="_blank" rel="noreferrer">查看官网详情 ↗</a>
+              </article>`;
+            }).join("")}
+          </div>` : ""}
+        <h3 style="margin:8px 0 8px;font-size:13.5px">Revival 专属限时／联动／自定义任务（${customQuests.length}）</h3>
+        <div class="pills" data-custom-cats>
+          <button type="button" class="pill on" data-ccat="all">全部 <span class="pillCount">${customQuests.length}</span></button>
+          ${Object.entries(CUSTOM_QUEST_CATS).map(([k, label]) => {
+            const cnt = customQuests.filter((q) => q.category === k).length;
+            return cnt ? `<button type="button" class="pill" data-ccat="${esc(k)}">${esc(label)} <span class="pillCount">${cnt}</span></button>` : "";
+          }).join("")}
+        </div>
+        <form class="catalogueFilters nativeQuestFilters" data-custom-form>
+          <label class="catalogueQuery">关键词<input type="search" name="q" value="${esc(requestedCustom)}" placeholder="搜索专属任务名、概述、步骤或 ID（支持简体）"></label>
+        </form>
+        <p class="cardSub" data-custom-status aria-live="polite"></p>
+        <div class="nativeQuestGrid" data-custom-grid></div>
+      </div>
+      <div data-revival-boards hidden>
+        <p class="cardSub">显示 Revival 各布告栏的任务生成配置。节点数取自配置公开的雷斯塔尼亞区域表。</p>
+        <form class="catalogueFilters nativeQuestFilters" data-board-form>
+          <label class="catalogueQuery">关键词<input type="search" name="q" placeholder="布告栏 / 区域 / 类型"></label>
+        </form>
+        <p class="cardSub" data-board-status aria-live="polite"></p>
+        <div class="nativeQuestGrid" data-board-grid></div>
+        <button type="button" class="nativeQuestMore" data-board-more hidden>显示更多</button>
+      </div>`;
+
+    const eventsBox = panel.querySelector("[data-revival-events]");
+    const boardsBox = panel.querySelector("[data-revival-boards]");
+    const customForm = panel.querySelector("[data-custom-form]");
+    const customStatus = panel.querySelector("[data-custom-status]");
+    const customGrid = panel.querySelector("[data-custom-grid]");
+    const boardForm = panel.querySelector("[data-board-form]");
+    const boardStatus = panel.querySelector("[data-board-status]");
+    const boardGrid = panel.querySelector("[data-board-grid]");
+    const boardMore = panel.querySelector("[data-board-more]");
+
+    function renderCustomQuests() {
+      const q = foldText(customForm.elements.q.value.trim(), meta.charMap);
+      const matches = customQuests.filter((row) => {
+        if (customCat !== "all" && row.category !== customCat) return false;
+        if (!q) return true;
+        const hay = foldText([row.id, row.titleZh, row.titleOrig, row.descZh, ...(row.stepsZh || [])].join(" "), meta.charMap);
+        return hay.includes(q);
+      });
+      customStatus.textContent = `筛出 ${matches.length} / ${customQuests.length} 个 Revival 专属任务（仅在 DDON Revival 生效，不混入其他私服）`;
+      customGrid.innerHTML = matches.map((row) => {
+        const isTarget = requestedCustom && row.id === requestedCustom;
+        const stepsHtml = row.stepsZh?.length
+          ? `<details class="questOriginal"${isTarget ? " open" : ""}><summary>任务步骤（${row.stepsZh.length} 步）</summary><ol style="margin:6px 0 0;padding-left:18px">${row.stepsZh.map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>`
+          : "";
+        return `<article class="serverQuestCard"${isTarget ? ' style="border-color:var(--warn)"' : ""}>
+          <header>${primaryText(row.titleZh, row.titleOrig && row.titleOrig !== row.titleZh ? row.titleOrig : "")}</header>
+          <div class="chipRow">
+            <span class="tag ${row.category === "seasonal" || row.category === "seasonal_exm" ? "warn" : "accent"}">${esc(CUSTOM_QUEST_CATS[row.category] || row.category)}</span>
+            <span class="tag">#${esc(row.id)}</span>
+          </div>
+          ${row.descZh ? `<p>${esc(row.descZh)}</p>` : ""}
+          ${stepsHtml}
+        </article>`;
+      }).join("") || '<p class="cardSub">没有匹配的 Revival 专属任务</p>';
+    }
+
+    function renderBoards() {
+      const q = foldText(boardForm.elements.q.value.trim(), meta.charMap);
+      const matches = boards.filter((row) => !q || foldText(Object.values(row).join(" "), meta.charMap).includes(q));
+      boardStatus.textContent = `${matches.length} / ${boards.length} 条布告栏生成配置`;
+      boardGrid.innerHTML = matches.slice(0, boardShown).map((row) => {
+        const levels = row.max_level == null ? (row.min_level == null ? "—" : `≥${row.min_level}`)
+          : row.min_level == null ? `≤${row.max_level}` : `${row.min_level}–${row.max_level}`;
+        return `<article class="serverQuestCard">
+          <header>${primaryText(row.boardZh, row.board_id)}</header>
+          <div class="serverQuestArea">${primaryText(row.areaZh, row.area)}</div>
+          <div class="chipRow"><span class="tag">${esc(QUEST_KINDS[row.type] || row.type)}</span>
+            ${row.allow_area_orders ? '<span class="tag">区域指令</span>' : ""}
+            ${row.allow_normal_quests ? '<span class="tag">普通布告栏</span>' : ""}</div>
+          <div class="serverQuestRewards">
+            <span>等级 <b>${esc(levels)}</b></span>
+            <span>生成 <b>${esc(row.min_quests)}–${esc(row.max_quests)}</b></span>
+            <span>敌人节点 <b>${esc(row.enemyNodes ?? "—")}</b></span>
+            <span>采集节点 <b>${esc(row.gatherNodes ?? "—")}</b></span>
+          </div>
+          ${row.stageId ? questMapLink(serverKey, "📍 地图", { stage: row.stageId }) : ""}
+        </article>`;
+      }).join("") || '<p class="cardSub">没有匹配的记录</p>';
+      boardMore.hidden = matches.length <= boardShown;
+    }
+
+    function syncSubTab() {
+      eventsBox.hidden = subTab !== "events";
+      boardsBox.hidden = subTab !== "boards";
+      panel.querySelectorAll("[data-revival-subtabs] [data-sub]").forEach((b) => {
+        b.classList.toggle("on", b.dataset.sub === subTab);
+      });
+    }
+
+    panel.querySelector("[data-revival-subtabs]")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-sub]");
+      if (!btn) return;
+      subTab = btn.dataset.sub;
+      syncSubTab();
+    });
+    panel.querySelector("[data-custom-cats]")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-ccat]");
+      if (!btn) return;
+      customCat = btn.dataset.ccat;
+      panel.querySelectorAll("[data-custom-cats] [data-ccat]").forEach((b) => {
+        b.classList.toggle("on", b.dataset.ccat === customCat);
+      });
+      renderCustomQuests();
+    });
+    customForm.addEventListener("submit", (e) => e.preventDefault());
+    customForm.addEventListener("input", renderCustomQuests);
+    boardForm.addEventListener("submit", (e) => e.preventDefault());
+    boardForm.addEventListener("input", () => { boardShown = 36; renderBoards(); });
+    boardMore.addEventListener("click", () => { boardShown += 36; renderBoards(); });
+    syncSubTab();
+    renderCustomQuests();
+    renderBoards();
+    return () => {};
+  }
+
+  let rows = native.boardQuests || native.worldFlags;
   let shown = 36;
   let sourceTime = native.capturedAt;
   let sourceLabel = "同步快照";
   let fetched = false;
   const seasons = rising ? [...new Set(rows.map(({ season }) => season?.split(".")[0]).filter(Boolean))].sort() : [];
+  const extEventLink = legacy && meta.links?.legacyNews
+    ? `<a class="chip" href="${esc(meta.links.legacyNews)}" target="_blank" rel="noreferrer">查看 Legacy 官方活动公告 ↗</a>`
+    : rising && meta.links?.risingNews
+      ? `<a class="chip" href="${esc(meta.links.risingNews)}" target="_blank" rel="noreferrer">查看 Rising Discord Live News ↗</a>`
+      : "";
   panel.innerHTML = `
-    <p class="cardSub">${NATIVE_NOTES[serverKey]}</p>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+      <p class="cardSub" style="margin:0">${NATIVE_NOTES[serverKey]}</p>
+      ${extEventLink}
+    </div>
     <form class="catalogueFilters nativeQuestFilters">
       <label class="catalogueQuery">关键词<input type="search" name="q" placeholder="名称 / 区域 / 编号"></label>
       ${rising ? `<label>赛季<select name="season"><option value="">全部赛季</option>
@@ -97,8 +280,6 @@ function mountNativeQuests(panel, meta, serverKey, data) {
   const grid = panel.querySelector(".nativeQuestGrid");
   const more = panel.querySelector(".nativeQuestMore");
   const refresh = panel.querySelector("[data-refresh-board]");
-  const formatDate = (value) => !value || /^\d{4}-\d{2}-\d{2}$/.test(value)
-    ? value || "" : new Date(value).toLocaleString("zh-CN", { hour12: false });
 
   function card(row) {
     if (legacy) {
@@ -110,24 +291,6 @@ function mountNativeQuests(panel, meta, serverKey, data) {
         <div class="serverQuestTarget">${primaryText(row.targetZh, row.target_name)} <span>×${esc(row.count)}</span></div>
         <div class="serverQuestRewards">${[["XP", row.reward_xp], [walletLabel(1), row.reward_g], [walletLabel(2), row.reward_r], ["AP", row.reward_ap]]
           .map(([key, value]) => `<span>${key} <b>${esc(value ?? "—")}</b></span>`).join("")}</div>
-      </article>`;
-    }
-    if (revival) {
-      const levels = row.max_level == null ? (row.min_level == null ? "—" : `≥${row.min_level}`)
-        : row.min_level == null ? `≤${row.max_level}` : `${row.min_level}–${row.max_level}`;
-      return `<article class="serverQuestCard">
-        <header>${primaryText(row.boardZh, row.board_id)}</header>
-        <div class="serverQuestArea">${primaryText(row.areaZh, row.area)}</div>
-        <div class="chipRow"><span class="tag">${esc(QUEST_KINDS[row.type] || row.type)}</span>
-          ${row.allow_area_orders ? '<span class="tag">区域指令</span>' : ""}
-          ${row.allow_normal_quests ? '<span class="tag">普通布告栏</span>' : ""}</div>
-        <div class="serverQuestRewards">
-          <span>等级 <b>${esc(levels)}</b></span>
-          <span>生成 <b>${esc(row.min_quests)}–${esc(row.max_quests)}</b></span>
-          <span>敌人节点 <b>${esc(row.enemyNodes ?? "—")}</b></span>
-          <span>采集节点 <b>${esc(row.gatherNodes ?? "—")}</b></span>
-        </div>
-        ${row.stageId ? questMapLink(serverKey, "📍 地图", { stage: row.stageId }) : ""}
       </article>`;
     }
     const related = row.questId
@@ -207,8 +370,10 @@ export async function renderQuestsView(root, meta, serverKey, query) {
   const candidates = questById.get(query.get("open")) || [];
   const target = candidates.find((quest) => quest.group === query.get("group")) || candidates[0];
   const startingGroup = query.get("group");
-  let type = target?.type || quests.find((quest) => quest.group === startingGroup)?.type ||
-    (query.get("q") ? "all" : "native");
+  let type = query.get("custom") && serverKey === "revival"
+    ? "native"
+    : target?.type || quests.find((quest) => quest.group === startingGroup)?.type ||
+      (query.get("q") ? "all" : "native");
   root.innerHTML = `<div class="wrap catalogue">
     <h2>${esc(meta.servers[serverKey].label)} · 任务图鉴</h2>
     <div class="pills catalogueTabs" role="group" aria-label="任务类型">${Object.entries(types).map(([key, label]) =>
@@ -216,7 +381,7 @@ export async function renderQuestsView(root, meta, serverKey, query) {
     ).join("")}</div>
     <section data-native-quests></section>
     <section data-shared-quests>
-    <p class="cardSub">主线、世界与个人任务取自全季解包资料，中文取自 DDON-translation 与 ddon-zh-hant-workbench。</p>
+    <p class="cardSub">主线、世界与个人任务（含 25 个原版官服历史季节活动）取自全季解包资料，三服共用参考，不代表各服当前实时开放状态；本服专属与限时活动请看上方「${esc(NATIVE_TABS[serverKey])}」。</p>
     <form class="catalogueFilters">
       <label class="catalogueQuery">关键词<input type="search" name="q" placeholder="任务名 / NPC / 奖励 / 描述 / ID"></label>
       <label>章节 / 区域 / 分组<select name="group"></select></label>
@@ -307,7 +472,7 @@ export async function renderQuestsView(root, meta, serverKey, query) {
 
   const nativePanel = root.querySelector("[data-native-quests]");
   const sharedPanel = root.querySelector("[data-shared-quests]");
-  const openNative = mountNativeQuests(nativePanel, meta, serverKey, data);
+  const openNative = mountNativeQuests(nativePanel, meta, serverKey, data, query);
   const form = sharedPanel.querySelector("form");
   const show = bindCatalogueTable(sharedPanel, {
     columns: 5, detailHtml, keyOf, emptyLabel: "没有匹配的任务",
