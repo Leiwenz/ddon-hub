@@ -19,7 +19,7 @@ const fs = require('node:fs')
 const https = require('node:https')
 const path = require('node:path')
 
-const { parseNews } = require(path.join(__dirname, '..', 'src', 'parsers.js'))
+const { normalizeDate, parseNews, textOf } = require(path.join(__dirname, '..', 'src', 'parsers.js'))
 
 const OUT = path.join(__dirname, '..', 'src', 'news.js')
 
@@ -54,12 +54,121 @@ function getText(url, timeoutMs) {
   })
 }
 
+function extractBalancedJson(text, fromIndex) {
+  const start = text.indexOf('{', fromIndex)
+  if (start < 0) return null
+  let depth = 0
+  let inStr = null
+  let escaped = false
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]
+    if (inStr) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === inStr) inStr = null
+    } else if (ch === '"' || ch === "'") {
+      inStr = ch
+    } else if (ch === '{') {
+      depth++
+    } else if (ch === '}') {
+      depth--
+      if (depth === 0) return text.slice(start, i + 1)
+    }
+  }
+  return null
+}
+
+function normNewsSlug(raw) {
+  return String(raw || '').toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
+async function fetchRevivalNews(html, base) {
+  const cardsBySlug = new Map()
+  const scanRe = /<a\b[^>]*class\s*=\s*["'][^"']*news-feature[^"']*["'][^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
+  const scanHrefFirstRe = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*class\s*=\s*["'][^"']*news-feature[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi
+  const collect = (re) => {
+    let m
+    while ((m = re.exec(html)) !== null) {
+      const href = m[1].trim()
+      const body = m[2]
+      const slug = normNewsSlug(href.replace(/^news-?/i, '').replace(/\.html$/i, ''))
+      if (!slug || cardsBySlug.has(slug)) continue
+      const h3 = /<h3\b[^>]*>([\s\S]*?)<\/h3>/i.exec(body)
+      const p = /<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(body)
+      const title = h3 ? textOf(h3[1]) : ''
+      const summary = p ? textOf(p[1]) : ''
+      if (title) cardsBySlug.set(slug, { href, title, summary, date: '' })
+    }
+  }
+  collect(scanHrefFirstRe)
+  collect(scanRe)
+
+  let releaseDate = ''
+  const commonRes = await getText(new URL('news/s31/common.js', base).href, 15000)
+  if (commonRes.ok) {
+    const dm = /RELEASE\s*=\s*new\s+Date\(['"]([^'"]+)['"]\)/.exec(commonRes.text)
+    if (dm) releaseDate = normalizeDate(dm[1])
+  }
+
+  const cardScripts = [...new Set(html.match(/news\/[A-Za-z0-9_/-]+\/card\.js/g) || [])]
+  await Promise.all(cardScripts.map(async (scriptPath) => {
+    const res = await getText(new URL(scriptPath, base).href, 15000)
+    if (!res.ok) return
+    const slug = normNewsSlug(scriptPath.replace(/^news\//, '').replace(/\/card\.js$/, ''))
+    const cardIdx = res.text.indexOf('CARD:')
+    if (cardIdx < 0) return
+    const objText = extractBalancedJson(res.text, cardIdx)
+    if (!objText) return
+    let parsed
+    try { parsed = JSON.parse(objText) } catch { return }
+    const lang = parsed.zh || parsed.en
+    if (!lang?.title) return
+    const startMatch = /START\s*:\s*new\s+Date\(['"]([^'"]+)['"]\)/.exec(res.text)
+    const date = startMatch ? normalizeDate(startMatch[1]) : ''
+    const prev = cardsBySlug.get(slug)
+    cardsBySlug.set(slug, {
+      href: prev?.href || '',
+      title: String(lang.title).trim(),
+      summary: String(lang.text || prev?.summary || '').trim(),
+      date: date || prev?.date || '',
+    })
+  }))
+
+  const out = []
+  for (const [slug, card] of cardsBySlug.entries()) {
+    if (!card.title) continue
+    let url = base
+    if (card.href) {
+      try { url = new URL(card.href, base).toString() } catch { url = base }
+    }
+    const date = card.date || ((slug === 's31' || slug === 's31patch') ? releaseDate : '') || ''
+    out.push({
+      source: 'revival',
+      sourceLabel: 'DDON Revival',
+      date,
+      title: card.title,
+      summary: card.summary,
+      url,
+    })
+  }
+  return out
+}
+
 async function main() {
   const results = await Promise.all(
     SOURCES.map(async (source) => {
       const response = await getText(source.url, 20000)
       if (!response.ok) return { source, entries: [], error: response.error || `HTTP ${response.status}` }
-      return { source, entries: parseNews(response.text, source.url, source), error: null }
+      const parsed = parseNews(response.text, source.url, source)
+      if (source.id === 'revival') {
+        const byUrl = new Map(parsed.map((e) => [e.url, e]))
+        const cards = await fetchRevivalNews(response.text, source.url)
+        for (const c of cards) {
+          if (!byUrl.has(c.url)) byUrl.set(c.url, c)
+        }
+        return { source, entries: [...byUrl.values()], error: null }
+      }
+      return { source, entries: parsed, error: null }
     }),
   )
 

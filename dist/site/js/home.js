@@ -126,7 +126,7 @@ export function renderHome(root, meta, navigate) {
       return `${header}<div class="cardSub" style="margin-top:6px">暂未拉取到公告条目。</div>`;
     }
     const items = entries
-      .slice(0, 6)
+      .slice(0, 8)
       .map(
         (e) => `
       <a class="newsItem" href="${esc(e.url)}" target="_blank" rel="noreferrer">
