@@ -828,8 +828,16 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   const pubId = query.get("pub");
   const shortId = query.get("id");
   if (pubId) {
+    const viewKey = `ddon.pubview.${serverKey}:${pubId}`;
+    let shouldCountView = false;
     try {
-      const res = await fetch(`/api/gallery/${encodeURIComponent(serverKey)}/${encodeURIComponent(pubId)}`, {
+      shouldCountView = !sessionStorage.getItem(viewKey);
+    } catch {
+      shouldCountView = false;
+    }
+    try {
+      const url = `/api/gallery/${encodeURIComponent(serverKey)}/${encodeURIComponent(pubId)}${shouldCountView ? "?view=1" : ""}`;
+      const res = await fetch(url, {
         signal: AbortSignal.timeout(5000),
       });
       if (!root.isConnected) return;
@@ -838,6 +846,9 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         if (payload?.ok && payload.code) {
           decoded = await decodeBuildAny(payload.code);
           if (decoded) {
+            if (shouldCountView) {
+              try { sessionStorage.setItem(viewKey, "1"); } catch {}
+            }
             activePublished = {
               id: String(payload.id || pubId),
               server: serverKey,
@@ -3490,7 +3501,11 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           }
           return true;
         })
-        .sort((a, b) => gallerySort === "ir" ? (Number(b.ir || 0) - Number(a.ir || 0)) : (Number(b.u || 0) - Number(a.u || 0)));
+        .sort((a, b) => gallerySort === "ir"
+          ? (Number(b.ir || 0) - Number(a.ir || 0))
+          : gallerySort === "views"
+            ? (Number(b.v || 0) - Number(a.v || 0) || Number(b.u || 0) - Number(a.u || 0))
+            : (Number(b.u || 0) - Number(a.u || 0)));
 
       const cardsHtml = filtered.map((it) => {
         const isMine = Boolean(getPublishedToken(serverKey, it.id));
@@ -3513,6 +3528,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
               <span class="tag">${Number(it.g || 0)} 件装备</span>
               <span class="tag">${Number(it.sk || 0)} 技能</span>
               <span class="tag">${Number(it.ab || 0)} 能力</span>
+              <span class="tag" title="累计查看次数">👁️ ${Number(it.v || 0)}</span>
             </div>
             ${it.d ? `<div class="ddonGalleryNote">${esc(it.d)}</div>` : ""}
             <div class="ddonGalleryActions">
@@ -3534,6 +3550,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
             <input class="searchInput" id="bGalQ" value="${esc(galleryQuery)}" placeholder="搜索方案标题 / 作者 / 主武 / 玩法说明" style="max-width:260px">
             <select id="bGalSort" aria-label="排序方式">
               <option value="time" ${gallerySort === "time" ? "selected" : ""}>最新更新</option>
+              <option value="views" ${gallerySort === "views" ? "selected" : ""}>浏览最多</option>
               <option value="ir" ${gallerySort === "ir" ? "selected" : ""}>平均 IR 降序</option>
             </select>
             <label class="cardSub" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">
@@ -3561,7 +3578,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     const pubBannerHtml = activePublished
       ? activePubToken
         ? `<div class="ddonPubBanner mine">
-            <span>✅ 你发布的线上方案「<b>${esc(activePublished.meta?.n || state.name || activePublished.id)}</b>」（仅你凭密钥可更新或下架）</span>
+            <span>✅ 你发布的线上方案「<b>${esc(activePublished.meta?.n || state.name || activePublished.id)}</b>」· 👁️ ${Number(activePublished.meta?.v || 0)} 次查看（仅你凭密钥可更新或下架）</span>
             <span class="spacer"></span>
             <button type="button" data-pub-update>☁️ 同步更新</button>
             <button type="button" data-pub-copy>🔗 复制链接</button>
@@ -3569,7 +3586,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
             <button type="button" data-pub-del style="color:var(--err)">🗑️ 下架</button>
           </div>`
         : `<div class="ddonPubBanner readonly">
-            <span>🔒 线上只读方案「<b>${esc(activePublished.meta?.n || state.name || activePublished.id)}</b>」· 作者：<b>${esc(activePublished.meta?.a || "匿名")}</b>（可自由试改或另存为自己的新方案，无法修改原发布）</span>
+            <span>🔒 线上只读方案「<b>${esc(activePublished.meta?.n || state.name || activePublished.id)}</b>」· 作者：<b>${esc(activePublished.meta?.a || "匿名")}</b> · 👁️ ${Number(activePublished.meta?.v || 0)} 次查看（可自由试改或另存为自己的新方案，无法修改原发布）</span>
             <span class="spacer"></span>
             <button type="button" data-pub-copy>🔗 复制链接</button>
             <button type="button" data-pub-claim>🔑 我是作者</button>

@@ -10,7 +10,9 @@
  *   - GET /api/build/:id   : 按短码读取配装压缩编码（边缘缓存 24h）
  *   - GET /api/gallery     : 列出指定服务器线上配装广场（KV metadata，按更新时间降序）
  *   - POST /api/gallery    : 发布新配装并返回 10 位 ID 与原作者管理密钥 editToken
- *   - GET/PUT/DELETE /api/gallery/:server/:id : 读取（脱敏）、凭原作者密钥更新、凭原作者密钥或站长 ADMIN_KEY 下架
+ *   - GET/PUT/DELETE /api/gallery/:server/:id : 读取（脱敏，?view=1 计查看数）、凭原作者密钥更新、凭原作者密钥或站长 ADMIN_KEY 下架
+ *   - POST /api/metrics/ping : 静默接收访客心跳与页面浏览（返回 204，不泄露统计数据）
+ *   - GET /api/admin/stats   : 仅限站长凭 X-Admin-Key（env.ADMIN_KEY）读取全站 PV/UV、实时在线与配装浏览统计
  *
  * 其余路径由静态资源 assets.directory 直接响应，不会进入此 Worker。
  */
@@ -41,7 +43,276 @@ const GALLERY_JOBS = new Set([
   'warrior', 'element_archer', 'alchemist', 'spirit_lancer', 'high_scepter',
 ])
 const GALLERY_MAX_ITEMS = 500
+const METRIC_ROUTES = new Set(['home', 'hub', 'map', 'enemies', 'materials', 'craft', 'skills', 'weapons', 'armors', 'quests', 'builder'])
+const METRIC_SID_RE = /^[A-Za-z0-9_-]{8,32}$/
+const LIVE_WINDOW_MS = 5 * 60 * 1000
+const FLUSH_INTERVAL_MS = 90 * 1000
+const MAX_DAYS_KEEP = 14
 const UA = 'Mozilla/5.0 (compatible; ddon-hub-worker/2.0)'
+
+// Per-isolate live session window & buffered counters (flushed to KV periodically)
+const liveSessions = new Map() // sid -> { ts, route }
+const metricsBuf = { pv: 0, day: '', pendingUvSids: new Set(), seenUvSids: new Set(), lastFlush: 0 }
+
+function utcDayKey(ts = Date.now()) {
+  return new Date(ts).toISOString().slice(0, 10)
+}
+
+function pruneLiveMap(objOrMap, now) {
+  const cutoff = now - LIVE_WINDOW_MS
+  if (objOrMap instanceof Map) {
+    for (const [sid, info] of objOrMap.entries()) {
+      if (!info || Number(info.ts || 0) < cutoff) objOrMap.delete(sid)
+    }
+    return
+  }
+  for (const [sid, info] of Object.entries(objOrMap)) {
+    if (!info || Number(info.ts || 0) < cutoff) delete objOrMap[sid]
+  }
+}
+
+async function flushMetrics(env) {
+  if (!buildKvReady(env)) return
+  const now = Date.now()
+  const addPv = metricsBuf.pv
+  const addDay = metricsBuf.day || utcDayKey(now)
+  const addUv = metricsBuf.pendingUvSids.size
+  metricsBuf.pv = 0
+  metricsBuf.pendingUvSids.clear()
+  const nextDay = utcDayKey(now)
+  if (metricsBuf.day && metricsBuf.day !== nextDay) {
+    metricsBuf.seenUvSids.clear()
+  }
+  metricsBuf.day = nextDay
+  metricsBuf.lastFlush = now
+
+  try {
+    // 1. Merge daily PV/UV & total PV
+    if (addPv > 0 || addUv > 0) {
+      let site = { totalPv: 0, days: {} }
+      const rawSite = await env.BUILDS.get('stat:site')
+      if (rawSite) {
+        try {
+          const parsed = JSON.parse(rawSite)
+          if (parsed && typeof parsed === 'object') {
+            site = {
+              totalPv: Number(parsed.totalPv || 0),
+              days: parsed.days && typeof parsed.days === 'object' ? parsed.days : {},
+            }
+          }
+        } catch { /* reset corrupted */ }
+      }
+      site.totalPv += addPv
+      const cur = site.days[addDay] && typeof site.days[addDay] === 'object' ? site.days[addDay] : { pv: 0, uv: 0 }
+      site.days[addDay] = {
+        pv: Number(cur.pv || 0) + addPv,
+        uv: Number(cur.uv || 0) + addUv,
+      }
+      const dayKeys = Object.keys(site.days).sort().reverse()
+      for (const oldKey of dayKeys.slice(MAX_DAYS_KEEP)) delete site.days[oldKey]
+      await env.BUILDS.put('stat:site', JSON.stringify(site))
+    }
+
+    // 2. Merge live sessions (last 5 min, cap 500 entries)
+    pruneLiveMap(liveSessions, now)
+    let live = {}
+    const rawLive = await env.BUILDS.get('stat:live')
+    if (rawLive) {
+      try {
+        const parsed = JSON.parse(rawLive)
+        if (parsed && typeof parsed === 'object') live = parsed
+      } catch { /* ignore */ }
+    }
+    pruneLiveMap(live, now)
+    for (const [sid, info] of liveSessions.entries()) {
+      const prevTs = Number(live[sid]?.ts || 0)
+      if (info.ts >= prevTs) live[sid] = info
+    }
+    const entries = Object.entries(live)
+      .sort((a, b) => Number(b[1]?.ts || 0) - Number(a[1]?.ts || 0))
+      .slice(0, 500)
+    await env.BUILDS.put('stat:live', JSON.stringify(Object.fromEntries(entries)))
+  } catch {
+    // non-fatal best-effort analytics
+  }
+}
+
+async function handleMetricsPing(request, env, ctx) {
+  const cors = {
+    'access-control-allow-origin': '*',
+    'access-control-allow-methods': 'POST, OPTIONS',
+    'access-control-allow-headers': 'content-type',
+    'cache-control': 'no-store',
+  }
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors })
+  if (request.method !== 'POST') return new Response(null, { status: 204, headers: cors })
+  try {
+    const raw = await request.text()
+    if (raw.length > 512) return new Response(null, { status: 204, headers: cors })
+    const body = JSON.parse(raw)
+    const sid = typeof body?.sid === 'string' ? body.sid.trim() : ''
+    const route = typeof body?.route === 'string' ? body.route.trim() : ''
+    const isNav = Boolean(body?.isNav)
+    if (!METRIC_SID_RE.test(sid) || !METRIC_ROUTES.has(route)) {
+      return new Response(null, { status: 204, headers: cors })
+    }
+    const now = Date.now()
+    const day = utcDayKey(now)
+    pruneLiveMap(liveSessions, now)
+    liveSessions.set(sid, { ts: now, route })
+    if (metricsBuf.day && metricsBuf.day !== day) {
+      if (metricsBuf.pv > 0 || metricsBuf.pendingUvSids.size > 0) {
+        const p = flushMetrics(env)
+        if (ctx?.waitUntil) ctx.waitUntil(p)
+        else await p
+      }
+      metricsBuf.seenUvSids.clear()
+      metricsBuf.day = day
+    }
+    if (!metricsBuf.day) metricsBuf.day = day
+    if (isNav) {
+      metricsBuf.pv += 1
+      if (!metricsBuf.seenUvSids.has(sid)) {
+        if (metricsBuf.seenUvSids.size < 50000) metricsBuf.seenUvSids.add(sid)
+        metricsBuf.pendingUvSids.add(sid)
+      }
+    }
+    const shouldFlush = !ctx?.waitUntil || (now - metricsBuf.lastFlush >= FLUSH_INTERVAL_MS) || metricsBuf.pv >= 15
+    if (shouldFlush) {
+      const p = flushMetrics(env)
+      if (ctx?.waitUntil) ctx.waitUntil(p)
+      else await p
+    }
+  } catch {
+    // silently ignore malformed pings
+  }
+  return new Response(null, { status: 204, headers: cors })
+}
+
+async function handleAdminStats(request, env) {
+  const preflightHeaders = {
+    'access-control-allow-origin': '*',
+    'access-control-allow-methods': 'GET, OPTIONS',
+    'access-control-allow-headers': 'x-admin-key, content-type',
+    'cache-control': 'no-store',
+  }
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: preflightHeaders })
+  const headers = galleryHeaders()
+  if (request.method !== 'GET') {
+    return new Response(JSON.stringify({ ok: false, error: 'Method not allowed' }), {
+      status: 405, headers: { ...headers, allow: 'GET, OPTIONS' },
+    })
+  }
+  if (!env?.ADMIN_KEY) {
+    return new Response(JSON.stringify({ ok: false, configured: false, error: 'admin_key_not_configured' }), { status: 503, headers })
+  }
+  const provided = (request.headers.get('x-admin-key') || '').trim()
+  if (!provided || !safeEqual(provided, String(env.ADMIN_KEY))) {
+    return new Response(JSON.stringify({ ok: false, error: 'forbidden' }), { status: 403, headers })
+  }
+  if (!buildKvReady(env)) {
+    return new Response(JSON.stringify({ ok: false, error: 'kv_not_configured' }), { status: 503, headers })
+  }
+
+  try {
+    const now = Date.now()
+    const todayKey = utcDayKey(now)
+    pruneLiveMap(liveSessions, now)
+
+    const [rawSite, rawLive] = await Promise.all([
+      env.BUILDS.get('stat:site'),
+      env.BUILDS.get('stat:live'),
+    ])
+    let site = { totalPv: 0, days: {} }
+    if (rawSite) {
+      try {
+        const parsed = JSON.parse(rawSite)
+        if (parsed && typeof parsed === 'object') {
+          site = {
+            totalPv: Number(parsed.totalPv || 0),
+            days: parsed.days && typeof parsed.days === 'object' ? { ...parsed.days } : {},
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    if (metricsBuf.pv > 0 || metricsBuf.pendingUvSids.size > 0) {
+      const bDay = metricsBuf.day || todayKey
+      site.totalPv += metricsBuf.pv
+      const cur = site.days[bDay] || { pv: 0, uv: 0 }
+      site.days[bDay] = { pv: Number(cur.pv || 0) + metricsBuf.pv, uv: Number(cur.uv || 0) + metricsBuf.pendingUvSids.size }
+    }
+
+    let live = {}
+    if (rawLive) {
+      try {
+        const parsed = JSON.parse(rawLive)
+        if (parsed && typeof parsed === 'object') live = parsed
+      } catch { /* ignore */ }
+    }
+    pruneLiveMap(live, now)
+    for (const [sid, info] of liveSessions.entries()) {
+      if (info.ts >= Number(live[sid]?.ts || 0)) live[sid] = info
+    }
+    const onlineByRoute = {}
+    for (const info of Object.values(live)) {
+      const r = info?.route || 'home'
+      onlineByRoute[r] = (onlineByRoute[r] || 0) + 1
+    }
+
+    const recentDays = Object.entries(site.days)
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .slice(0, MAX_DAYS_KEEP)
+      .map(([date, v]) => ({ date, pv: Number(v?.pv || 0), uv: Number(v?.uv || 0) }))
+    const todayStat = site.days[todayKey] || { pv: 0, uv: 0 }
+
+    // Aggregate gallery counts & views across all 3 servers
+    const galleryByServer = {}
+    const allItems = []
+    let totalViews = 0
+    if (typeof env.BUILDS.list === 'function') {
+      for (const srv of BUILD_SERVERS) {
+        const prefix = `pub:${srv}:`
+        let srvCount = 0
+        let srvViews = 0
+        let cursor
+        do {
+          const page = await env.BUILDS.list({ prefix, limit: 500, cursor })
+          for (const k of page?.keys || []) {
+            const m = k?.metadata
+            if (m && typeof m.id === 'string') {
+              const views = Number(m.v || 0)
+              srvCount++
+              srvViews += views
+              totalViews += views
+              allItems.push({ ...m, v: views })
+            }
+          }
+          cursor = page?.list_complete ? undefined : page?.cursor
+        } while (cursor)
+        galleryByServer[srv] = { count: srvCount, views: srvViews }
+      }
+    }
+    allItems.sort((a, b) => Number(b.v || 0) - Number(a.v || 0) || Number(b.u || 0) - Number(a.u || 0))
+
+    return new Response(JSON.stringify({
+      ok: true,
+      generatedAt: new Date(now).toISOString(),
+      onlineNow: Object.keys(live).length,
+      onlineByRoute,
+      today: { date: todayKey, pv: Number(todayStat.pv || 0), uv: Number(todayStat.uv || 0) },
+      totalPv: Number(site.totalPv || 0),
+      recentDays,
+      gallery: {
+        totalBuilds: allItems.length,
+        totalViews,
+        byServer: galleryByServer,
+        topBuilds: allItems.slice(0, 20),
+      },
+    }), { status: 200, headers })
+  } catch (err) {
+    return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), { status: 500, headers })
+  }
+}
 
 async function sha256Hex(str) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(str))))
@@ -82,7 +353,7 @@ function galleryCorsPreflight() {
   })
 }
 
-function sanitizeGalleryMeta(body, id, createdAt) {
+function sanitizeGalleryMeta(body, id, createdAt, existingViews = 0) {
   const server = typeof body?.server === 'string' ? body.server.trim() : ''
   const name = typeof body?.name === 'string' ? body.name.trim().slice(0, 40) : ''
   const author = typeof body?.author === 'string' ? body.author.trim().slice(0, 24) : ''
@@ -107,6 +378,7 @@ function sanitizeGalleryMeta(body, id, createdAt) {
     ab: clampInt(body?.abilityCount, 0, 10),
     m: mainName,
     d: note,
+    v: Number.isFinite(Number(existingViews)) ? Math.max(0, Math.round(Number(existingViews))) : 0,
     t: Number.isFinite(Number(createdAt)) && Number(createdAt) > 0 ? Number(createdAt) : now,
     u: now,
   }
@@ -185,7 +457,7 @@ async function handleGalleryCreate(request, env) {
   }
 }
 
-async function handleGalleryItem(request, server, id, env) {
+async function handleGalleryItem(request, server, id, env, url, ctx) {
   if (request.method === 'OPTIONS') return galleryCorsPreflight()
   const headers = galleryHeaders()
   if (!BUILD_SERVERS.has(server) || !BUILD_ID_RE.test(id)) {
@@ -206,7 +478,16 @@ async function handleGalleryItem(request, server, id, env) {
       if (!parsed || typeof parsed.code !== 'string') {
         return new Response(JSON.stringify({ ok: false, error: 'corrupted_entry' }), { status: 500, headers })
       }
-      return new Response(JSON.stringify({ ok: true, id, server, code: parsed.code, meta: parsed.meta }), { status: 200, headers })
+      let meta = parsed.meta && typeof parsed.meta === 'object' ? { ...parsed.meta } : {}
+      if (url?.searchParams?.get('view') === '1') {
+        meta.v = Number(meta.v || 0) + 1
+        const p = env.BUILDS.put(key, JSON.stringify({ ...parsed, meta }), { metadata: meta })
+        if (ctx?.waitUntil) ctx.waitUntil(p)
+        else await p
+      } else {
+        meta.v = Number(meta.v || 0)
+      }
+      return new Response(JSON.stringify({ ok: true, id, server, code: parsed.code, meta }), { status: 200, headers })
     } catch (err) {
       return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), { status: 500, headers })
     }
@@ -236,7 +517,7 @@ async function handleGalleryItem(request, server, id, env) {
       if (!BUILD_CODE_RE.test(code)) {
         return new Response(JSON.stringify({ ok: false, error: 'invalid_code' }), { status: 400, headers })
       }
-      const meta = sanitizeGalleryMeta({ ...body, server }, id, parsed.meta?.t)
+      const meta = sanitizeGalleryMeta({ ...body, server }, id, parsed.meta?.t, parsed.meta?.v)
       if (!meta) {
         return new Response(JSON.stringify({ ok: false, error: 'invalid_meta' }), { status: 400, headers })
       }
@@ -671,14 +952,19 @@ async function fetchRevivalNews(html, base) {
       const lang = parsed.zh || parsed.en
       if (!lang?.title) return
       const startMatch = /START\s*:\s*new\s+Date\(['"]([^'"]+)['"]\)/.exec(js)
+      const endMatch = /END\s*:\s*new\s+Date\(['"]([^'"]+)['"]\)/.exec(js)
       const date = startMatch ? normalizeDate(startMatch[1]) : ''
       const prev = cardsBySlug.get(slug)
       const href = prev?.href || ''
       cardsBySlug.set(slug, {
         href,
+        tag: String(lang.tag || prev?.tag || '').trim(),
         title: String(lang.title).trim(),
+        titleEn: String(parsed.en?.title || prev?.title || '').trim(),
         summary: String(lang.text || prev?.summary || '').trim(),
         date: date || prev?.date || '',
+        start: startMatch?.[1] || null,
+        end: endMatch?.[1] || null,
       })
     } catch {
       // skip malformed card
@@ -696,9 +982,14 @@ async function fetchRevivalNews(html, base) {
     out.push({
       source: 'revival',
       sourceLabel: 'DDON Revival',
+      id: slug,
+      tag: card.tag || '',
       date,
       title: card.title,
+      titleEn: card.titleEn || '',
       summary: card.summary,
+      start: card.start || (date ? `${date}T00:00:00Z` : null),
+      end: card.end || null,
       url,
     })
   }
@@ -811,13 +1102,15 @@ async function handleMapAsset(subpath) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url)
     if (url.pathname === '/api/revival') return handleRevival()
     if (url.pathname === '/api/legacy') return handleLegacy()
     if (url.pathname === '/api/legacy-boardquests') return handleLegacyBoard(request)
     if (url.pathname === '/api/rising') return handleRising()
     if (url.pathname === '/api/news') return handleNews()
+    if (url.pathname === '/api/metrics/ping') return handleMetricsPing(request, env, ctx)
+    if (url.pathname === '/api/admin/stats') return handleAdminStats(request, env)
     if (url.pathname === '/api/build') return handleBuildCreate(request, env)
     if (url.pathname.startsWith('/api/build/')) {
       return handleBuildGet(url.pathname.slice('/api/build/'.length), env)
@@ -833,7 +1126,7 @@ export default {
     }
     if (url.pathname.startsWith('/api/gallery/')) {
       const rest = url.pathname.slice('/api/gallery/'.length).split('/')
-      if (rest.length === 2) return handleGalleryItem(request, rest[0], rest[1], env)
+      if (rest.length === 2) return handleGalleryItem(request, rest[0], rest[1], env, url, ctx)
       return new Response(JSON.stringify({ ok: false, error: 'invalid_params' }), {
         status: 400,
         headers: galleryHeaders(),

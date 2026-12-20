@@ -105,6 +105,22 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
     let customCat = "all";
     let boardShown = 36;
 
+    const renderEventCardsHtml = (list) => list.map((ev) => {
+      const range = ev.start && ev.end
+        ? `${formatDate(ev.start)} ～ ${formatDate(ev.end)}`
+        : ev.start ? `发布/开启：${formatDate(ev.start)}` : "";
+      return `<article class="serverQuestCard">
+        <header>${primaryText(ev.title, ev.titleEn && ev.titleEn !== ev.title ? ev.titleEn : "")}</header>
+        <div class="chipRow">
+          ${ev.tag ? `<span class="tag warn">${esc(ev.tag)}</span>` : ""}
+          ${eventStatusTag(ev)}
+        </div>
+        ${range ? `<div class="cardSub">${esc(range)}</div>` : ""}
+        <p>${esc(ev.summary)}</p>
+        <a class="mapBtn" href="${esc(ev.url)}" target="_blank" rel="noreferrer">查看官网详情 ↗</a>
+      </article>`;
+    }).join("");
+
     panel.innerHTML = `
       <p class="cardSub">${NATIVE_NOTES.revival}</p>
       <div class="pills" data-revival-subtabs style="margin-bottom:10px">
@@ -112,25 +128,11 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
         <button type="button" class="pill ${subTab === "boards" ? "on" : ""}" data-sub="boards">📋 布告栏生成配置 <span class="pillCount">${boards.length}</span></button>
       </div>
       <div data-revival-events>
-        ${events.length ? `
-          <h3 style="margin:6px 0 8px;font-size:13.5px">官网当前活动与更新公告（live.ddon.org）</h3>
-          <div class="nativeQuestGrid" style="margin-bottom:16px">
-            ${events.map((ev) => {
-              const range = ev.start && ev.end
-                ? `${formatDate(ev.start)} ～ ${formatDate(ev.end)}`
-                : ev.start ? `发布/开启：${formatDate(ev.start)}` : "";
-              return `<article class="serverQuestCard">
-                <header>${primaryText(ev.title, ev.titleEn && ev.titleEn !== ev.title ? ev.titleEn : "")}</header>
-                <div class="chipRow">
-                  ${ev.tag ? `<span class="tag warn">${esc(ev.tag)}</span>` : ""}
-                  ${eventStatusTag(ev)}
-                </div>
-                ${range ? `<div class="cardSub">${esc(range)}</div>` : ""}
-                <p>${esc(ev.summary)}</p>
-                <a class="mapBtn" href="${esc(ev.url)}" target="_blank" rel="noreferrer">查看官网详情 ↗</a>
-              </article>`;
-            }).join("")}
-          </div>` : ""}
+        <div data-revival-live-events>
+          ${events.length ? `
+            <h3 style="margin:6px 0 8px;font-size:13.5px">官网当前活动与更新公告（live.ddon.org）</h3>
+            <div class="nativeQuestGrid" style="margin-bottom:16px">${renderEventCardsHtml(events)}</div>` : ""}
+        </div>
         <h3 style="margin:8px 0 8px;font-size:13.5px">Revival 专属限时／联动／自定义任务（${customQuests.length}）</h3>
         <div class="pills" data-custom-cats>
           <button type="button" class="pill on" data-ccat="all">全部 <span class="pillCount">${customQuests.length}</span></button>
@@ -156,7 +158,19 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
       </div>`;
 
     const eventsBox = panel.querySelector("[data-revival-events]");
+    const liveEventsHost = panel.querySelector("[data-revival-live-events]");
     const boardsBox = panel.querySelector("[data-revival-boards]");
+    fetch("/api/news", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((payload) => {
+        if (!liveEventsHost?.isConnected || payload?.ok !== true || !Array.isArray(payload.entries)) return;
+        const liveRevival = payload.entries.filter((e) => e.source === "revival" && e.title);
+        if (!liveRevival.length) return;
+        liveEventsHost.innerHTML = `
+          <h3 style="margin:6px 0 8px;font-size:13.5px">官网当前活动与更新公告（live.ddon.org · 准实时）</h3>
+          <div class="nativeQuestGrid" style="margin-bottom:16px">${renderEventCardsHtml(liveRevival)}</div>`;
+      })
+      .catch(() => {});
     const customForm = panel.querySelector("[data-custom-form]");
     const customStatus = panel.querySelector("[data-custom-status]");
     const customGrid = panel.querySelector("[data-custom-grid]");

@@ -1037,6 +1037,140 @@ function buildCoordsData(mapParams, conn, specialConn, landmarks, gatherPoints, 
   };
 }
 
+const DEFAULT_REVIVAL_CHANNELS = [
+  { slug: "normal", label: "普通", spawnFile: "EnemySpawn.json", gatherFile: "GatheringItem.csv", shopFile: "Shop.json" },
+  { slug: "br", label: "Boss Rush", spawnFile: "EnemySpawnBR.json", gatherFile: "GatheringItemBR.csv", shopFile: "ShopBR.json" },
+  { slug: "custom", label: "自定义", spawnFile: "EnemySpawnCustom.json", gatherFile: "GatheringItemCustom.csv", shopFile: "ShopCustom.json" },
+];
+
+function reviveSlugFromKey(key, rawLabel) {
+  const s = String(key || "").replace(/^EnemySpawn/i, "");
+  if (!s || /^normal$/i.test(s)) return "normal";
+  if (/^br$/i.test(s)) return "br";
+  if (/^custom$/i.test(s)) return "custom";
+  if (/^collab$/i.test(s)) return "collab";
+  const cleaned = (s || rawLabel || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  return cleaned || "extra";
+}
+
+function revivalLabelForSlug(slug, rawLabel) {
+  if (slug === "normal") return "普通";
+  if (slug === "br") return "Boss Rush";
+  if (slug === "custom") return "自定义";
+  if (slug === "collab") return "联动";
+  return String(rawLabel || slug).replace(/\s*Channel\s*$/i, "").trim() || slug;
+}
+
+function discoverRevivalChannels(v2js) {
+  if (!v2js || typeof v2js !== "string") return DEFAULT_REVIVAL_CHANNELS;
+  const blockMatch = /const\s+SPAWN_CHANNELS\s*=\s*\[([\s\S]*?)\]/.exec(v2js);
+  if (!blockMatch) return DEFAULT_REVIVAL_CHANNELS;
+  const spawnEntries = [...blockMatch[1].matchAll(/label\s*:\s*["']([^"']+)["']\s*,\s*key\s*:\s*["']([^"']+)["']/g)]
+    .map((m) => ({ rawLabel: m[1].trim(), key: m[2].trim() }));
+  if (!spawnEntries.length) return DEFAULT_REVIVAL_CHANNELS;
+
+  const fileByKey = new Map();
+  for (const m of v2js.matchAll(/load(?:JSON|CSV)\(\s*["']([^"']+)["']\s*,\s*["']\/?datas\/([^"']+)["']/g)) {
+    fileByKey.set(m[1].trim(), m[2].trim());
+  }
+
+  const out = [];
+  const seen = new Set();
+  for (const { rawLabel, key } of spawnEntries) {
+    const slug = reviveSlugFromKey(key, rawLabel);
+    if (seen.has(slug)) continue;
+    seen.add(slug);
+    const suffix = key.replace(/^EnemySpawn/i, "");
+    const isNormal = /^normal$/i.test(suffix) || !suffix;
+    const spawnFile = fileByKey.get(key) || (isNormal ? "EnemySpawn.json" : `EnemySpawn${suffix}.json`);
+    const gatherFile = fileByKey.get(isNormal ? "GatheringNormal" : `Gathering${suffix}`)
+      || (isNormal ? "GatheringItem.csv" : `GatheringItem${suffix}.csv`);
+    const shopFile = fileByKey.get(isNormal ? "ShopsNormal" : `Shops${suffix}`)
+      || (isNormal ? "Shop.json" : `Shop${suffix}.json`);
+    out.push({ slug, label: revivalLabelForSlug(slug, rawLabel), spawnFile, gatherFile, shopFile });
+  }
+  if (!out.some((c) => c.slug === "normal")) return DEFAULT_REVIVAL_CHANNELS;
+  out.sort((a, b) => (a.slug === "normal" ? -1 : b.slug === "normal" ? 1 : 0));
+  return out;
+}
+
+async function detectRevivalParallelMaps(mapMeta, revMapSpawns, stageNames, zhDict, fetchOpts) {
+  const candidates = new Map(); // sid -> Set<groupId>
+  const counts = new Map();
+  for (const vd of Object.values(revMapSpawns || {})) {
+    for (const sp of vd?.spawns || []) {
+      const sid = String(sp[1]);
+      if (mapMeta.stageToBlock[sid]) continue;
+      counts.set(sid, (counts.get(sid) || 0) + 1);
+      let gs = candidates.get(sid);
+      if (!gs) {
+        gs = new Set();
+        candidates.set(sid, gs);
+      }
+      if (sp[5] != null) gs.add(String(sp[5]));
+    }
+  }
+  const toProbe = [...candidates.entries()].filter(([sid, gs]) => (counts.get(sid) || 0) >= 20 && gs.size >= 5);
+  if (!toProbe.length) return [];
+
+  const fieldBlocks = ["field000_m00", "field001_m00", "field003_m00", "field004_m00", "field005_m00"]
+    .filter((bid) => mapMeta.blocks[bid]);
+  const fieldGroupKeys = [];
+  for (const bid of fieldBlocks) {
+    const blk = mapMeta.blocks[bid];
+    const stEntry = Object.entries(blk.stage_ids || {}).find(([k]) => /^st\d+$/i.test(k));
+    if (!stEntry) continue;
+    const stageKey = stEntry[0];
+    const stageNo = String(Number.parseInt(stageKey.slice(2), 10));
+    const pos = await fetchJson(`${MAP_BASE}enemyPositions/${stageNo}.json`, fetchOpts(`pos-${stageNo}.json`, { optional: true }));
+    if (pos && typeof pos === "object") {
+      fieldGroupKeys.push({ bid, stageKey, stageNo, keys: new Set(Object.keys(pos)) });
+    }
+  }
+  if (!fieldGroupKeys.length) return [];
+
+  const added = [];
+  for (const [sid, gs] of toProbe) {
+    let best = null;
+    for (const fg of fieldGroupKeys) {
+      let hits = 0;
+      for (const g of gs) if (fg.keys.has(g)) hits++;
+      const ratio = hits / gs.size;
+      if (hits >= 5 && ratio >= 0.85 && (!best || ratio > best.ratio || (ratio === best.ratio && hits > best.hits))) {
+        best = { fg, hits, ratio };
+      }
+    }
+    if (!best) continue;
+    const baseBlk = mapMeta.blocks[best.fg.bid];
+    const newBid = `${best.fg.bid.replace(/_m\d+$/i, "")}_rev_${sid}`;
+    const stMeta = lookupNameEntry(stageNames, sid);
+    const zh = resolveStageZh(stMeta.ja || "", zhDict.spot, zhDict.stage) || stMeta.ja || stMeta.en || `Stage #${sid}`;
+    mapMeta.blocks[newBid] = {
+      ...baseBlk,
+      name_en: stMeta.en || `Stage #${sid}`,
+      name_jp: stMeta.ja || "",
+      name_zh: zh,
+      stage_ids: { [best.fg.stageKey]: Number(sid) || sid },
+      serverOnly: "revival",
+    };
+    mapMeta.stageToBlock[sid] = { block: newBid, stageKey: best.fg.stageKey, stageNo: best.fg.stageNo };
+    const grp = mapMeta.continentTree.find((g) => g.continent === baseBlk.continent);
+    if (grp) {
+      grp.blocks.push({
+        id: newBid,
+        name_jp: mapMeta.blocks[newBid].name_jp,
+        name_en: mapMeta.blocks[newBid].name_en,
+        name_zh: zh,
+        img_file: baseBlk.img_file,
+        serverOnly: "revival",
+        stages: [{ sid, stageKey: best.fg.stageKey, stageNo: best.fg.stageNo }],
+      });
+    }
+    added.push(`${sid}->${newBid}(${(best.ratio * 100).toFixed(0)}%)`);
+  }
+  return added;
+}
+
 async function main() {
   const { cacheDir } = parseArgs(process.argv.slice(2));
   const capturedAt = new Date().toISOString().slice(0, 10);
@@ -1059,16 +1193,8 @@ async function main() {
     ["craftRaw", () => fetchJson(`${REVIVAL_BASE}CraftingRecipes.json`, fetchOpts("revival-craft.json"))],
     ["gradeRaw", () => fetchJson(`${REVIVAL_BASE}CraftingRecipesGradeUp.json`, fetchOpts("revival-gradeup.json"))],
 
-    // Revival spawns & sources (collab channel retired upstream; fetch BR/Custom gather & shops)
-    ["revSpawnNormal", () => fetchJson(`${REVIVAL_BASE}EnemySpawn.json`, fetchOpts("revival-spawn-normal.json"))],
-    ["revSpawnBr", () => fetchJson(`${REVIVAL_BASE}EnemySpawnBR.json`, fetchOpts("revival-spawn-br.json"))],
-    ["revSpawnCustom", () => fetchJson(`${REVIVAL_BASE}EnemySpawnCustom.json`, fetchOpts("revival-spawn-custom.json"))],
-    ["revGatherCsv", () => fetchText(`${REVIVAL_BASE}GatheringItem.csv`, fetchOpts("revival-gather.csv"))],
-    ["revGatherBr", () => fetchText(`${REVIVAL_BASE}GatheringItemBR.csv`, fetchOpts("revival-gather-br.csv", { optional: true }))],
-    ["revGatherCustom", () => fetchText(`${REVIVAL_BASE}GatheringItemCustom.csv`, fetchOpts("revival-gather-custom.csv", { optional: true }))],
-    ["revShops", () => fetchJson(`${REVIVAL_BASE}Shop.json`, fetchOpts("revival-shops.json"))],
-    ["revShopsBr", () => fetchJson(`${REVIVAL_BASE}ShopBR.json`, fetchOpts("revival-shops-br.json", { optional: true }))],
-    ["revShopsCustom", () => fetchJson(`${REVIVAL_BASE}ShopCustom.json`, fetchOpts("revival-shops-custom.json", { optional: true }))],
+    // Revival dynamic channel discovery & shared dicts
+    ["revWikiJs", () => fetchText("https://live.ddon.org/js/v2.js", fetchOpts("revival-v2.js", { optional: true }))],
     ["revSpecShops", () => fetchJson(`${REVIVAL_BASE}SpecialShops.json`, fetchOpts("revival-specshops.json"))],
 
     // Rising spawns & sources (FIXED URL: no duplicate Normal%20Channels/)
@@ -1183,27 +1309,32 @@ async function main() {
     }
   };
 
+  // Dynamically discover active Revival channels from live.ddon.org/js/v2.js
+  const revChannels = discoverRevivalChannels(data.revWikiJs);
+  console.log(`[sync] Revival active channels (${revChannels.length}): ${revChannels.map((c) => `${c.slug}(${c.spawnFile})`).join(", ")}`);
+  const revFetched = new Map();
+  await mapConcurrent(revChannels, 4, async (ch) => {
+    const isReq = ch.slug === "normal";
+    const [spawn, gatherCsv, shops] = await Promise.all([
+      fetchJson(`${REVIVAL_BASE}${ch.spawnFile}`, fetchOpts(`revival-spawn-${ch.slug}.json`, { optional: !isReq })),
+      fetchText(`${REVIVAL_BASE}${ch.gatherFile}`, fetchOpts(`revival-gather-${ch.slug}.csv`, { optional: !isReq })),
+      fetchJson(`${REVIVAL_BASE}${ch.shopFile}`, fetchOpts(`revival-shops-${ch.slug}.json`, { optional: !isReq })),
+    ]);
+    if (spawn) revFetched.set(ch.slug, { ch, spawn, gatherCsv, shops });
+  });
+  const activeRevChannels = revChannels.filter((c) => revFetched.has(c.slug));
+
   // Parse all 3 servers' spawns
-  const revVariants = {
-    normal: {
-      slug: "normal",
-      label: "普通",
-      source: `${REVIVAL_BASE}EnemySpawn.json`,
-      ...parseSpawn(data.revSpawnNormal, ensureMonster, ensureStage, ensureItem),
-    },
-    br: {
-      slug: "br",
-      label: "Boss Rush",
-      source: `${REVIVAL_BASE}EnemySpawnBR.json`,
-      ...parseSpawn(data.revSpawnBr, ensureMonster, ensureStage, ensureItem),
-    },
-    custom: {
-      slug: "custom",
-      label: "自定义",
-      source: `${REVIVAL_BASE}EnemySpawnCustom.json`,
-      ...parseSpawn(data.revSpawnCustom, ensureMonster, ensureStage, ensureItem),
-    },
-  };
+  const revVariants = {};
+  for (const ch of activeRevChannels) {
+    const rec = revFetched.get(ch.slug);
+    revVariants[ch.slug] = {
+      slug: ch.slug,
+      label: ch.label,
+      source: `${REVIVAL_BASE}${ch.spawnFile}`,
+      ...parseSpawn(rec.spawn, ensureMonster, ensureStage, ensureItem),
+    };
+  }
 
   const risVariants = {
     normal: {
@@ -1244,7 +1375,7 @@ async function main() {
   const serversOut = {
     revival: {
       label: "DDON Revival",
-      declaredIn: "live.ddon.org/datas/EnemySpawn{,BR,Custom}.json",
+      declaredIn: `live.ddon.org/datas/ (${activeRevChannels.map((c) => c.spawnFile).join(", ")})`,
       source: `${REVIVAL_BASE}EnemySpawn.json`,
       variants: revVariants,
       defaultVariant: "normal",
@@ -1305,9 +1436,11 @@ async function main() {
   );
   mapMeta.shops = shops;
 
-  const revGather = parseGatherCsv(data.revGatherCsv);
-  const revGatherBr = data.revGatherBr ? parseGatherCsv(data.revGatherBr) : { sources: new Map(), gather: {} };
-  const revGatherCustom = data.revGatherCustom ? parseGatherCsv(data.revGatherCustom) : { sources: new Map(), gather: {} };
+  const revGatherParsed = new Map();
+  for (const ch of activeRevChannels) {
+    const rec = revFetched.get(ch.slug);
+    revGatherParsed.set(ch.slug, rec.gatherCsv ? parseGatherCsv(rec.gatherCsv) : { sources: new Map(), gather: {} });
+  }
   const risGatherNormal = parseGatherCsv(data.risGatherNormal);
   const risGatherCh4 = parseGatherCsv(data.risGatherCh4);
   const legGather = parseLegacyGatherJson(data.legGather);
@@ -1336,12 +1469,14 @@ async function main() {
     };
   };
 
-  const revGatherMaps = [["normal", revGather.sources]];
-  if (revGatherBr.sources.size > 0) revGatherMaps.push(["br", revGatherBr.sources]);
-  if (revGatherCustom.sources.size > 0) revGatherMaps.push(["custom", revGatherCustom.sources]);
-  const revShopMaps = [["normal", parseShopsJson(data.revShops, shopOwner)]];
-  if (data.revShopsBr) revShopMaps.push(["br", parseShopsJson(data.revShopsBr, shopOwner)]);
-  if (data.revShopsCustom) revShopMaps.push(["custom", parseShopsJson(data.revShopsCustom, shopOwner)]);
+  const revGatherMaps = [];
+  const revShopMaps = [];
+  for (const ch of activeRevChannels) {
+    const gp = revGatherParsed.get(ch.slug);
+    if (gp?.sources?.size > 0) revGatherMaps.push([ch.slug, gp.sources]);
+    const rec = revFetched.get(ch.slug);
+    if (rec?.shops) revShopMaps.push([ch.slug, parseShopsJson(rec.shops, shopOwner)]);
+  }
   const revSources = assembleServerSources("DDON Revival", "native", [
     collectDropsForServer(serversOut.revival),
     mergeVariantMaps(revGatherMaps),
@@ -1500,17 +1635,22 @@ async function main() {
     },
   };
 
-  const revMapGather = { normal: revGather.gather };
-  if (Object.keys(revGatherBr.gather).length > 0) revMapGather.br = revGatherBr.gather;
-  if (Object.keys(revGatherCustom.gather).length > 0) revMapGather.custom = revGatherCustom.gather;
+  const revMapVariants = {};
+  const revMapGather = {};
+  for (const ch of activeRevChannels) {
+    const rec = revFetched.get(ch.slug);
+    revMapVariants[ch.slug] = packMapSpawns(rec.spawn, revVariants[ch.slug].spots);
+    const gp = revGatherParsed.get(ch.slug);
+    if (gp && Object.keys(gp.gather).length > 0) revMapGather[ch.slug] = gp.gather;
+  }
+  const autoParallelMaps = await detectRevivalParallelMaps(mapMeta, revMapVariants, data.stageNames, zhDict, fetchOpts);
+  if (autoParallelMaps.length) {
+    console.log(`[sync] Auto-detected Revival parallel maps: ${autoParallelMaps.join(", ")}`);
+  }
   const mapSpawns = {
     servers: {
       revival: {
-        variants: {
-          normal: packMapSpawns(data.revSpawnNormal, revVariants.normal.spots),
-          br: packMapSpawns(data.revSpawnBr, revVariants.br.spots),
-          custom: packMapSpawns(data.revSpawnCustom, revVariants.custom.spots),
-        },
+        variants: revMapVariants,
         gather: revMapGather,
       },
       rising: {

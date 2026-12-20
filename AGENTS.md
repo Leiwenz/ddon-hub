@@ -13,9 +13,9 @@
 - `scripts/sync-data.mjs` + `scripts/lib/sources.mjs`：自包含三服实时数据同步管线（默认每次直连拉最新，绝不使用永久 `%TEMP%` 缓存；支持 `--cache-dir` 仅限本地调试）。
 - `data/zh-dict.json` 保存从 GitHub 实时重建的 `enemy`、`spot`、`stage`、`item`、`npc`、`skill`（含 `custom_skill_name_*` / `normal_skill_name_*` / `ability_name` 共 843 条）和术语快照。`data/zh-quests.json` 保存任务、布告栏标题及额外装备和 NPC 译文。两份快照均随每日同步更新，可供翻译上游超时后继续构建。
 - `build/make-web.js` 重建 `dist/site/`，复制 `web/`，解码两个 PNG 并输出十个 JSON。 `meta.json` 含字典、服务器元信息及 `phase2Counts`。三份 `server-*.json` 各自包含该服完整变体、物品来源、地图刷点和采集。共享包为 `map-meta.json`、`craft.json`、`skills.json`、`equipment.json`、`quests.json` 和 `builder.json`。
-- `build/web-check.js` 校验 13 个 ES Modules、Worker 的 8 条路由（含 `/api/build` 短链与 `/api/gallery` 配装广场）、10 个 JSON 与所有静态文件的 15 MiB 上限，以及三服隔离、配方、坐标和本机路径限制。图鉴校验包括 `meta.phase2Counts`、装备星级和至少 95% 大图标覆盖、11 职业图标、任务汉化、NPC、奖励池、本服数据及配装器分包完整性（`builder.json` 至少 900 枚武器纹章、280 枚防具纹章、350 条带 Cost 能力、11 职业自定义技能均 ≥ 6 条）。
-- `worker/index.js` 代理三服状态、公告、`/api/legacy-boardquests`、`/api/map-asset/*`、配装短链 `POST /api/build` + `GET /api/build/:id` 以及线上配装广场 `GET/POST /api/gallery` + `GET/PUT/DELETE /api/gallery/:server/:id`（依赖 Cloudflare KV 绑定 `BUILDS` → `ddon-hub-builds`，已在 `wrangler.jsonc` 配置；广场采用每条独立 `pub:<server>:<id>` KV 记录 + `metadata`，仅保存原作者 `editToken` 的 SHA-256 哈希，更新/下架强校验恒定时间比对，并支持站长 `env.ADMIN_KEY` 下架兜底）。布告栏的上游 GET 在边缘缓存 60 秒，浏览器响应使用 CORS 和 `no-store`。地图底图、刷点、装备大图标与小图标、职业图标及短链读取缓存 24 小时，地图资源可回退到 GitHub Raw。
-- `.github/workflows/sync-servers.yml`：每日 UTC 04:00（北京时间 12:00）+ 手动触发自动运行 `npm run update`，仅在数据有变更且校验全过时自动 `git pull --rebase --autostash` 并提交推送（触发 Cloudflare Workers Builds 自动部署）。
+- `build/web-check.js` 校验 13 个 ES Modules、Worker 的 10 条路由（含 `/api/build`、`/api/gallery`、`/api/metrics/ping`、`/api/admin/stats`）、10 个 JSON 与所有静态文件的 15 MiB 上限，以及三服隔离、配方、坐标和本机路径限制。图鉴校验包括 `meta.phase2Counts`、装备星级和至少 95% 大图标覆盖、11 职业图标、任务汉化、NPC、奖励池、本服数据及配装器分包完整性（`builder.json` 至少 900 枚武器纹章、280 枚防具纹章、350 条带 Cost 能力、11 职业自定义技能均 ≥ 6 条）。
+- `worker/index.js` 代理三服状态、公告（含 Revival `card.js` 与活动起止时间）、`/api/legacy-boardquests`、`/api/map-asset/*`、配装短链 `/api/build`、线上配装广场 `/api/gallery`（`?view=1` 计数查看数 `v`），以及静默访客上报 `POST /api/metrics/ping`（返回 204）与仅站长可见的统计接口 `GET /api/admin/stats`（强制 `X-Admin-Key === env.ADMIN_KEY`，前端隐藏路由 `#/admin` 不放公开入口）。
+- `.github/workflows/sync-servers.yml`：每 4 小时（`0 */4 * * *`）+ 手动触发自动运行 `npm run update`，同步脚本动态读取 Revival `js/v2.js` 的 `SPAWN_CHANNELS` 并自动坐标指纹探测未知平行大陆地图；仅在数据有变更且校验全过时自动提交推送。
 
 ## 三服真实数据源矩阵（已实测可用）
 1. **DDON Revival** (`https://live.ddon.org/datas/`):

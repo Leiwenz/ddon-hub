@@ -37,10 +37,11 @@ DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online（Dragon's Dogma Online�
 * **52 字符真短链与压缩兜底**：
   * 借助 Cloudflare Workers KV（绑定 `BUILDS`），点击「🔗 复制分享链接」自动生成约 **52 字符** 的 `?id=<8位短码>` 短链；
   * 未绑定 KV 或离线时无缝降级为紧凑 v2 + `deflate-raw` 压缩链接 `?b=z....`（体积缩减约 65%），并 100% 向后兼容既有 `?b=eyJ...` 长链接与 `localStorage` 本地多方案（支持改名）。
-* **🌐 线上配装广场与原作者防篡改**：
+* **🌐 线上配装广场、查看数与原作者防篡改**：
   * 无需注册登录，点击「☁️ 发布到广场」即可将配装发布至对应服务器广场，系统自动返回专属 32 位 **作者管理密钥（`editToken`）**；
+  * 每套配装支持 **查看次数统计（`👁️`）与「浏览最多」排序**（单会话去重防刷）；
   * 云端 KV 仅保存密钥的 `SHA-256` 哈希（恒定时间校验），**其他玩家只能只读查看或另存为自己的新方案，绝无法修改或删除他人发布的方案**；
-  * 原作者在本机自动拥有「同步更新 / 下架」权限，换设备或清缓存后可通过「我是作者（认领）」输入密钥恢复管理权限；支持按职业、平均 IR、关键词筛选及「仅看我的发布」。
+  * 原作者在本机自动拥有「同步更新 / 下架」权限，换设备或清缓存后可通过「我是作者（认领）」输入密钥恢复管理权限；支持按职业、平均 IR、浏览量、关键词筛选及「仅看我的发布」。
 
 ## 武器、防具与任务图鉴
 
@@ -87,14 +88,14 @@ npm run check        # 静态资源、模块语法、Worker 路由和数据契�
 
 - `web/` 提供首页、服务器总览、互动地图、图鉴和配装器。13 个原生 ES Modules 处理哈希路由与按需加载，服务器顺序为 DDON Revival → DDO Rising → LegacyDDON。
 - `build/make-web.js` 复制静态资源并输出十个 JSON：`meta.json`、`server-revival.json`、`server-rising.json`、`server-legacy.json`、`map-meta.json`、`craft.json`、`skills.json`、`equipment.json`、`quests.json`、`builder.json`。
-- `build/web-check.js` 检查 13 个前端模块、8 条 Worker 路由（含 `/api/build` 与 `/api/gallery`）、三服数据隔离、四处入口坐标基准及十个 JSON 分包。校验五类词库、术语及简繁搜索、装备大图标至少 95% 覆盖、11 职业图标、任务汉化、配装器纹章/能力/技能完整性和 Legacy 地图关联。每个静态文件须小于 15 MiB，任务分包须小于 3.5 MiB。
+- `build/web-check.js` 检查 13 个前端模块、10 条 Worker 路由（含 `/api/build`、`/api/gallery`、`/api/metrics/ping` 与 `/api/admin/stats`）、三服数据隔离、四处入口坐标基准及十个 JSON 分包。校验五类词库、术语及简繁搜索、装备大图标至少 95% 覆盖、11 职业图标、任务汉化、配装器纹章/能力/技能完整性和 Legacy 地图关联。每个静态文件须小于 15 MiB，任务分包须小于 3.5 MiB。
 - `src/servers/map-meta.json` 保存地图分区、舞台映射、入口及采集点坐标。`src/servers/map-spawns.json` 保存每服的 `variants[vk].spawns` 和 `gather`。地图底图、装备与职业图标和刷点坐标从 `/api/map-asset/*` 读取并在边缘缓存 24 小时，客户端可回退到 GitHub Raw。
 
 ## 自动同步与部署
 
-* **GitHub Actions**：`.github/workflows/sync-servers.yml` 每天 UTC 04:00（北京时间 12:00）自动运行 `npm run update`，也可在 GitHub Actions 页面手动触发。仅当数据有变化且全部校验通过时才会自动提交。
-* **Cloudflare Workers Builds**：仓库根目录 `wrangler.jsonc` 指向 `./dist/site`、`worker/index.js` 以及 KV 绑定 `BUILDS`（`ddon-hub-builds`，用于配装短链与配装广场）。静态资源优先，Worker 处理三服状态、公告、地图资源、`/api/legacy-boardquests`、`/api/build` 与 `/api/gallery`。提交推送后由 Cloudflare 自动发布（Build command 留空，Deploy command 为 `npx wrangler deploy`）。
-* *可选*：如需站长下架广场违规方案，可在 Cloudflare Worker 后台 Settings → Variables and Secrets 添加名为 `ADMIN_KEY` 的 Secret（勿写入代码仓库）。
+* **GitHub Actions**：`.github/workflows/sync-servers.yml` 每 4 小时（`0 */4 * * *`）自动运行 `npm run update`（动态探测 Revival 活跃频道与未知平行大陆地图），也可在 GitHub Actions 页面手动触发。仅当数据有变化且全部校验通过时才会自动提交。
+* **Cloudflare Workers Builds**：仓库根目录 `wrangler.jsonc` 指向 `./dist/site`、`worker/index.js` 以及 KV 绑定 `BUILDS`（`ddon-hub-builds`，用于配装短链、配装广场与访问统计）。静态资源优先，Worker 处理三服状态、公告、地图资源、`/api/legacy-boardquests`、`/api/build`、`/api/gallery`、`/api/metrics/ping` 与 `/api/admin/stats`。提交推送后由 Cloudflare 自动发布（Build command 留空，Deploy command 为 `npx wrangler deploy`）。
+* *站长管理*：在 Cloudflare Worker 后台 `Settings → Variables and Secrets` 配置 Secret `ADMIN_KEY` 后，即可通过隐藏路径 `#/admin` 查看仅站长可见的全站 PV/UV、实时在线人数及管理广场违规方案（勿写入代码仓库）。
 
 ## 版权与声明
 
