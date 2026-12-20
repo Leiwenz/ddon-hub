@@ -3,7 +3,6 @@
 DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online（Dragon's Dogma Online）三大私服的实时状态、公告、互动地图、装备与任务图鉴、合成强化、职业技能表以及 **角色配装器与线上配装广场**。本站部署于 Cloudflare Workers。
 
 - 🌐 线上地址：**[https://ddon-hub.com](https://ddon-hub.com)**（备用：[https://ddon-hub.3605369480.workers.dev](https://ddon-hub.3605369480.workers.dev)）
-- 📦 GitHub 开源仓库：**[https://github.com/Leiwenz/ddon-hub](https://github.com/Leiwenz/ddon-hub)**
 - 💬 Q群：**`671957073`**
 
 ## 三服独立数据源
