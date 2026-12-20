@@ -95,11 +95,14 @@ export async function renderHub(root, meta, serverKey, navigate) {
           title: "虛空雷斯塔尼亞（Void Lestania）· Revival 專屬終局地圖",
           badge: `${voidSt.spots} 刷怪点 · Lv.${voidSt.minLv}~${voidSt.maxLv}`,
           accent: "warn",
-          desc: "Revival 原创终局平行世界地图（普通频道舞台 #4697），复用雷斯塔尼亚大陆坐标，包含 42 张专属虚空掉落表（虛空結晶 / 高濃度虛空結晶及 20% 高阶素材）。",
+          desc: "Revival 原创终局平行世界地图（普通频道舞台 #4697），复用雷斯塔尼亚大陆坐标，包含 42 张专属虚空掉落表。掉落的虛空結晶 / 高濃度虛空結晶可在制作室直接合成 13 把虛空（遺物）武器。",
           stages: [voidSt],
           totalStages: 1,
           maxVisible: 1,
-          extraLink: { label: "💎 查虛空結晶掉落", href: buildHash("/s/revival/materials", { q: "虛空結晶" }) },
+          extraLinks: [
+            { label: "💎 查虛空結晶掉落", href: buildHash("/s/revival/materials", { q: "虛空結晶" }) },
+            { label: "⚔️ 查虛空武器配方", href: buildHash("/s/revival/craft", { q: "虛空" }) },
+          ],
         });
       }
       if (srvVars.br) {
@@ -208,6 +211,7 @@ export async function renderHub(root, meta, serverKey, navigate) {
                   <a class="chip" href="${esc(buildHash(`/s/${serverKey}/enemies`, { variant: g.vkey }))}">👹 本频道敌人</a>
                   <a class="chip" href="${esc(buildHash(`/s/${serverKey}/materials`, { variant: g.vkey, kind: "drop" }))}">🧪 本频道掉落</a>
                   ${g.extraLink ? `<a class="chip" href="${esc(g.extraLink.href)}">${esc(g.extraLink.label)}</a>` : ""}
+                  ${(g.extraLinks || []).map((lk) => `<a class="chip" href="${esc(lk.href)}">${esc(lk.label)}</a>`).join("")}
                 </div>
               </section>`;
           })
@@ -387,6 +391,7 @@ export async function renderHub(root, meta, serverKey, navigate) {
   });
 
   const itemIds = Object.keys(pack.itemSources?.items || {});
+  const itemIdSet = new Set(itemIds);
   const itemIdx = itemIds.map((iid) => {
     const it = itemDisplay(meta, craft, iid);
     return {
@@ -396,6 +401,26 @@ export async function renderHub(root, meta, serverKey, navigate) {
       hay: foldText(`${iid} ${it.zh} ${it.ja} ${it.en}`, meta.charMap),
     };
   });
+  const WEAPON_CRAFT_CATS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 28]);
+  const activeCraft =
+    serverKey === "legacy" && Array.isArray(craft.legacyCraft) && craft.legacyCraft.length > 0
+      ? craft.legacyCraft
+      : craft.craft || [];
+  const craftOnlySeen = new Set();
+  const craftOnlyIdx = [];
+  for (const r of activeCraft) {
+    const id = String(r.id);
+    if (itemIdSet.has(id) || craftOnlySeen.has(id)) continue;
+    craftOnlySeen.add(id);
+    const it = itemDisplay(meta, craft, id);
+    const isVoid = /void|虛空|虚空/i.test(`${it.label} ${it.en}`);
+    craftOnlyIdx.push({
+      id,
+      c: Number(r.c),
+      label: it.label,
+      hay: foldText(`${id} ${it.zh} ${it.ja} ${it.en} ${isVoid ? "遗物 relic" : ""}`, meta.charMap),
+    });
+  }
   const placeIdx = Object.entries(meta.stages).map(([stage, { zh, ja, en }]) => ({
     label: `📍 ${zh || ja || en || stage}`, href: buildHash(`/s/${serverKey}/map`, { stage }),
     hay: foldText([stage, zh, ja, en].join(" "), meta.charMap),
@@ -450,6 +475,21 @@ export async function renderHub(root, meta, serverKey, navigate) {
         return [
           gear.filter(({ item }) => item.kind === "weapon"),
           gear.filter(({ item }) => item.kind === "armor"),
+          craftOnlyIdx
+            .filter(({ id }) => !equipment.byId.has(id))
+            .map((r) => ({
+              label:
+                serverKey === "revival" && WEAPON_CRAFT_CATS.has(r.c)
+                  ? `⚔️ ${r.label} · 制作`
+                  : `⚒️ ${r.label} · 合成`,
+              href:
+                serverKey === "revival" && WEAPON_CRAFT_CATS.has(r.c)
+                  ? buildHash(`/s/${serverKey}/weapons`, { q: r.label, open: r.id })
+                  : buildHash(`/s/${serverKey}/craft`, { q: r.label, open: r.id }),
+              ids: new Set([r.id]),
+              hay: r.hay,
+              limit: 16,
+            })),
           customQuests,
           quests.quests.map((quest) => ({
             label: `📜 ${quest.nameZh || quest.name} · ${quest.groupLabel}`, href: questHash(serverKey, quest),
@@ -465,7 +505,7 @@ export async function renderHub(root, meta, serverKey, navigate) {
       const index = await phase2Index;
       if (version !== searchVersion || !root.isConnected) return;
       const catalogueHits = index.flatMap((group) => group.filter(({ hay }) => hay.includes(q))
-        .sort((a, b) => Number(b.ids.has(q)) - Number(a.ids.has(q))).slice(0, 8)
+        .sort((a, b) => Number(b.ids.has(q)) - Number(a.ids.has(q))).slice(0, group[0]?.limit || 8)
         .map(({ item, href, ids, label }) => ({
           label, href: item ? equipmentHash(serverKey, item, ids.has(q) ? q : item.id) : href,
         })));

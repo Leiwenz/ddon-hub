@@ -5,6 +5,21 @@ import {
 } from "./store.js";
 
 const SOURCE_LABELS = { drop: "掉落", shop: "商店", exchange: "兑换", gather: "采集" };
+const CRAFT_WEAPON_MAP = {
+  1: { cat: "sword", slot: "main", jobs: ["fighter"] },
+  2: { cat: "shield", slot: "sub", jobs: ["fighter"] },
+  3: { cat: "bow", slot: "main", jobs: ["hunter"] },
+  4: { cat: "staff", slot: "main", jobs: ["priest"] },
+  5: { cat: "greatshield", slot: "main", jobs: ["shield_sage"] },
+  6: { cat: "rod", slot: "sub", jobs: ["shield_sage"] },
+  7: { cat: "dagger", slot: "main", jobs: ["seeker"] },
+  8: { cat: "archistaff", slot: "main", jobs: ["sorcerer"] },
+  9: { cat: "magic_bow", slot: "main", jobs: ["element_archer"] },
+  10: { cat: "greatsword", slot: "main", jobs: ["warrior"] },
+  11: { cat: "gauntlet", slot: "main", jobs: ["alchemist"] },
+  12: { cat: "lance", slot: "main", jobs: ["spirit_lancer"] },
+  28: { cat: "magic_sword", slot: "main", jobs: ["high_scepter"] },
+};
 const ELEMENTS = { None: "无", Fire: "火", Ice: "冰", Thunder: "雷", Holy: "圣", Dark: "暗" };
 const PHYSICAL = { Slash: "斩击", Strike: "打击", Pierce: "突刺" };
 const LEGACY_STATS = { ir: "IR", atk: "物攻", matk: "魔攻", def: "物防", mdef: "魔防", w: "重量" };
@@ -35,7 +50,13 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
     return ordered[0] || defaultVar || "";
   };
   const activeCraft = serverKey === "legacy" && craft.legacyCraft?.length ? craft.legacyCraft : craft.craft;
-  const products = new Set(activeCraft.map((row) => row.id));
+  const craftByProduct = new Map();
+  for (const row of activeCraft) {
+    const pid = String(row.id);
+    if (!craftByProduct.has(pid)) craftByProduct.set(pid, []);
+    craftByProduct.get(pid).push(row);
+  }
+  const products = new Set(craftByProduct.keys());
   const upgrades = new Set(craft.gradeup.flatMap(({ f, t }) => [f, t]));
   const records = pack.itemSources.items;
   const entries = equipment.items.filter((item) => item.kind === kind).map((item) => {
@@ -50,6 +71,38 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
       top: { ir: max("ir"), lv: max("lv"), first: max(statKeys[0]), second: max(statKeys[1]) },
     };
   });
+  if (weapon && serverKey === "revival") {
+    const seenCraftWeapons = new Set();
+    for (const row of activeCraft) {
+      const id = String(row.id);
+      const spec = CRAFT_WEAPON_MAP[row.c];
+      if (!spec || equipment.byId.has(id) || seenCraftWeapons.has(id)) continue;
+      seenCraftWeapons.add(id);
+      const disp = itemDisplay(meta, craft, id);
+      const isVoid = /void|虛空|虚空/i.test(`${disp.label} ${disp.en}`);
+      const item = {
+        id,
+        kind: "weapon",
+        slot: spec.slot,
+        cat: spec.cat,
+        jobs: spec.jobs,
+        genders: [],
+        tiers: [],
+        ir: null,
+        craftOnly: true,
+        isVoid,
+      };
+      entries.push({
+        item,
+        sources: [],
+        madeId: id,
+        upgradeId: undefined,
+        names: { label: disp.label, sub: [disp.jaLabel, disp.en].filter(Boolean).join(" / "), zh: disp.zh, ja: disp.ja, en: disp.en },
+        hay: foldText([id, disp.label, disp.zh, disp.ja, disp.en, isVoid ? "遗物 relic" : ""].join(" "), meta.charMap),
+        top: { ir: -1, lv: -1, first: -1, second: -1 },
+      });
+    }
+  }
   const categoryKey = weapon ? "cat" : "slot";
   const labels = weapon ? catLabels : slotLabels;
   const options = Object.entries(labels).filter(([key]) => weapon
@@ -159,25 +212,28 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
       }
       return matches.length ? `<h4>${label}（${matches.length}）</h4><ul class="catalogueSources">${matches.map((source) => sourceHtml(source, dropSpots)).join("")}</ul>` : "";
     }).join("");
+    const craftRecipes = madeId ? craftByProduct.get(String(madeId)) || [] : [];
+    const craftHtml = craftRecipes.length
+      ? `<h4>制作室配方（${craftRecipes.length}）</h4><ul class="catalogueSources">${craftRecipes.map((rc) => {
+          const matChips = (rc.m || []).map(([mid, qty]) => {
+            const md = itemDisplay(meta, craft, mid);
+            return `<a class="chip" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: md.label, open: mid }))}">${esc(md.label)} <b>×${esc(qty)}</b></a>`;
+          }).join(" ");
+          const metaParts = [
+            rc.cost != null ? `${rc.cost.toLocaleString()} G` : "",
+            rc.t != null ? `耗时 ${rc.t}s` : "",
+            rc.r != null ? `制作等级 Lv.${rc.r}` : "",
+          ].filter(Boolean).join(" · ");
+          return `<li><div class="chipRow" style="margin:0">${matChips || "无材料"}${metaParts ? `<small style="margin-left:6px">${esc(metaParts)}</small>` : ""}</div></li>`;
+        }).join("")}</ul>`
+      : "";
     const recipe = (text, id, tab) => id
       ? `<a class="chip" href="${esc(buildHash(`/s/${serverKey}/craft`, { open: id, tab }))}">${text}</a>` : "";
     const showLegacy = serverKey === "legacy" && item.tiers.some((tier) => tier.legacy);
     const gender = item.genders.map((value) => ({ Male: "男", Female: "女" })[value] || value).join(" / ");
-    return `<div class="detailBox catalogueDetail">
-      <div class="detailHeadBar">
-        <div class="iconLabel">${equipIconHtml(item, 48)}<span><b>${esc(names.label)}</b><span class="cardSub catalogueSub">${esc(names.sub)}</span></span></div>
-        ${jobBadges(item)}
-      </div>
-      <div class="chipRow catalogueFacts">
-        <span class="tag">${esc(slotLabels[item.slot])} · ${esc(catLabels[item.cat])}</span>
-        ${gender ? `<span class="tag">性别 ${esc(gender)}</span>` : ""}
-        ${item.ele ? `<span class="tag">属性 ${esc(ELEMENTS[item.ele] || item.ele)}</span>` : ""}
-        ${item.phys ? `<span class="tag">${esc(PHYSICAL[item.phys] || item.phys)}</span>` : ""}
-        <span class="tag">售价 ${esc(item.sell ?? "—")}</span>
-        ${item.bazaar == null ? "" : `<span class="tag">集市${item.bazaar ? "可交易" : "不可交易"}</span>`}
-        <span class="tag">${item.legacyOnly ? "LegacyDDON 属性" : "ddon-reference 属性"}</span>
-      </div>
-      <h3>星级属性</h3>
+    const statsSection = item.craftOnly
+      ? `<div class="note" style="margin:8px 0">此武器为 <b>DDON Revival 专属制作武器</b>${item.isVoid ? "（虚空 / 遗物系列）" : ""}，公开装备表暂未收录基础面板数值，且没有传统 1★～4★ 强化链。制作后通过游戏内 <b>遗物菜单（Relic Menu）</b> 提升等级并自选强化属性。</div>`
+      : `<h3>星级属性</h3>
       <table class="catalogueStats gearStats"><thead><tr>
         <th>ID</th><th>星级</th><th>IR</th><th>等级</th><th>${statNames[0]}</th><th>${statNames[1]}</th><th>重量</th><th>紋章槽</th><th>额外参数</th>
       </tr></thead><tbody>${item.tiers.map((tier) => {
@@ -185,11 +241,27 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
         const values = [tier.id, starLabel(tier.q), tier.ir, tier.lv, tier[statKeys[0]], tier[statKeys[1]], tier.w, tier.crest];
         return `<tr${requestedId === tier.id ? ' class="on"' : ""}>${values.map((value) => `<td>${esc(value ?? "—")}</td>`).join("")}
           <td><div class="chipRow">${params || "—"}</div></td></tr>`;
-      }).join("")}</tbody></table>
+      }).join("")}</tbody></table>`;
+    return `<div class="detailBox catalogueDetail">
+      <div class="detailHeadBar">
+        <div class="iconLabel">${item.craftOnly ? "" : equipIconHtml(item, 48)}<span><b>${esc(names.label)}</b><span class="cardSub catalogueSub">${esc(names.sub)}</span></span></div>
+        ${jobBadges(item)}
+      </div>
+      <div class="chipRow catalogueFacts">
+        <span class="tag">${esc(slotLabels[item.slot])} · ${esc(catLabels[item.cat])}</span>
+        ${gender ? `<span class="tag">性别 ${esc(gender)}</span>` : ""}
+        ${item.ele ? `<span class="tag">属性 ${esc(ELEMENTS[item.ele] || item.ele)}</span>` : ""}
+        ${item.phys ? `<span class="tag">${esc(PHYSICAL[item.phys] || item.phys)}</span>` : ""}
+        ${item.craftOnly ? `<span class="tag accent">Revival 专属制作</span>` : `<span class="tag">售价 ${esc(item.sell ?? "—")}</span>`}
+        ${item.bazaar == null ? "" : `<span class="tag">集市${item.bazaar ? "可交易" : "不可交易"}</span>`}
+        <span class="tag">${item.craftOnly ? "Revival Wiki 合成表" : item.legacyOnly ? "LegacyDDON 属性" : "ddon-reference 属性"}</span>
+      </div>
+      ${statsSection}
       ${showLegacy ? `<h3>LegacyDDON 属性差异</h3><ul>${item.tiers.filter((tier) => tier.legacy).map((tier) =>
         `<li>${starLabel(tier.q)} · ${tier.id} · ${Object.entries(tier.legacy).map(([key, value]) => `${LEGACY_STATS[key]} ${esc(value)}`).join(" / ")}</li>`).join("")}</ul>` : ""}
       <h3>本服获取来源</h3>
-      ${groups || '<p class="cardSub">本服未收录商店、兑换、掉落或采集来源。</p>'}
+      ${groups}${craftHtml}
+      ${!groups && !craftHtml ? '<p class="cardSub">本服未收录商店、兑换、掉落、采集或制作来源。</p>' : ""}
       <div class="chipRow">
         ${recipe(serverKey === "rising" ? "制作 · Revival 参考" : "制作配方", madeId, "craft")}
         ${recipe(serverKey === "revival" ? "强化配方" : "强化 · Revival 参考", upgradeId, "gradeup")}
@@ -200,13 +272,26 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
   const form = root.querySelector("form");
   const requestedId = query.get("open") || "";
   const selected = equipment.byId.get(requestedId);
+  const selectedCraft = !selected ? entries.find((e) => e.item.id === requestedId) : null;
   const show = bindCatalogueTable(root, {
     columns: 7, detailHtml, keyOf: ({ item }) => item.id, emptyLabel: "没有匹配的装备",
     rowHtml({ item, names, sources, madeId, upgradeId, top }, open) {
       const tagNames = [...new Set(sources.map((source) => SOURCE_LABELS[source.k]).filter(Boolean))];
       if (madeId) tagNames.push(serverKey === "rising" ? "制作参考" : "制作");
       if (upgradeId) tagNames.push(serverKey === "revival" ? "强化" : "强化参考");
+      if (item.craftOnly) tagNames.push("Revival 专属");
       const jobs = item.jobs.length === Object.keys(jobLabels).length ? "全职业" : item.jobs.map((job) => jobLabels[job]).join(" / ");
+      if (item.craftOnly) {
+        const rc = (craftByProduct.get(item.id) || [])[0];
+        return `<td><div class="iconLabel"><span>
+            <button type="button" class="catalogueToggle" data-catalogue-toggle aria-expanded="${open}">${esc(names.label)}</button>
+            ${names.sub ? `<small>${esc(names.sub)}</small>` : ""}</span></div></td>
+          <td><b>${esc(catLabels[item.cat])}</b><small>${esc(jobs || "职业未注明")}</small>${jobBadges(item)}</td>
+          <td><span class="tag">${item.isVoid ? "遗物成长" : "自定义"}</span></td><td>Lv.${esc(rc?.r ?? 1)}</td>
+          <td><div>—</div><div>—</div></td>
+          <td>${item.isVoid ? "遗物菜单" : "—"}</td>
+          <td><div class="chipRow">${tagNames.map((label) => `<span class="tag">${label}</span>`).join("") || "—"}</div></td>`;
+      }
       return `<td><div class="iconLabel">${equipIconHtml(item)}<span>
           <button type="button" class="catalogueToggle" data-catalogue-toggle aria-expanded="${open}">${esc(names.label)}</button>
           ${names.sub ? `<small>${esc(names.sub)}</small>` : ""}</span></div></td>
@@ -221,18 +306,22 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
   function filter(open = "") {
     const { q, job, category, irMin, irMax, lvMin, lvMax, sort } = Object.fromEntries(new FormData(form));
     const term = foldText(q.trim(), meta.charMap);
+    const hasRange = Boolean(irMin || irMax || lvMin || lvMax);
     const matching = entries.filter(({ item, hay }) => item.id === open || (
       (!term || hay.includes(term)) && (!job || item.jobs.includes(job)) &&
       (!category || item[categoryKey] === category) &&
-      item.tiers.some((tier) => inCatalogueRange(tier.ir, irMin, irMax) && inCatalogueRange(tier.lv, lvMin, lvMax))
+      (item.craftOnly ? !hasRange : item.tiers.some((tier) => inCatalogueRange(tier.ir, irMin, irMax) && inCatalogueRange(tier.lv, lvMin, lvMax)))
     ));
     const sortKey = { irDesc: "ir", irAsc: "ir", first: "first", second: "second", lv: "lv" }[sort];
     const dir = sort === "irAsc" ? 1 : -1;
-    matching.sort((a, b) => dir * (a.top[sortKey] - b.top[sortKey]) || b.item.ir - a.item.ir || Number(a.item.id) - Number(b.item.id));
+    matching.sort((a, b) => {
+      if (a.item.craftOnly !== b.item.craftOnly && sort === "irAsc") return Number(a.item.craftOnly) - Number(b.item.craftOnly);
+      return dir * (a.top[sortKey] - b.top[sortKey]) || (b.item.ir ?? -1) - (a.item.ir ?? -1) || Number(a.item.id) - Number(b.item.id);
+    });
     show(matching, open);
   }
   form.elements.q.value = query.get("q") || "";
   form.addEventListener("submit", (event) => event.preventDefault());
   form.addEventListener("input", () => filter());
-  filter(selected?.kind === kind ? selected.id : "");
+  filter(selected?.kind === kind ? selected.id : selectedCraft ? selectedCraft.item.id : "");
 }

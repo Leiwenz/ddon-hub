@@ -194,6 +194,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     const gradeRefTag = serverKey === "revival" ? "" : " ［Revival 参考］";
 
     const craftByItem = new Map();
+    const usedInCraftByItem = new Map();
     const gradeByItem = new Map();
     const allIds = new Set([...Object.keys(srvItems), ...exactDropsByItem.keys()]);
 
@@ -201,6 +202,14 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
       if (!craftByItem.has(r.id)) craftByItem.set(r.id, []);
       craftByItem.get(r.id).push(r);
       allIds.add(r.id);
+      for (const [mid, qty] of r.m || []) {
+        const mk = String(mid);
+        if (!usedInCraftByItem.has(mk)) usedInCraftByItem.set(mk, []);
+        const arr = usedInCraftByItem.get(mk);
+        if (!arr.some((x) => x.id === String(r.id))) {
+          arr.push({ id: String(r.id), c: Number(r.c), qty, cost: r.cost, n: r.n || 1 });
+        }
+      }
     }
     for (const r of craft.gradeup || []) {
       if (!gradeByItem.has(r.t)) gradeByItem.set(r.t, []);
@@ -280,6 +289,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         shopEntries: rec.shop,
         exchangeEntries: rec.exchange,
         craftEntries: rec.craft,
+        usedInCraft: usedInCraftByItem.get(iid) || [],
         gradeEntries: rec.gradeup,
         craftRefTag,
         gradeRefTag,
@@ -475,13 +485,31 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
       const chips = entry.craftEntries
         .map((rc) => {
           const mats = (rc.m || [])
-            .map((m) => `${itemDisplay(meta, craft, m[0]).label}×${m[1]}`)
-            .join(" + ");
-          return `<span class="chip">${esc(mats || "无材料")}（产出×${rc.n || 1}${rc.cost ? `，${rc.cost} ${walletLabel(1)}` : ""}）${esc(entry.craftRefTag)}</span>`;
+            .map((m) => {
+              const md = itemDisplay(meta, craft, m[0]);
+              return `<a class="chip" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: md.label, open: m[0] }))}">${esc(md.label)}×${esc(m[1])}</a>`;
+            })
+            .join(" ");
+          return `<div class="chipRow" style="margin:2px 0;align-items:center">${mats || `<span class="chip">无材料</span>`}<span class="cardSub">（产出×${rc.n || 1}${rc.cost ? `，${rc.cost} ${walletLabel(1)}` : ""}）${esc(entry.craftRefTag)}</span></div>`;
         })
         .join("");
       sections.push(
-        `<div class="itemSourceGroup"><span class="itemSourceKind">合成 (${entry.craftEntries.length})</span><span class="itemSourceList">${chips}</span></div>`
+        `<div class="itemSourceGroup"><span class="itemSourceKind">合成 (${entry.craftEntries.length})</span><span class="itemSourceList" style="flex-direction:column;align-items:flex-start">${chips}</span></div>`
+      );
+    }
+
+    if (entry.usedInCraft && entry.usedInCraft.length > 0) {
+      const sortedUses = [...entry.usedInCraft].sort((a, b) => Number(a.c) - Number(b.c) || Number(a.id) - Number(b.id));
+      const shownUses = sortedUses.slice(0, 40);
+      const chips = shownUses
+        .map((u) => {
+          const pd = itemDisplay(meta, craft, u.id);
+          return `<a class="chip" href="${esc(buildHash(`/s/${serverKey}/craft`, { q: pd.label, open: u.id }))}">${esc(pd.label)}（需×${esc(u.qty)}）</a>`;
+        })
+        .join("");
+      const moreNote = sortedUses.length > shownUses.length ? `<span class="cardSub">仅展示前 ${shownUses.length} / ${sortedUses.length} 项</span>` : "";
+      sections.push(
+        `<div class="itemSourceGroup"><span class="itemSourceKind">用途：可合成 (${sortedUses.length})</span><span class="itemSourceList">${chips}${moreNote}</span></div>`
       );
     }
 
