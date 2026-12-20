@@ -1657,3 +1657,99 @@ td.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color
 .ddonRenameBtn:hover { background: rgba(255, 255, 255, .06); }
 .ddonRenameIcon { font-size: 11px; opacity: .65; }
 .ddonRenameBtn:hover .ddonRenameIcon { opacity: 1; }
+
+/* Online Build Gallery & Author Protection Banner */
+.ddonPubBanner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  border: 1px solid #2e4a3d;
+  background: #13201b;
+  color: #cbead9;
+}
+.ddonPubBanner.readonly {
+  border-color: #5c4b2c;
+  background: #201b12;
+  color: #f3d296;
+}
+.ddonPubBanner button {
+  padding: 3px 9px;
+  font-size: 11.5px;
+}
+.ddonGalleryBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ddonGalleryBar select, .ddonGalleryBar input.searchInput {
+  padding: 5px 9px;
+  font-size: 12.5px;
+}
+.ddonGalleryGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+}
+.ddonGalleryCard {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 14px;
+  background: #141820;
+  border: 1px solid #2b3140;
+  border-radius: 10px;
+  transition: border-color .15s;
+}
+.ddonGalleryCard:hover { border-color: #d4af63; }
+.ddonGalleryCard.mine { border-color: #2f5b46; background: linear-gradient(180deg, #15201b, #141820); }
+.ddonGalleryHead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ddonGalleryTitle { font-size: 14.5px; font-weight: 700; color: #f6f2e8; word-break: break-word; }
+.ddonGalleryMeta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--dim); }
+.ddonGalleryMeta b { color: var(--fg); }
+.ddonGalleryStats { display: flex; flex-wrap: wrap; gap: 5px; }
+.ddonGalleryNote {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #cdd3de;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #0f1218;
+  border: 1px solid #232836;
+  word-break: break-word;
+}
+.ddonGalleryActions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 4px; }
+
+/* Global Site Footer & QQ Group Copy Button */
+.siteFooter {
+  max-width: var(--content-width, 1320px);
+  margin: 22px auto 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.siteFooter a { color: #d4af63; text-decoration: none; }
+.siteFooter a:hover { text-decoration: underline; }
+.qqCopyBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  font-size: 12px;
+  border-radius: 99px;
+  border: 1px solid rgba(212, 175, 99, .45);
+  background: rgba(212, 175, 99, .1);
+  color: #f4d68c;
+  cursor: pointer;
+}
+.qqCopyBtn:hover { border-color: #d4af63; background: rgba(212, 175, 99, .18); }

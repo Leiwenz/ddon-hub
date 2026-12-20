@@ -1,8 +1,10 @@
 # DDON 资料站（网页版）
 
-DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online 三大私服的实时状态、公告、互动地图、装备与任务图鉴、合成强化和职业技能。本站部署于 Cloudflare Workers。
+DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online（Dragon's Dogma Online）三大私服的实时状态、公告、互动地图、装备与任务图鉴、合成强化、职业技能表以及 **角色配装器与线上配装广场**。本站部署于 Cloudflare Workers。
 
-线上地址：**[https://ddon-hub.com](https://ddon-hub.com)**（备用：[https://ddon-hub.3605369480.workers.dev](https://ddon-hub.3605369480.workers.dev)）
+- 🌐 线上地址：**[https://ddon-hub.com](https://ddon-hub.com)**（备用：[https://ddon-hub.3605369480.workers.dev](https://ddon-hub.3605369480.workers.dev)）
+- 📦 GitHub 开源仓库：**[https://github.com/Leiwenz/ddon-hub](https://github.com/Leiwenz/ddon-hub)**
+- 💬 玩家交流 QQ 群：**`671957073`**（欢迎进群交流配装、反馈 Bug 或一起刷本）
 
 ## 三服独立数据源
 
@@ -13,8 +15,33 @@ DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online 三大私服的实时状
 | **LegacyDDON** | `legacyddon.com/api/{enemyspawn,quest-spawns,caution-spawns}`（普通 / 任务怪 / 警戒怪） | `legacyddon.com/api/{gathering,shops,specialshops}` | **原生合成（2,371 条）** + 强化（Revival 参考） | Worker `/api/legacy`、`/api/news` |
 
 * **合成与强化分类**：28 个武器 / 防具 / 消耗品 / 加工素材 / 家具等中文分类名。
-* **地图坐标**：覆盖 237 个地点，整合 `edelarrow/ddo-map-viewer-normal-channels` 地图入口/地标/采集点、Legacy 任务/警戒怪坐标与游戏实测核对点。
-* **中文字典**从 GitHub 汉化提炼怪物、景点、舞台及区域、道具与装备、NPC，并同步工作台术语。页面保留正式汉化字形，搜索可识别简体、繁体和常用日文新字体。
+* **地图坐标**：覆盖 237 个地点、238 个拼接地下城（`pd_pieces` 分段投影），整合 `edelarrow/ddo-map-viewer-normal-channels` 地图入口/地标/采集点、Legacy 任务/警戒怪坐标与游戏实测核对点。
+* **中文字典**从 GitHub 汉化提炼怪物、景点、舞台及区域、道具与装备、NPC、技能，并同步工作台术语。页面保留正式汉化字形，搜索可识别简体、繁体和常用日文新字体。
+
+## 角色配装器与线上配装广场（`#/s/:server/builder`）
+
+完全对齐 DDON 游戏内界面布局的角色配装器，现已支持：
+
+* **14 槽纸娃娃与原版平均 IR**：
+  * `狀態·裝備 / 抗性和特性 / 技能·能力 / 獲取與配方 / 🌐 配裝廣場` 五页签；
+  * 严格按游戏原版规则计算平均 IR：仅取**左侧 8 格装备**（主武 / 頭部 / 胴體 / 腕部 / 腳部 / 內衣 / 內褲 / 披風）合计除以 `8` 并向下取整，不含副武器、首飾、提燈与徽章石。
+* **装备、品质扩槽与纹章系统**：
+  * 支持 **6 大核心部位（`main / sub / head / body / arms / legs`，含基础 0 槽头/腕/脚/副武）** 品质强化 `+1/+2/+3` 扩充纹章槽至上限 4 槽；
+  * 内置 **1,425 枚纹章**（武器纹章 `1,108` + 防具纹章 `317`），支持分槽检索与一键填满，`WEIGHT_DOWN_ELEMENT` 按单件百分比精确减重；
+  * 支持 **✨ 自訂裝備**（录入 Revival 虚空弯刀等私服/新增武器与防具，支持 `★★★★+` 极限金星、编辑回填与最多 5 条特攻/积蓄/属性词条）。
+* **徽章石、提灯与首饰固有能力**：
+  * 11 职业官方原版徽章石图标、**10 项游戏真实 EP 自选属性加点**（物攻 / 魔攻 / 擊飛 / 暴擊 / 疲勞 / 眩暈 / 耐久 / 生命治癒 / 最大體力 / 最大耐力，改值保焦不跳顶）与 4 槽蓝/红宝石镶嵌；
+  * **61 件官方首饰固有能力/紫色特效自动生效**（無上系 12 件蓝能力 + 極系列四天王 44 件紫特效 + 機動手環/祝福新手戒 5 件），并支持黑碎之燈 / 龍技之戒 / 黒咒首飾随机词条。
+* **自定义技能双面板与职业草稿暂存**：
+  * 左侧「自定義技能 主面板（4 槽）+ 次面板（4 槽）」共 8 槽，同面板自动去重、主次面板允许共存、支持一键 `⇅ 互換`；右侧 2×5 共 10 格能力矩阵 + 绿色 Cost 进度条 + 附带能力（不计 Cost）汇总；
+  * **切换职业自动暂存并清空当前面板，切回原职业自动完整恢复**（含 `+1/+2/+3`、纹章、词条与主次面板技能）。
+* **52 字符真短链与压缩兜底**：
+  * 借助 Cloudflare Workers KV（绑定 `BUILDS`），点击「🔗 复制分享链接」自动生成约 **52 字符** 的 `?id=<8位短码>` 短链；
+  * 未绑定 KV 或离线时无缝降级为紧凑 v2 + `deflate-raw` 压缩链接 `?b=z....`（体积缩减约 65%），并 100% 向后兼容既有 `?b=eyJ...` 长链接与 `localStorage` 本地多方案（支持改名）。
+* **🌐 线上配装广场与原作者防篡改**：
+  * 无需注册登录，点击「☁️ 发布到广场」即可将配装发布至对应服务器广场，系统自动返回专属 32 位 **作者管理密钥（`editToken`）**；
+  * 云端 KV 仅保存密钥的 `SHA-256` 哈希（恒定时间校验），**其他玩家只能只读查看或另存为自己的新方案，绝无法修改或删除他人发布的方案**；
+  * 原作者在本机自动拥有「同步更新 / 下架」权限，换设备或清缓存后可通过「我是作者（认领）」输入密钥恢复管理权限；支持按职业、平均 IR、关键词筛选及「仅看我的发布」。
 
 ## 武器、防具与任务图鉴
 
@@ -22,7 +49,7 @@ DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online 三大私服的实时状
 |---|---|---|
 | 武器图鉴 | `#/s/:server/weapons` | 主副武器，带游戏图标和职业徽章，支持职业、类别、IR、等级筛选 |
 | 防具与首饰 | `#/s/:server/armors` | 防具、内衬、披风、首饰与时装，带游戏图标，可查看纹章槽及抗性 |
-| 任务图鉴 | `#/s/:server/quests` | 默认显示本服专属页签，也可筛选全季 819 条主线、世界及个人任务 |
+| 任务图鉴 | `#/s/:server/quests` | 默认显示本服专属页签（含 Revival 官网活动与限时任务），也可筛选全季 819 条主线、世界及个人任务 |
 
 装备与任务档案从 [ddon-reference 的 master 归档](https://codeload.github.com/pacampbell/ddon-reference/tar.gz/refs/heads/master) 读取。装备按 `craft.starBase` 聚合，星级取源表实际属性。可选的 [LegacyDDON 物品接口](https://legacyddon.com/api/items) 提供物理类型、额外装备以及 Legacy 属性差异。在装备详情查看所选服的取得来源，地图链接使用已知位置。
 
@@ -30,13 +57,13 @@ DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online 三大私服的实时状
 
 | 专属页签 | 数据与交互 | 上游 |
 |---|---|---|
-| DDON Revival 布告栏配置 | 96 组生成规则，含等级、生成数量、区域指令、已公开的敌人和采集节点计数 | [LightQuests.json](https://live.ddon.org/datas/LightQuests.json) |
+| DDON Revival 活动与布告栏 | 官网活动卡片、专属限时/联动/自定义任务及 96 组布告栏生成规则 | [LightQuests.json](https://live.ddon.org/datas/LightQuests.json) |
 | DDO Rising 解锁 Flag | 按季筛选，保留原始 QuestNo、FlagNo 和舞台编号。精确 ID 匹配时链接任务，赛季匹配时链接主线章节 | [worldQuestFlags.json](https://raw.githubusercontent.com/edelarrow/ddo-map-viewer-normal-channels/main/resources/worldQuestFlags.json) |
 | LegacyDDON 实时布告栏 | 打开页签会查询当前轮换，可手动刷新。共享图鉴按任务 ID 和区域标记本服有坐标的世界任务怪 | [light-quests](https://legacyddon.com/rpc/light-quests) |
 
-五类词库和任务汉化均按 GMD 路径、读取序号及原文标识匹配。工作台批次补充异动和缺项，`gmd_supplement.csv` 优先覆盖同键。任务标题、简介和步骤优先显示中文，保留原英文。上游汉化暂不可用时，继续使用仓库内的 `data/zh-dict.json` 和 `data/zh-quests.json`。 [DDON-translation](https://github.com/Sapphiratelaemara/DDON-translation) · [ddon-zh-hant-workbench](https://github.com/Leiwenz/ddon-zh-hant-workbench)
+五类词库和任务汉化均按 GMD 路径、读取序号及原文标识匹配。工作台批次补充异动和缺项，`gmd_supplement.csv` 优先覆盖同键。任务标题、简介和步骤优先显示中文，保留原英文。上游汉化暂不可用时，继续使用仓库内的 `data/zh-dict.json` 和 `data/zh-quests.json`。[DDON-translation](https://github.com/Sapphiratelaemara/DDON-translation) · [ddon-zh-hant-workbench](https://github.com/Leiwenz/ddon-zh-hant-workbench)
 
-装备与技能共用 11 个正式职业名。地图使用「白龍神殿雷澤」「密蘇里森林」「波爾多」「黒咒迷宮」等正式地名，景点词库优先于舞台词库。商店和地图用「金幣」「R點 (RP)」「血珠 (BO)」「高階血珠 (HO)」「銀龍印」「紅龍印」。输入「战士」「灵枪手」或「黑咒迷宫」也能定位对应职业或地点。 [工作台术语表](https://github.com/Leiwenz/ddon-zh-hant-workbench/blob/main/tools/supplement_data/glossary.md)
+装备与技能共用 11 个正式职业名。地图使用「白龍神殿雷澤」「密蘇里森林」「波爾多」「黒咒迷宮」等正式地名，景点词库优先于舞台词库。商店和地图用「金幣」「R點 (RP)」「血珠 (BO)」「高階血珠 (HO)」「銀龍印」「紅龍印」。输入「战士」「灵枪手」或「黑咒迷宫」也能定位对应职业或地点。[工作台术语表](https://github.com/Leiwenz/ddon-zh-hant-workbench/blob/main/tools/supplement_data/glossary.md)
 
 ## 本地一键更新与校验
 
@@ -49,9 +76,9 @@ npm run update       # 拉取三服最新数据 + 公告 -> 构建 dist/site -> 
 也可以分步执行：
 
 ```bash
-npm run sync:data    # 将三服数据、装备及任务写入 src/servers/ 的八份 JSON
+npm run sync:data    # 将三服数据、装备、任务与配装数据写入 src/servers/
 npm run sync:news    # 抓取官方公告快照到 src/news.js
-npm run build        # 重建 dist/site/ 的页面、静态资源和九个 JSON 分包
+npm run build        # 重建 dist/site/ 的页面、静态资源和十个 JSON 分包
 npm run check        # 静态资源、模块语法、Worker 路由和数据契约校验
 ```
 
@@ -59,16 +86,16 @@ npm run check        # 静态资源、模块语法、Worker 路由和数据契�
 
 ## 架构与数据校验
 
-- `web/` 提供首页、服务器总览和各功能模块。原生 ES Modules 处理哈希路由与按需加载，服务器顺序为 DDON Revival → DDO Rising → LegacyDDON。
-- `build/make-web.js` 复制静态资源并输出九个 JSON。`meta.json` 提供字典、公告、链接、服务器元信息和 `phase2Counts`。`server-revival.json`、`server-rising.json`、`server-legacy.json` 各自包含完整变体、物品来源、地图刷点与采集。共享分包为 `map-meta.json`、`craft.json`、`skills.json`、`equipment.json` 和 `quests.json`。进入图鉴或首次使用 Hub 快搜时才加载装备和任务分包。
-- `build/web-check.js` 检查 12 个前端模块、6 条 Worker 路由、三服数据隔离、四处入口坐标基准及九个 JSON 分包。校验五类词库、术语及简繁搜索、装备大图标至少 95% 覆盖、11 职业图标、任务汉化、三服专属数据和 Legacy 地图关联。每个静态文件须小于 15 MiB，任务分包须小于 3.5 MiB。
+- `web/` 提供首页、服务器总览、互动地图、图鉴和配装器。13 个原生 ES Modules 处理哈希路由与按需加载，服务器顺序为 DDON Revival → DDO Rising → LegacyDDON。
+- `build/make-web.js` 复制静态资源并输出十个 JSON：`meta.json`、`server-revival.json`、`server-rising.json`、`server-legacy.json`、`map-meta.json`、`craft.json`、`skills.json`、`equipment.json`、`quests.json`、`builder.json`。
+- `build/web-check.js` 检查 13 个前端模块、8 条 Worker 路由（含 `/api/build` 与 `/api/gallery`）、三服数据隔离、四处入口坐标基准及十个 JSON 分包。校验五类词库、术语及简繁搜索、装备大图标至少 95% 覆盖、11 职业图标、任务汉化、配装器纹章/能力/技能完整性和 Legacy 地图关联。每个静态文件须小于 15 MiB，任务分包须小于 3.5 MiB。
 - `src/servers/map-meta.json` 保存地图分区、舞台映射、入口及采集点坐标。`src/servers/map-spawns.json` 保存每服的 `variants[vk].spawns` 和 `gather`。地图底图、装备与职业图标和刷点坐标从 `/api/map-asset/*` 读取并在边缘缓存 24 小时，客户端可回退到 GitHub Raw。
-- 敌人与素材列表和详情的定位入口通过深链打开对应服务器的互动地图。地图显示网格坐标，并用地点、怪物等级或采集物信息高亮点位。
 
 ## 自动同步与部署
 
 * **GitHub Actions**：`.github/workflows/sync-servers.yml` 每天 UTC 04:00（北京时间 12:00）自动运行 `npm run update`，也可在 GitHub Actions 页面手动触发。仅当数据有变化且全部校验通过时才会自动提交。
-* **Cloudflare Workers Builds**：仓库根目录 `wrangler.jsonc` 指向 `./dist/site` 与 `worker/index.js`。静态资源优先，Worker 处理状态、公告、地图资源和 `/api/legacy-boardquests`。布告栏请求在边缘缓存 60 秒。提交推送后由 Cloudflare 自动发布（Build command 留空，Deploy command 为 `npx wrangler deploy`）。
+* **Cloudflare Workers Builds**：仓库根目录 `wrangler.jsonc` 指向 `./dist/site`、`worker/index.js` 以及 KV 绑定 `BUILDS`（`ddon-hub-builds`，用于配装短链与配装广场）。静态资源优先，Worker 处理三服状态、公告、地图资源、`/api/legacy-boardquests`、`/api/build` 与 `/api/gallery`。提交推送后由 Cloudflare 自动发布（Build command 留空，Deploy command 为 `npx wrangler deploy`）。
+* *可选*：如需站长下架广场违规方案，可在 Cloudflare Worker 后台 Settings → Variables and Secrets 添加名为 `ADMIN_KEY` 的 Secret（勿写入代码仓库）。
 
 ## 版权与声明
 

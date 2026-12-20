@@ -418,7 +418,7 @@ function main() {
 
   const workerFile = path.join(root, 'worker', 'index.js')
   const worker = fs.readFileSync(workerFile, 'utf8')
-  for (const route of ['/api/revival', '/api/legacy', '/api/rising', '/api/news', '/api/map-asset/', '/api/legacy-boardquests', '/api/build']) {
+  for (const route of ['/api/revival', '/api/legacy', '/api/rising', '/api/news', '/api/map-asset/', '/api/legacy-boardquests', '/api/build', '/api/gallery']) {
     assert(worker.includes(route), `Worker is missing ${route}`)
   }
   for (const prefix of [String.raw`images\/icons\/`, String.raw`images\/icon-job_`]) {
@@ -438,7 +438,7 @@ function main() {
       assert(!coordinateOutput.test(code), `Coordinate output in ${file}`)
     }
   }
-  console.log(`  ok  Worker syntax, 7 routes and icon allowlist, no machine paths in ${scan.length} sources, no text XY output in enemies/materials`)
+  console.log(`  ok  Worker syntax, 8 routes and icon allowlist, no machine paths in ${scan.length} sources, no text XY output in enemies/materials`)
 }
 
 try {

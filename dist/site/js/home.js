@@ -201,7 +201,7 @@ export function renderHome(root, meta, navigate) {
       <div class="foot">
         <div class="footRow"><span>三服数据</span><span>同步于 ${esc(meta.capturedAt || "")}，每日由 GitHub Actions 自动更新校验。</span></div>
         <div class="footRow"><span>技能表</span><span>来自 <a href="${esc(links.wiki || "#")}" target="_blank" rel="noreferrer">DDON-DPS研究所 Wiki*</a>（抓取于 ${esc(meta.skillsCapturedAt || "")}）。</span></div>
-        <div class="footRow"><span>资料与社区</span><span><a href="${esc(links.mods || "#")}" target="_blank" rel="noreferrer">Nexus Mods ↗</a> · 本站为非官方粉丝资料站，仅供学习交流。</span></div>
+        <div class="footRow"><span>开源与社区</span><span><a href="https://github.com/Leiwenz/ddon-hub" target="_blank" rel="noreferrer">GitHub · Leiwenz/ddon-hub ↗</a> · <button type="button" class="qqCopyBtn" data-copy-qq style="padding:1px 8px;font-size:11.5px">💬 玩家交流 QQ 群：671957073（点击复制）</button> · <a href="${esc(links.mods || "#")}" target="_blank" rel="noreferrer">Nexus Mods ↗</a></span></div>
       </div>
     </div>
   `;

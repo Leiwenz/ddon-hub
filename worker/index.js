@@ -8,6 +8,9 @@
  *   - GET /api/map-asset/* : 边缘代理与缓存地图底图、图标及刷怪点坐标 JSON（缓存 24h）
  *   - POST /api/build      : 保存配装短链并返回 8 位短码（需 Cloudflare KV 绑定 BUILDS，未绑定时返回 503）
  *   - GET /api/build/:id   : 按短码读取配装压缩编码（边缘缓存 24h）
+ *   - GET /api/gallery     : 列出指定服务器线上配装广场（KV metadata，按更新时间降序）
+ *   - POST /api/gallery    : 发布新配装并返回 10 位 ID 与原作者管理密钥 editToken
+ *   - GET/PUT/DELETE /api/gallery/:server/:id : 读取（脱敏）、凭原作者密钥更新、凭原作者密钥或站长 ADMIN_KEY 下架
  *
  * 其余路径由静态资源 assets.directory 直接响应，不会进入此 Worker。
  */
@@ -33,7 +36,248 @@ const BUILD_CACHE_SECONDS = 86400
 const BUILD_ID_RE = /^[A-Za-z0-9_-]{6,16}$/
 const BUILD_CODE_RE = /^[A-Za-z0-9._-]{4,4096}$/
 const BUILD_SERVERS = new Set(['revival', 'rising', 'legacy'])
+const GALLERY_JOBS = new Set([
+  'fighter', 'seeker', 'hunter', 'priest', 'shield_sage', 'sorcerer',
+  'warrior', 'element_archer', 'alchemist', 'spirit_lancer', 'high_scepter',
+])
+const GALLERY_MAX_ITEMS = 500
 const UA = 'Mozilla/5.0 (compatible; ddon-hub-worker/2.0)'
+
+async function sha256Hex(str) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(str))))
+  return [...digest].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+function safeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+
+function randomId(byteLen) {
+  const bytes = new Uint8Array(byteLen)
+  crypto.getRandomValues(bytes)
+  return toBase64Url(bytes)
+}
+
+function galleryHeaders(extra = {}) {
+  return {
+    'access-control-allow-origin': '*',
+    'cache-control': 'no-store',
+    'content-type': 'application/json; charset=utf-8',
+    ...extra,
+  }
+}
+
+function galleryCorsPreflight() {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      'access-control-allow-origin': '*',
+      'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS',
+      'access-control-allow-headers': 'content-type, x-build-token',
+      'cache-control': 'no-store',
+    },
+  })
+}
+
+function sanitizeGalleryMeta(body, id, createdAt) {
+  const server = typeof body?.server === 'string' ? body.server.trim() : ''
+  const name = typeof body?.name === 'string' ? body.name.trim().slice(0, 40) : ''
+  const author = typeof body?.author === 'string' ? body.author.trim().slice(0, 24) : ''
+  const note = typeof body?.note === 'string' ? body.note.trim().slice(0, 120) : ''
+  const job = typeof body?.job === 'string' ? body.job.trim() : ''
+  const mainName = typeof body?.mainName === 'string' ? body.mainName.trim().slice(0, 30) : ''
+  const clampInt = (v, min, max) => {
+    const n = Number(v)
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : 0
+  }
+  if (!BUILD_SERVERS.has(server) || !name || !GALLERY_JOBS.has(job)) return null
+  const now = Date.now()
+  return {
+    id,
+    s: server,
+    n: name,
+    a: author,
+    j: job,
+    ir: clampInt(body?.ir, 0, 999),
+    g: clampInt(body?.gearCount, 0, 14),
+    sk: clampInt(body?.skillCount, 0, 8),
+    ab: clampInt(body?.abilityCount, 0, 10),
+    m: mainName,
+    d: note,
+    t: Number.isFinite(Number(createdAt)) && Number(createdAt) > 0 ? Number(createdAt) : now,
+    u: now,
+  }
+}
+
+async function handleGalleryList(url, env) {
+  const headers = galleryHeaders()
+  const server = (url.searchParams.get('server') || '').trim()
+  if (!BUILD_SERVERS.has(server)) {
+    return new Response(JSON.stringify({ ok: false, error: 'invalid_server' }), { status: 400, headers })
+  }
+  if (!buildKvReady(env) || typeof env.BUILDS.list !== 'function') {
+    return new Response(JSON.stringify({ ok: false, configured: false, error: 'gallery_not_configured' }), { status: 503, headers })
+  }
+  try {
+    const prefix = `pub:${server}:`
+    const items = []
+    let cursor
+    do {
+      const page = await env.BUILDS.list({ prefix, limit: 500, cursor })
+      for (const k of page?.keys || []) {
+        const m = k?.metadata
+        if (m && typeof m.id === 'string' && BUILD_ID_RE.test(m.id)) {
+          items.push(m)
+        }
+        if (items.length >= GALLERY_MAX_ITEMS) break
+      }
+      cursor = page?.list_complete || items.length >= GALLERY_MAX_ITEMS ? undefined : page?.cursor
+    } while (cursor)
+    items.sort((a, b) => Number(b.u || 0) - Number(a.u || 0))
+    return new Response(JSON.stringify({ ok: true, server, items }), { status: 200, headers })
+  } catch (err) {
+    return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), { status: 500, headers })
+  }
+}
+
+async function handleGalleryCreate(request, env) {
+  const headers = galleryHeaders()
+  if (!buildKvReady(env)) {
+    return new Response(JSON.stringify({ ok: false, configured: false, error: 'gallery_not_configured' }), { status: 503, headers })
+  }
+  try {
+    const rawBody = await request.text()
+    if (rawBody.length > 8192) {
+      return new Response(JSON.stringify({ ok: false, error: 'payload_too_large' }), { status: 400, headers })
+    }
+    const body = JSON.parse(rawBody)
+    const code = typeof body?.code === 'string' ? body.code.trim() : ''
+    const server = typeof body?.server === 'string' ? body.server.trim() : ''
+    if (!BUILD_CODE_RE.test(code) || !BUILD_SERVERS.has(server)) {
+      return new Response(JSON.stringify({ ok: false, error: 'invalid_payload' }), { status: 400, headers })
+    }
+    let id = ''
+    for (let i = 0; i < 3; i++) {
+      const cand = randomId(7)
+      const exists = await env.BUILDS.get(`pub:${server}:${cand}`)
+      if (exists === null) {
+        id = cand
+        break
+      }
+    }
+    if (!id) {
+      return new Response(JSON.stringify({ ok: false, error: 'id_collision' }), { status: 500, headers })
+    }
+    const meta = sanitizeGalleryMeta(body, id, 0)
+    if (!meta) {
+      return new Response(JSON.stringify({ ok: false, error: 'invalid_meta' }), { status: 400, headers })
+    }
+    const editToken = randomId(24)
+    const tokenHash = await sha256Hex(editToken)
+    const key = `pub:${server}:${id}`
+    await env.BUILDS.put(key, JSON.stringify({ id, server, code, meta, tokenHash }), { metadata: meta })
+    return new Response(JSON.stringify({ ok: true, id, server, meta, editToken }), { status: 201, headers })
+  } catch (err) {
+    return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), { status: 400, headers })
+  }
+}
+
+async function handleGalleryItem(request, server, id, env) {
+  if (request.method === 'OPTIONS') return galleryCorsPreflight()
+  const headers = galleryHeaders()
+  if (!BUILD_SERVERS.has(server) || !BUILD_ID_RE.test(id)) {
+    return new Response(JSON.stringify({ ok: false, error: 'invalid_params' }), { status: 400, headers })
+  }
+  if (!buildKvReady(env)) {
+    return new Response(JSON.stringify({ ok: false, configured: false, error: 'gallery_not_configured' }), { status: 503, headers })
+  }
+  const key = `pub:${server}:${id}`
+
+  if (request.method === 'GET') {
+    try {
+      const raw = await env.BUILDS.get(key)
+      if (raw === null) {
+        return new Response(JSON.stringify({ ok: false, error: 'not_found' }), { status: 404, headers })
+      }
+      const parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed.code !== 'string') {
+        return new Response(JSON.stringify({ ok: false, error: 'corrupted_entry' }), { status: 500, headers })
+      }
+      return new Response(JSON.stringify({ ok: true, id, server, code: parsed.code, meta: parsed.meta }), { status: 200, headers })
+    } catch (err) {
+      return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), { status: 500, headers })
+    }
+  }
+
+  if (request.method === 'PUT') {
+    const token = (request.headers.get('x-build-token') || '').trim()
+    if (!token) {
+      return new Response(JSON.stringify({ ok: false, error: 'missing_token' }), { status: 401, headers })
+    }
+    try {
+      const raw = await env.BUILDS.get(key)
+      if (raw === null) {
+        return new Response(JSON.stringify({ ok: false, error: 'not_found' }), { status: 404, headers })
+      }
+      const parsed = JSON.parse(raw)
+      const providedHash = await sha256Hex(token)
+      if (!parsed?.tokenHash || !safeEqual(providedHash, parsed.tokenHash)) {
+        return new Response(JSON.stringify({ ok: false, error: 'forbidden' }), { status: 403, headers })
+      }
+      const rawBody = await request.text()
+      if (rawBody.length > 8192) {
+        return new Response(JSON.stringify({ ok: false, error: 'payload_too_large' }), { status: 400, headers })
+      }
+      const body = JSON.parse(rawBody)
+      const code = typeof body?.code === 'string' ? body.code.trim() : ''
+      if (!BUILD_CODE_RE.test(code)) {
+        return new Response(JSON.stringify({ ok: false, error: 'invalid_code' }), { status: 400, headers })
+      }
+      const meta = sanitizeGalleryMeta({ ...body, server }, id, parsed.meta?.t)
+      if (!meta) {
+        return new Response(JSON.stringify({ ok: false, error: 'invalid_meta' }), { status: 400, headers })
+      }
+      await env.BUILDS.put(key, JSON.stringify({ id, server, code, meta, tokenHash: parsed.tokenHash }), { metadata: meta })
+      return new Response(JSON.stringify({ ok: true, id, server, meta }), { status: 200, headers })
+    } catch (err) {
+      return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), { status: 400, headers })
+    }
+  }
+
+  if (request.method === 'DELETE') {
+    const token = (request.headers.get('x-build-token') || '').trim()
+    if (!token) {
+      return new Response(JSON.stringify({ ok: false, error: 'missing_token' }), { status: 401, headers })
+    }
+    try {
+      const raw = await env.BUILDS.get(key)
+      if (raw === null) {
+        return new Response(JSON.stringify({ ok: false, error: 'not_found' }), { status: 404, headers })
+      }
+      const parsed = JSON.parse(raw)
+      const providedHash = await sha256Hex(token)
+      const isOwner = Boolean(parsed?.tokenHash) && safeEqual(providedHash, parsed.tokenHash)
+      const isAdmin = Boolean(env?.ADMIN_KEY) && safeEqual(token, String(env.ADMIN_KEY))
+      if (!isOwner && !isAdmin) {
+        return new Response(JSON.stringify({ ok: false, error: 'forbidden' }), { status: 403, headers })
+      }
+      if (typeof env.BUILDS.delete === 'function') {
+        await env.BUILDS.delete(key)
+      }
+      return new Response(JSON.stringify({ ok: true, id, deleted: true }), { status: 200, headers })
+    } catch (err) {
+      return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), { status: 500, headers })
+    }
+  }
+
+  return new Response(JSON.stringify({ ok: false, error: 'Method not allowed' }), {
+    status: 405,
+    headers: { ...headers, allow: 'GET, PUT, DELETE, OPTIONS' },
+  })
+}
 
 function toBase64Url(bytes) {
   let bin = ''
@@ -452,6 +696,23 @@ export default {
     if (url.pathname === '/api/build') return handleBuildCreate(request, env)
     if (url.pathname.startsWith('/api/build/')) {
       return handleBuildGet(url.pathname.slice('/api/build/'.length), env)
+    }
+    if (url.pathname === '/api/gallery') {
+      if (request.method === 'OPTIONS') return galleryCorsPreflight()
+      if (request.method === 'GET') return handleGalleryList(url, env)
+      if (request.method === 'POST') return handleGalleryCreate(request, env)
+      return new Response(JSON.stringify({ ok: false, error: 'Method not allowed' }), {
+        status: 405,
+        headers: galleryHeaders({ allow: 'GET, POST, OPTIONS' }),
+      })
+    }
+    if (url.pathname.startsWith('/api/gallery/')) {
+      const rest = url.pathname.slice('/api/gallery/'.length).split('/')
+      if (rest.length === 2) return handleGalleryItem(request, rest[0], rest[1], env)
+      return new Response(JSON.stringify({ ok: false, error: 'invalid_params' }), {
+        status: 400,
+        headers: galleryHeaders(),
+      })
     }
     if (url.pathname.startsWith('/api/map-asset/')) {
       return handleMapAsset(url.pathname.slice('/api/map-asset/'.length))

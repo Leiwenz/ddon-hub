@@ -16,6 +16,8 @@ import {
 } from "./store.js";
 
 const STORAGE_KEY = "ddon.builds.v1";
+const PUBLISHED_KEY = "ddon.published.v1";
+const AUTHOR_KEY = "ddon.author.v1";
 
 const JOB_ORDER = [
   "fighter", "seeker", "hunter", "priest", "shield_sage", "sorcerer",
@@ -308,6 +310,47 @@ function saveSavedBuilds(list) {
   } catch {
     // ignore storage quota errors
   }
+}
+
+function loadPublishedMap() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(PUBLISHED_KEY) || "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePublishedMap(map) {
+  try {
+    localStorage.setItem(PUBLISHED_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadLastAuthor() {
+  try {
+    return String(localStorage.getItem(AUTHOR_KEY) || "").slice(0, 24);
+  } catch {
+    return "";
+  }
+}
+
+function saveLastAuthor(name) {
+  try {
+    localStorage.setItem(AUTHOR_KEY, String(name || "").trim().slice(0, 24));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function formatPubTime(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const d = new Date(n);
+  const pad = (x) => String(x).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function emptyEmblemState() {
@@ -781,8 +824,36 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   });
 
   let decoded = null;
+  let activePublished = null;
+  const pubId = query.get("pub");
   const shortId = query.get("id");
-  if (shortId) {
+  if (pubId) {
+    try {
+      const res = await fetch(`/api/gallery/${encodeURIComponent(serverKey)}/${encodeURIComponent(pubId)}`, {
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!root.isConnected) return;
+      if (res.ok) {
+        const payload = await res.json();
+        if (payload?.ok && payload.code) {
+          decoded = await decodeBuildAny(payload.code);
+          if (decoded) {
+            activePublished = {
+              id: String(payload.id || pubId),
+              server: serverKey,
+              meta: payload.meta || null,
+            };
+          }
+        }
+      }
+    } catch {
+      // fall through to toast below
+    }
+    if (!root.isConnected) return;
+    if (!decoded) {
+      toast("线上配装不存在或已被作者下架，已打开空白配装", true);
+    }
+  } else if (shortId) {
     try {
       const res = await fetch(`/api/build/${encodeURIComponent(shortId)}`, {
         signal: AbortSignal.timeout(5000),
@@ -816,12 +887,355 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   };
   if (!state.emblem) state.emblem = emptyEmblemState();
   if (typeof state.name !== "string") state.name = "";
-  let mainTab = "equip"; // "equip" | "resist" | "skills" | "sources"
+  let mainTab = "equip"; // "equip" | "resist" | "skills" | "sources" | "gallery"
   let selectedSlot = "main";
   let savedBuilds = loadSavedBuilds();
+  let publishedMap = loadPublishedMap();
   let activeModal = null;
   const jobDrafts = new Map();
   const cloneDraft = (v) => JSON.parse(JSON.stringify(v));
+
+  let galleryItems = null; // null = not loaded yet
+  let galleryLoading = false;
+  let galleryError = "";
+  let galleryJobFilter = "all";
+  let galleryQuery = "";
+  let gallerySort = "time"; // "time" | "ir"
+  let galleryMineOnly = false;
+
+  const pubKey = (srv, id) => `${srv}:${id}`;
+  const getPublishedToken = (srv, id) => publishedMap[pubKey(srv, id)]?.editToken || "";
+  const setPublishedEntry = (srv, id, entry) => {
+    publishedMap = { ...loadPublishedMap(), [pubKey(srv, id)]: entry };
+    savePublishedMap(publishedMap);
+  };
+  const removePublishedEntry = (srv, id) => {
+    const next = loadPublishedMap();
+    delete next[pubKey(srv, id)];
+    publishedMap = next;
+    savePublishedMap(publishedMap);
+  };
+
+  async function fetchGalleryList(force = false) {
+    if (galleryLoading) return;
+    if (!force && galleryItems !== null) return;
+    galleryLoading = true;
+    galleryError = "";
+    render();
+    try {
+      const res = await fetch(`/api/gallery?server=${encodeURIComponent(serverKey)}`, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      });
+      const payload = await res.json().catch(() => null);
+      if (!root.isConnected) return;
+      if (res.status === 503 || payload?.configured === false) {
+        galleryError = "线上配装广场暂未绑定云端 KV（BUILDS）。";
+        galleryItems = [];
+      } else if (!res.ok || !payload?.ok) {
+        galleryError = payload?.error ? `加载失败：${payload.error}` : `加载失败（HTTP ${res.status}）`;
+        galleryItems = [];
+      } else {
+        galleryItems = Array.isArray(payload.items) ? payload.items : [];
+      }
+    } catch (err) {
+      if (!root.isConnected) return;
+      galleryError = `网络错误：${err?.message || err}`;
+      galleryItems = [];
+    } finally {
+      galleryLoading = false;
+      if (root.isConnected) render();
+    }
+  }
+
+  function buildPublicUrl(id) {
+    return `${location.origin}${location.pathname}${buildHash(`/s/${serverKey}/builder`, { pub: id })}`;
+  }
+
+  async function copyTextWithPrompt(text, okMsg, promptLabel) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(okMsg);
+    } catch {
+      window.prompt(promptLabel, text);
+    }
+  }
+
+  function openTokenRevealModal(title, id, token, isNew = false) {
+    const pubUrl = buildPublicUrl(id);
+    openModal(
+      title,
+      `<div style="display:flex;flex-direction:column;gap:10px">
+        ${isNew
+          ? `<div class="tag ok" style="align-self:flex-start">✅ 发布成功！仅你凭下方「作者管理密钥」可更新或下架此方案，其他玩家无法篡改</div>`
+          : `<div class="cardSub">凭此密钥可在其他设备认领并更新/下架该方案，请勿泄露给他人。</div>`}
+        <label class="customGearField full">
+          <span>🌐 广场直达分享链接</span>
+          <div class="searchRow" style="margin:0">
+            <input class="searchInput" readonly value="${esc(pubUrl)}" data-rev-url>
+            <button type="button" class="primary" data-copy-rev-url>复制链接</button>
+          </div>
+        </label>
+        <label class="customGearField full">
+          <span>🔑 作者管理密钥（已自动保存在当前浏览器）</span>
+          <div class="searchRow" style="margin:0">
+            <input class="searchInput" readonly value="${esc(token)}" data-rev-tok style="font-family:monospace">
+            <button type="button" data-copy-rev-tok>复制密钥</button>
+          </div>
+        </label>
+        <div class="cardSub">提示：换电脑或清理浏览器缓存后，打开该链接点「我是作者（认领）」并粘贴此密钥即可恢复编辑/下架权限。</div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+          <button type="button" data-goto-gallery>前往配装广场</button>
+          <button type="button" class="primary" data-close-modal>完成</button>
+        </div>
+      </div>`,
+      (body) => {
+        body.querySelector("[data-copy-rev-url]")?.addEventListener("click", () => {
+          copyTextWithPrompt(pubUrl, "已复制广场分享链接", "复制以下广场分享链接：");
+        });
+        body.querySelector("[data-copy-rev-tok]")?.addEventListener("click", () => {
+          copyTextWithPrompt(token, "已复制作者管理密钥，请妥善保管", "复制以下作者管理密钥：");
+        });
+        body.querySelector("[data-goto-gallery]")?.addEventListener("click", () => {
+          closeModal();
+          mainTab = "gallery";
+          fetchGalleryList(true);
+        });
+      }
+    );
+  }
+
+  function openClaimTokenModal(id) {
+    openModal(
+      "🔑 认领线上方案（验证作者管理密钥）",
+      `<form class="customGearForm" data-claim-form>
+        <div class="cardSub" style="margin-bottom:8px">如果你是该方案的原作者（在另一台设备或清理过缓存），请粘贴发布时保存的 32 位作者管理密钥：</div>
+        <label class="customGearField full">
+          <span>作者管理密钥（editToken）</span>
+          <input name="token" required maxlength="80" placeholder="粘贴发布时获取的密钥…" style="font-family:monospace">
+        </label>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+          <button type="button" data-close-modal>取消</button>
+          <button type="submit" class="primary">保存并认领</button>
+        </div>
+      </form>`,
+      (body) => {
+        const form = body.querySelector("[data-claim-form]");
+        const inp = form.querySelector('input[name="token"]');
+        form.addEventListener("submit", (ev) => {
+          ev.preventDefault();
+          const token = String(new FormData(form).get("token") || "").trim();
+          if (token.length < 16) {
+            toast("密钥格式不正确（长度过短）", true);
+            return;
+          }
+          setPublishedEntry(serverKey, id, {
+            id,
+            server: serverKey,
+            editToken: token,
+            name: activePublished?.meta?.n || state.name || "",
+            author: activePublished?.meta?.a || "",
+            note: activePublished?.meta?.d || "",
+          });
+          closeModal();
+          toast("已保存作者密钥到本地（将在下次更新或下架时由云端强校验）");
+          render();
+        });
+        inp?.focus();
+      }
+    );
+  }
+
+  async function unpublishBuild(id, name) {
+    const token = getPublishedToken(serverKey, id);
+    if (!token) {
+      toast("本机没有该方案的作者密钥，无法下架", true);
+      return;
+    }
+    if (!window.confirm(`确定要从「${srvInfo.label}」配装广场下架「${name || id}」吗？下架后其他玩家将无法通过广场访问。`)) {
+      return;
+    }
+    try {
+      const res = await fetch(`/api/gallery/${encodeURIComponent(serverKey)}/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: { "x-build-token": token },
+        signal: AbortSignal.timeout(8000),
+      });
+      const payload = await res.json().catch(() => null);
+      if (res.status === 403 || res.status === 401) {
+        toast("作者密钥校验失败，无权下架该方案", true);
+        return;
+      }
+      if (!res.ok && res.status !== 404) {
+        toast(`下架失败：${payload?.error || `HTTP ${res.status}`}`, true);
+        return;
+      }
+      removePublishedEntry(serverKey, id);
+      if (activePublished?.id === id) {
+        activePublished = null;
+        history.replaceState(null, "", buildHash(`/s/${serverKey}/builder`));
+      }
+      galleryItems = (galleryItems || []).filter((it) => it.id !== id);
+      toast(`已下架「${name || id}」`);
+      render();
+    } catch (err) {
+      toast(`下架失败：${err?.message || err}`, true);
+    }
+  }
+
+  function openPublishModal(defaultUpdate = false) {
+    const totals = computeTotals();
+    const jobName = jobLabels[state.job] || state.job;
+    const myPubId = activePublished?.server === serverKey ? activePublished.id : "";
+    const myToken = myPubId ? getPublishedToken(serverKey, myPubId) : "";
+    const canUpdate = Boolean(myPubId && myToken);
+    const localRec = canUpdate ? publishedMap[pubKey(serverKey, myPubId)] : null;
+    const defName = (canUpdate && (activePublished?.meta?.n || localRec?.name)) || state.name || `${jobName} IR${totals.avgIr || 0}`;
+    const defAuthor = (canUpdate && (activePublished?.meta?.a || localRec?.author)) || loadLastAuthor();
+    const defNote = (canUpdate && (activePublished?.meta?.d || localRec?.note)) || "";
+    const mainEq = resolveSlot("main");
+    const mainName = mainEq ? slotItemDisplay(mainEq.item, mainEq.tier).label : "";
+    const skillCount = state.skills.slice(0, 8).filter(Boolean).length;
+    const gearCount = totals.usedGearList.length;
+
+    openModal(
+      canUpdate && defaultUpdate ? "☁️ 更新已发布的线上方案" : "☁️ 发布配装到线上广场",
+      `<form class="customGearForm" data-pub-form>
+        ${canUpdate
+          ? `<div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:10px;padding:8px 10px;border:1px solid #2e4a3d;border-radius:8px;background:#13201b;font-size:12.5px">
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+                <input type="radio" name="pubMode" value="update" ${defaultUpdate ? "checked" : ""}>
+                <span>更新原方案（保留原链接 <code>${esc(myPubId)}</code>）</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+                <input type="radio" name="pubMode" value="new" ${defaultUpdate ? "" : "checked"}>
+                <span>另发布为一套全新方案</span>
+              </label>
+            </div>`
+          : activePublished
+            ? `<div style="margin-bottom:10px;padding:8px 10px;border:1px solid #5c4b2c;border-radius:8px;background:#201b12;font-size:12px;color:#f3d296">
+                🔒 你正在参考他人发布的方案「${esc(activePublished.meta?.n || activePublished.id)}」，本次发布将创建属于你的全新方案，<b>不会修改原作者的发布</b>。
+              </div>`
+            : `<div class="cardSub" style="margin-bottom:8px">发布至「${esc(srvInfo.label)}」配装广场后，系统会生成专属作者管理密钥；其他玩家只能查看或另存副本，绝无法修改/删除你的方案。</div>`}
+        <div class="customGearGrid">
+          <label class="customGearField full">
+            <span>方案标题（必填，1~40 字）</span>
+            <input name="name" maxlength="40" required value="${esc(defName)}" placeholder="如：魔法劍士·聖屬終局配裝">
+          </label>
+          <label class="customGearField">
+            <span>作者昵称（选填）</span>
+            <input name="author" maxlength="24" value="${esc(defAuthor)}" placeholder="留空显示匿名">
+          </label>
+          <div class="customGearField">
+            <span>当前摘要（自动生成）</span>
+            <div style="padding:6px 8px;border:1px solid #2b303c;border-radius:7px;background:#11141b;font-size:12px;color:var(--fg)">
+              ${esc(jobName)} · IR.${totals.avgIr || 0} · ${gearCount}件 · ${skillCount}技 · ${state.abilities.length}能力
+            </div>
+          </div>
+          <label class="customGearField full">
+            <span>玩法说明 / 配装备注（选填，最多 120 字）</span>
+            <input name="note" maxlength="120" value="${esc(defNote)}" placeholder="如：主堆聖吸與龍族特攻，適合黑咒/極限副本">
+          </label>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+          <button type="button" data-close-modal>取消</button>
+          <button type="submit" class="primary" data-pub-submit>${canUpdate && defaultUpdate ? "保存并更新" : "确认发布"}</button>
+        </div>
+      </form>`,
+      (body) => {
+        const form = body.querySelector("[data-pub-form]");
+        const submitBtn = form.querySelector("[data-pub-submit]");
+        form.addEventListener("change", () => {
+          const mode = form.querySelector('input[name="pubMode"]:checked')?.value || "new";
+          if (submitBtn) submitBtn.textContent = mode === "update" ? "保存并更新" : "确认发布";
+        });
+        form.addEventListener("submit", async (ev) => {
+          ev.preventDefault();
+          const fd = new FormData(form);
+          const name = String(fd.get("name") || "").trim().slice(0, 40);
+          const author = String(fd.get("author") || "").trim().slice(0, 24);
+          const note = String(fd.get("note") || "").trim().slice(0, 120);
+          const mode = canUpdate ? String(fd.get("pubMode") || "new") : "new";
+          if (!name) {
+            toast("请填写方案标题", true);
+            return;
+          }
+          if (submitBtn) submitBtn.disabled = true;
+          try {
+            state.name = name;
+            saveLastAuthor(author);
+            const code = await encodeBuildCompressed(state);
+            const bodyObj = {
+              server: serverKey,
+              code,
+              name,
+              author,
+              note,
+              job: state.job,
+              ir: totals.avgIr || 0,
+              gearCount,
+              skillCount,
+              abilityCount: state.abilities.length,
+              mainName: mainName.slice(0, 30),
+            };
+            if (mode === "update" && canUpdate) {
+              const res = await fetch(`/api/gallery/${encodeURIComponent(serverKey)}/${encodeURIComponent(myPubId)}`, {
+                method: "PUT",
+                headers: {
+                  "content-type": "application/json",
+                  "x-build-token": myToken,
+                },
+                body: JSON.stringify(bodyObj),
+                signal: AbortSignal.timeout(8000),
+              });
+              const payload = await res.json().catch(() => null);
+              if (res.status === 403 || res.status === 401) {
+                toast("作者密钥校验失败，无法更新原方案（可选择另发为新方案）", true);
+                return;
+              }
+              if (!res.ok || !payload?.ok) {
+                toast(`更新失败：${payload?.error || `HTTP ${res.status}`}`, true);
+                return;
+              }
+              activePublished = { id: myPubId, server: serverKey, meta: payload.meta };
+              setPublishedEntry(serverKey, myPubId, { id: myPubId, server: serverKey, editToken: myToken, name, author, note });
+              galleryItems = null;
+              closeModal();
+              toast(`已同步更新线上方案「${name}」`);
+              render();
+              return;
+            }
+            const res = await fetch("/api/gallery", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(bodyObj),
+              signal: AbortSignal.timeout(8000),
+            });
+            const payload = await res.json().catch(() => null);
+            if (res.status === 503 || payload?.configured === false) {
+              toast("线上配装广场暂未绑定云端 KV，请先使用「复制分享链接」", true);
+              return;
+            }
+            if (!res.ok || !payload?.ok || !payload.id || !payload.editToken) {
+              toast(`发布失败：${payload?.error || `HTTP ${res.status}`}`, true);
+              return;
+            }
+            const newId = String(payload.id);
+            setPublishedEntry(serverKey, newId, { id: newId, server: serverKey, editToken: payload.editToken, name, author, note });
+            activePublished = { id: newId, server: serverKey, meta: payload.meta };
+            galleryItems = null;
+            history.replaceState(null, "", buildHash(`/s/${serverKey}/builder`, { pub: newId }));
+            render();
+            openTokenRevealModal("🎉 配装已发布到线上广场", newId, payload.editToken, true);
+          } catch (err) {
+            toast(`发布失败：${err?.message || err}`, true);
+          } finally {
+            if (submitBtn) submitBtn.disabled = false;
+          }
+        });
+      }
+    );
+  }
 
   function currentEmblemItem() {
     return equipment.byId.get(JOB_EMBLEM_IDS[state.job]) || null;
@@ -3063,6 +3477,106 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         </div>`;
     };
 
+    const renderGalleryTab = () => {
+      const items = Array.isArray(galleryItems) ? galleryItems : [];
+      const term = foldText(galleryQuery.trim(), meta.charMap);
+      const filtered = items
+        .filter((it) => {
+          if (galleryJobFilter !== "all" && it.j !== galleryJobFilter) return false;
+          if (galleryMineOnly && !getPublishedToken(serverKey, it.id)) return false;
+          if (term) {
+            const hay = foldText(`${it.n || ""} ${it.a || ""} ${it.m || ""} ${it.d || ""} ${jobLabels[it.j] || it.j}`, meta.charMap);
+            if (!hay.includes(term)) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => gallerySort === "ir" ? (Number(b.ir || 0) - Number(a.ir || 0)) : (Number(b.u || 0) - Number(a.u || 0)));
+
+      const cardsHtml = filtered.map((it) => {
+        const isMine = Boolean(getPublishedToken(serverKey, it.id));
+        const href = buildHash(`/s/${serverKey}/builder`, { pub: it.id });
+        return `
+          <div class="ddonGalleryCard${isMine ? " mine" : ""}">
+            <div class="ddonGalleryHead">
+              <span class="ddonJobBadge">${jobIconHtml(it.j)} ${esc(jobLabels[it.j] || it.j)}</span>
+              <span class="ddonIrReadout" style="font-size:12px">IR. <b>${Number(it.ir || 0) || "—"}</b></span>
+              ${isMine ? `<span class="tag ok" style="font-size:10.5px">我的发布</span>` : ""}
+              <span class="spacer"></span>
+              <span class="cardSub" style="font-size:11px">${esc(formatPubTime(it.u || it.t))}</span>
+            </div>
+            <div class="ddonGalleryTitle">${esc(it.n || "未命名方案")}</div>
+            <div class="ddonGalleryMeta">
+              <span>作者：<b>${esc(it.a || "匿名")}</b></span>
+              ${it.m ? `<span>主武：${esc(it.m)}</span>` : ""}
+            </div>
+            <div class="ddonGalleryStats">
+              <span class="tag">${Number(it.g || 0)} 件装备</span>
+              <span class="tag">${Number(it.sk || 0)} 技能</span>
+              <span class="tag">${Number(it.ab || 0)} 能力</span>
+            </div>
+            ${it.d ? `<div class="ddonGalleryNote">${esc(it.d)}</div>` : ""}
+            <div class="ddonGalleryActions">
+              <a class="chip" href="${esc(href)}" data-gal-load="${esc(it.id)}">👀 载入查看</a>
+              <button type="button" class="chip" data-gal-copy="${esc(it.id)}">🔗 复制链接</button>
+              ${isMine ? `<button type="button" class="chip" data-gal-key="${esc(it.id)}">🔑 密钥</button>` : ""}
+              ${isMine ? `<button type="button" class="chip" data-gal-del="${esc(it.id)}" data-gal-name="${esc(it.n || it.id)}" style="color:var(--err)">🗑️ 下架</button>` : ""}
+            </div>
+          </div>`;
+      }).join("");
+
+      return `
+        <div class="ddonSubPane">
+          <div class="ddonGalleryBar">
+            <select id="bGalJob" aria-label="筛选职业">
+              <option value="all" ${galleryJobFilter === "all" ? "selected" : ""}>全部职业</option>
+              ${JOB_ORDER.map((jk) => `<option value="${esc(jk)}" ${galleryJobFilter === jk ? "selected" : ""}>${esc(jobLabels[jk] || jk)}</option>`).join("")}
+            </select>
+            <input class="searchInput" id="bGalQ" value="${esc(galleryQuery)}" placeholder="搜索方案标题 / 作者 / 主武 / 玩法说明" style="max-width:260px">
+            <select id="bGalSort" aria-label="排序方式">
+              <option value="time" ${gallerySort === "time" ? "selected" : ""}>最新更新</option>
+              <option value="ir" ${gallerySort === "ir" ? "selected" : ""}>平均 IR 降序</option>
+            </select>
+            <label class="cardSub" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">
+              <input type="checkbox" id="bGalMine" ${galleryMineOnly ? "checked" : ""}>
+              仅看我的发布
+            </label>
+            <span class="spacer"></span>
+            <button type="button" id="bGalRefresh">🔄 刷新</button>
+            <button type="button" class="primary" id="bGalPublish">☁️ 发布当前配装</button>
+          </div>
+          <div class="cardSub" style="margin:6px 0 10px">
+            ${esc(srvInfo.label)} 配装广场 · 共 <b>${filtered.length}</b>${filtered.length !== items.length ? ` / ${items.length}` : ""} 套线上方案（每套方案受原作者密钥保护，他人仅可查看或另存副本）
+          </div>
+          ${galleryLoading
+            ? `<div class="empty">正在加载线上配装广场…</div>`
+            : galleryError
+              ? `<div class="empty">${esc(galleryError)}</div>`
+              : filtered.length
+                ? `<div class="ddonGalleryGrid">${cardsHtml}</div>`
+                : `<div class="empty">暂无符合条件的线上配装。点击右上「☁️ 发布当前配装」成为第一个分享者！</div>`}
+        </div>`;
+    };
+
+    const activePubToken = activePublished ? getPublishedToken(activePublished.server, activePublished.id) : "";
+    const pubBannerHtml = activePublished
+      ? activePubToken
+        ? `<div class="ddonPubBanner mine">
+            <span>✅ 你发布的线上方案「<b>${esc(activePublished.meta?.n || state.name || activePublished.id)}</b>」（仅你凭密钥可更新或下架）</span>
+            <span class="spacer"></span>
+            <button type="button" data-pub-update>☁️ 同步更新</button>
+            <button type="button" data-pub-copy>🔗 复制链接</button>
+            <button type="button" data-pub-key>🔑 查看密钥</button>
+            <button type="button" data-pub-del style="color:var(--err)">🗑️ 下架</button>
+          </div>`
+        : `<div class="ddonPubBanner readonly">
+            <span>🔒 线上只读方案「<b>${esc(activePublished.meta?.n || state.name || activePublished.id)}</b>」· 作者：<b>${esc(activePublished.meta?.a || "匿名")}</b>（可自由试改或另存为自己的新方案，无法修改原发布）</span>
+            <span class="spacer"></span>
+            <button type="button" data-pub-copy>🔗 复制链接</button>
+            <button type="button" data-pub-claim>🔑 我是作者</button>
+            <button type="button" data-pub-detach title="脱离线上引用并作为草稿编辑">× 脱离</button>
+          </div>`
+      : "";
+
     const equippedSkills = state.skills.slice(0, 8).filter(Boolean).length;
     const sourceItemCount = totals.usedGearList.length + totals.usedCrestCounts.size;
     const savedOptionsHtml = savedBuilds.length
@@ -3073,9 +3587,10 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       <div class="wrap">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
           <div style="font-size:17px;font-weight:700">${esc(srvInfo.label)} · 角色配装器</div>
-          <span class="tag accent">遊戲介面佈局 · 14 槽紙娃娃 · 紋章與能力 Cost · 連結分享</span>
+          <span class="tag accent">遊戲介面佈局 · 14 槽紙娃娃 · 短鏈分享 · 線上廣場</span>
           <span class="spacer"></span>
           <button type="button" class="primary" id="bShareBtn">🔗 复制分享链接</button>
+          <button type="button" id="bPublishBtn">☁️ 发布到广场</button>
           <button type="button" id="bSaveBtn">💾 保存方案</button>
           <select id="bLoadSel" style="padding:4px 8px;font-size:12px;max-width:210px">
             <option value="">读取本地方案 (${savedBuilds.length})…</option>
@@ -3093,12 +3608,15 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
             </button>`).join("")}
         </div>
 
+        ${pubBannerHtml}
+
         <div class="ddonSheet">
           <div class="ddonTabs" id="bMainTabs" role="tablist">
             <button type="button" class="ddonTab ${mainTab === "equip" ? "on" : ""}" data-mtab="equip">狀態·裝備</button>
             <button type="button" class="ddonTab ${mainTab === "resist" ? "on" : ""}" data-mtab="resist">抗性和特性</button>
             <button type="button" class="ddonTab ${mainTab === "skills" ? "on" : ""}" data-mtab="skills">技能·能力 <small>${equippedSkills}/8 技 · ${state.abilities.length}/10 · ${totals.totalCost}/${state.costCap}</small></button>
             <button type="button" class="ddonTab ${mainTab === "sources" ? "on" : ""}" data-mtab="sources">獲取與配方 <small>${sourceItemCount}</small></button>
+            <button type="button" class="ddonTab ${mainTab === "gallery" ? "on" : ""}" data-mtab="gallery">🌐 配裝廣場${Array.isArray(galleryItems) ? ` <small>${galleryItems.length}</small>` : ""}</button>
           </div>
 
           <div class="ddonSheetBody" id="bSheetBody">
@@ -3108,7 +3626,9 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
                 ? renderResistTab()
                 : mainTab === "skills"
                   ? renderSkillsTab()
-                  : renderSourcesTab()}
+                  : mainTab === "sources"
+                    ? renderSourcesTab()
+                    : renderGalleryTab()}
           </div>
         </div>
       </div>
@@ -3123,6 +3643,32 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       const btn = ev.target.closest("[data-mtab]");
       if (!btn) return;
       mainTab = btn.dataset.mtab;
+      if (mainTab === "gallery" && galleryItems === null) {
+        fetchGalleryList(false);
+        return;
+      }
+      render();
+    });
+    root.querySelector("#bPublishBtn")?.addEventListener("click", () => openPublishModal(false));
+    root.querySelector("[data-pub-update]")?.addEventListener("click", () => openPublishModal(true));
+    root.querySelector("[data-pub-copy]")?.addEventListener("click", () => {
+      if (activePublished) copyTextWithPrompt(buildPublicUrl(activePublished.id), "已复制线上广场链接", "复制以下广场分享链接：");
+    });
+    root.querySelector("[data-pub-key]")?.addEventListener("click", () => {
+      if (!activePublished) return;
+      const tok = getPublishedToken(activePublished.server, activePublished.id);
+      if (tok) openTokenRevealModal("🔑 作者管理密钥", activePublished.id, tok, false);
+    });
+    root.querySelector("[data-pub-claim]")?.addEventListener("click", () => {
+      if (activePublished) openClaimTokenModal(activePublished.id);
+    });
+    root.querySelector("[data-pub-del]")?.addEventListener("click", () => {
+      if (activePublished) unpublishBuild(activePublished.id, activePublished.meta?.n || state.name || activePublished.id);
+    });
+    root.querySelector("[data-pub-detach]")?.addEventListener("click", () => {
+      activePublished = null;
+      history.replaceState(null, "", buildHash(`/s/${serverKey}/builder`));
+      toast("已脱离线上方案引用，现在是本地草稿");
       render();
     });
     root.querySelector("#bShareBtn")?.addEventListener("click", async (ev) => {
@@ -3215,6 +3761,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       if (!loaded) return;
       Object.assign(state, loaded);
       state.name = savedBuilds[idx].name;
+      activePublished = null;
       jobDrafts.clear();
       toast(`已读取方案「${savedBuilds[idx].name}」`);
       render();
@@ -3379,6 +3926,31 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         render();
         return;
       }
+      if (ev.target.closest("#bGalRefresh")) {
+        fetchGalleryList(true);
+        return;
+      }
+      if (ev.target.closest("#bGalPublish")) {
+        openPublishModal(false);
+        return;
+      }
+      const galCopy = ev.target.closest("[data-gal-copy]");
+      if (galCopy) {
+        copyTextWithPrompt(buildPublicUrl(galCopy.dataset.galCopy), "已复制广场分享链接", "复制以下广场分享链接：");
+        return;
+      }
+      const galKey = ev.target.closest("[data-gal-key]");
+      if (galKey) {
+        const id = galKey.dataset.galKey;
+        const tok = getPublishedToken(serverKey, id);
+        if (tok) openTokenRevealModal("🔑 作者管理密钥", id, tok, false);
+        return;
+      }
+      const galDel = ev.target.closest("[data-gal-del]");
+      if (galDel) {
+        unpublishBuild(galDel.dataset.galDel, galDel.dataset.galName);
+        return;
+      }
       if (ev.target.closest("#bAddAbilityBtn, [data-add-ab]")) {
         openAbilityPicker();
       }
@@ -3425,6 +3997,21 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         render();
         return;
       }
+      if (ev.target.id === "bGalJob") {
+        galleryJobFilter = ev.target.value;
+        render();
+        return;
+      }
+      if (ev.target.id === "bGalSort") {
+        gallerySort = ev.target.value;
+        render();
+        return;
+      }
+      if (ev.target.id === "bGalMine") {
+        galleryMineOnly = Boolean(ev.target.checked);
+        render();
+        return;
+      }
       if (ev.target.id === "bCostCap") {
         const val = Number(ev.target.value);
         if (Number.isFinite(val)) {
@@ -3435,6 +4022,17 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     });
 
     bodyEl?.addEventListener("input", (ev) => {
+      if (ev.target.id === "bGalQ") {
+        galleryQuery = ev.target.value;
+        const prevPos = ev.target.selectionStart;
+        render();
+        const inp = root.querySelector("#bGalQ");
+        if (inp) {
+          inp.focus({ preventScroll: true });
+          try { inp.setSelectionRange(prevPos, prevPos); } catch {}
+        }
+        return;
+      }
       const emStatInp = ev.target.closest("[data-em-stat]");
       if (emStatInp) {
         const k = emStatInp.dataset.emStat;
