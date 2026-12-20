@@ -6,14 +6,14 @@
 - **仓库**：`CHENKEHAN001/ddon-hub`（本地 `E:\gemini\ddon-hub`）
 - **正式线上主域名**：`https://ddon-hub.com`（备用地址 `https://ddon-hub.3605369480.workers.dev`）
 - **交付形态**：**仅保留 Cloudflare Workers 网页版**（用户已明确决定删除电脑版 exe、手机离线单文件 HTML 及旧 DSH 插件耦合，切勿重新引入 `esbuild` / `postject` / `rcedit` 或多端分叉页面）。
-- **v3.0 Phase 2.5**：首页、服务器总览和各模块由 `web/js/` 的 12 个原生 ES Modules 处理。入口为 `web/index.html`，共享样式位于 `web/styles.css`，沿用深炭黑暗色系。路由按需加载分包并复用会话缓存。
+- **v3.0 Phase 2.5**：首页、服务器总览和各模块由 `web/js/` 的 13 个原生 ES Modules 处理（新增 `builder-view.js` 角色配装器）。入口为 `web/index.html`，共享样式位于 `web/styles.css`，沿用深炭黑暗色系。路由按需加载分包并复用会话缓存。
 - **零外部依赖**：纯 Node.js 20+ 运行，无第三方 npm 依赖。
 
 ## 关键目录与入口
 - `scripts/sync-data.mjs` + `scripts/lib/sources.mjs`：自包含三服实时数据同步管线（默认每次直连拉最新，绝不使用永久 `%TEMP%` 缓存；支持 `--cache-dir` 仅限本地调试）。
 - `data/zh-dict.json` 保存从 GitHub 实时重建的 `enemy`、`spot`、`stage`、`item`、`npc`、`skill`（含 `custom_skill_name_*` / `normal_skill_name_*` / `ability_name` 共 843 条）和术语快照。`data/zh-quests.json` 保存任务、布告栏标题及额外装备和 NPC 译文。两份快照均随每日同步更新，可供翻译上游超时后继续构建。
-- `build/make-web.js` 重建 `dist/site/`，复制 `web/`，解码两个 PNG 并输出九个 JSON。 `meta.json` 含字典、服务器元信息及 `phase2Counts`。三份 `server-*.json` 各自包含该服完整变体、物品来源、地图刷点和采集。共享包为 `map-meta.json`、`craft.json`、`skills.json`、`equipment.json` 和 `quests.json`。
-- `build/web-check.js` 校验 12 个 ES Modules、Worker 的 6 条路由、9 个 JSON 与所有静态文件的 15 MiB 上限，以及三服隔离、配方、坐标和本机路径限制。图鉴校验包括 `meta.phase2Counts`、装备星级和至少 95% 大图标覆盖、11 职业图标、任务汉化、NPC、奖励池及本服数据。
+- `build/make-web.js` 重建 `dist/site/`，复制 `web/`，解码两个 PNG 并输出十个 JSON。 `meta.json` 含字典、服务器元信息及 `phase2Counts`。三份 `server-*.json` 各自包含该服完整变体、物品来源、地图刷点和采集。共享包为 `map-meta.json`、`craft.json`、`skills.json`、`equipment.json`、`quests.json` 和 `builder.json`。
+- `build/web-check.js` 校验 13 个 ES Modules、Worker 的 6 条路由、10 个 JSON 与所有静态文件的 15 MiB 上限，以及三服隔离、配方、坐标和本机路径限制。图鉴校验包括 `meta.phase2Counts`、装备星级和至少 95% 大图标覆盖、11 职业图标、任务汉化、NPC、奖励池、本服数据及配装器分包完整性（`builder.json` 至少 400 枚纹章、350 条带 Cost 能力、11 职业自定义技能均 ≥ 6 条）。
 - `worker/index.js` 代理三服状态、公告、`/api/legacy-boardquests` 和 `/api/map-asset/*`。布告栏的上游 GET 在边缘缓存 60 秒，浏览器响应使用 CORS 和 `no-store`。地图底图、刷点、装备大图标与小图标及职业图标缓存 24 小时，可回退到 GitHub Raw。
 - `.github/workflows/sync-servers.yml`：每日 UTC 04:00（北京时间 12:00）+ 手动触发自动运行 `npm run update`，仅在数据有变更且校验全过时自动 `git pull --rebase --autostash` 并提交推送（触发 Cloudflare Workers Builds 自动部署）。
 
@@ -38,7 +38,8 @@
 ## Phase 2.5 图鉴数据与交互
 
 - `scripts/lib/sources.mjs` 从 [ddon-reference 的 master 归档](https://codeload.github.com/pacampbell/ddon-reference/tar.gz/refs/heads/master) 读取装备与三类任务。使用 Node 内置解压和 USTAR、GNU 长名、PAX 路径解析。可选 [LegacyDDON 物品表](https://legacyddon.com/api/items) 补充物理类型、缺漏装备和 Legacy 属性差异。两个请求均使用现有重试、超时和 `--cache-dir` 机制。
-- `scripts/lib/catalogues.mjs` 输出 `src/servers/equipment.json` 与 `quests.json`，连同既有的六份源快照共八份。装备按 `craft.starBase[id] || id` 聚合，星级取装备属性表的实际 `quality`，例如白鹰套装的基础分组 ID 对应四星。属性共享参考表与本服取得来源分别取自各自分包。
+- `scripts/lib/catalogues.mjs` 输出 `src/servers/equipment.json`、`quests.json` 与 `builder.json`（连同既有的六份源快照共九份）。装备按 `craft.starBase[id] || id` 聚合，星级取装备属性表的实际 `quality`，例如白鹰套装的基础分组 ID 对应四星。属性共享参考表与本服取得来源分别取自各自分包。
+- **角色配装器（`#/s/:server/builder`）**：`builder.json` 由 `legacyddon.com/api/items`（1,207 枚带 56 种参数中文映射的纹章）、`Arrowgene SkillData.json`（500 条含精确 Cost / 职业 / 等级的能力与秘传）及工作台 `ability_name/info.gmd` + `custom_skill_name/info_01..11.gmd`（11 职业自定义技能与说明）自动同步生成。支持 11 职业切换、14 槽装备与星级切换、纹章槽镶嵌与一键填满空槽、4 槽自定义技能、10 槽跨职业能力与可调 Cost 上限进度条（默认 63）、实时属性/耐性/特攻/积蓄/重量汇总（Legacy 优先读取 `tier.legacy` 差异）、本服获取与配方总览、`localStorage` 多方案保存及 URL `?b=...` Base64URL 分享还原。
 - `#/s/:server/weapons`、`#/s/:server/armors` 和 `#/s/:server/quests` 支持 `?open=`。装备链接接受基础与星级 ID。两组世界任务各自复用一个任务 ID，链接额外携带 `group`，保留两地独立任务和奖励。
 - Hub 首次输入后才请求装备和任务分包，并在「资料图鉴」上方动态渲染「本服特色频道与专属玩法」导览卡片（按 `pack.server.variants` 实时计算 Revival `Boss Rush / 联动 / 自定义`、Rising `Channel 4`、Legacy `任务怪 / 警戒怪` 的开放/差异副本按钮，直达对应频道的地图、敌人与掉落）。任务奖励、素材、配方与装备属性使用物品 ID 互跳。Legacy 任务怪从当前服分包的 `mapSpawns.quest.spawns` 读取，舞台 ID、标题、任务 ID、区域分别位于索引 `1`、`7`、`8`、`9`。任务图鉴按 ID 与区域匹配有坐标的记录，地图链接按任务、区域和舞台高亮。
 - `scripts/lib/translations.mjs` 按 GMD 路径和读取序号连接 DDON-translation 的英文与繁中 CSV，用 Key、日文原文和归档路径校验。工作台归档里的 `batch_*.json` 按行或 `refs` 补充译文，`gmd_supplement.csv` 同键优先。五类词库和任务均用这一套数据，`spot_name.gmd` 优先于 `stage_list.gmd`。工作台的 `glossary.md` 提供正式职业名和固定术语，`charMap` 用于折叠简繁及日文新字体搜索。
@@ -72,6 +73,6 @@
 ## 常用验收命令
 ```powershell
 npm run update   # 拉取三服最新数据 + 公告 -> 构建 dist/site -> 全量校验
-npm run build    # 从本地快照重建静态资源及九个数据包
+npm run build    # 从本地快照重建静态资源及十个数据包
 npm run check    # 校验静态资源、ES Module、Worker 和数据契约
 ```

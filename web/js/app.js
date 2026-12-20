@@ -1,5 +1,6 @@
 import { renderCraftView } from "./craft-view.js";
 import { renderArmorsView } from "./armors-view.js";
+import { renderBuilderView } from "./builder-view.js";
 import { renderEnemiesView } from "./enemies-view.js";
 import { renderHome } from "./home.js";
 import { renderHub } from "./hub.js";
@@ -41,6 +42,7 @@ const SECTION_NAMES = {
   weapons: "武器图鉴",
   armors: "防具与首饰",
   quests: "任务图鉴",
+  builder: "角色配装器",
 };
 
 function renderTopbar(meta, serverKey, section) {
@@ -68,6 +70,7 @@ function renderTopbar(meta, serverKey, section) {
               <a class="pill ${section === "weapons" ? "on" : ""}" href="#/s/${esc(serverKey)}/weapons">武器</a>
               <a class="pill ${section === "armors" ? "on" : ""}" href="#/s/${esc(serverKey)}/armors">防具</a>
               <a class="pill ${section === "quests" ? "on" : ""}" href="#/s/${esc(serverKey)}/quests">任务</a>
+              <a class="pill ${section === "builder" ? "on" : ""}" href="#/s/${esc(serverKey)}/builder">配装器</a>
             </div>`
           : `<span class="tag">三服自动同步 · 网页版</span>`
       }
@@ -123,6 +126,10 @@ async function renderRoute() {
     }
     if (section === "skills") {
       await renderSkillsView(viewRoot, meta, serverKey, query, navigate);
+      return;
+    }
+    if (section === "builder") {
+      await renderBuilderView(viewRoot, meta, serverKey, query, navigate);
       return;
     }
     const catalogue = { weapons: renderWeaponsView, armors: renderArmorsView, quests: renderQuestsView };

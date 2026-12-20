@@ -16,10 +16,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildEquipment, buildQuests, buildServerQuestData } from "./lib/catalogues.mjs";
+import { buildBuilderData, buildEquipment, buildQuests, buildServerQuestData } from "./lib/catalogues.mjs";
 import { buildTranslationIndex, extractTranslations, localizeTerms, questWithTranslation } from "./lib/translations.mjs";
 import {
   ARROWGENE_ITEMLIST,
+  ARROWGENE_SKILL_DATA,
   FORMAL_STAGE_ZH,
   LEGACY_BASE,
   LEGACY_BOARD_URL,
@@ -1071,6 +1072,7 @@ async function main() {
     ["npcIdRaw", () => fetchJson(`${MAP_BASE}npc_id.json`, fetchOpts("map-npc-id.json"))],
     ["risingItemNames", () => fetchJson(`${MAP_BASE}itemNames.json`, fetchOpts("map-item-names.json", { optional: true }))],
     ["agItemListCsv", () => fetchText(ARROWGENE_ITEMLIST, fetchOpts("ag-itemlist.csv", { optional: true }))],
+    ["agSkillData", () => fetchJson(ARROWGENE_SKILL_DATA, fetchOpts("ag-skill-data.json", { optional: true }))],
   ];
 
   const fetchedEntries = await mapConcurrent(fetchTasks, 6, async ([name, fn]) => {
@@ -1392,6 +1394,11 @@ async function main() {
       }
     }
   }
+  for (const [id, item] of Object.entries(data.legItems || {})) {
+    if ((item.instances || []).some((row) => row.type === "Material" && row.icon?.iconNo === 1047 && row.params?.length)) {
+      ensureItem(id);
+    }
+  }
 
   // Coords
   const legacySpawnPoints = {};
@@ -1524,10 +1531,12 @@ async function main() {
     throw new Error(`Incomplete catalogues: weapons=${weapons}, armors=${armors}, quests=${quests.quests.length}, titled=${titled}`);
   }
   if (Buffer.byteLength(JSON.stringify(quests)) >= 3.5 * 1024 * 1024) throw new Error("Quest package exceeds 3.5 MiB");
+  const builder = buildBuilderData(data.legItems, data.agSkillData, translations, itemsDict, capturedAt, zhDict.terms.jobs);
+
   const outputs = {
     "index.json": indexPayload, "item-sources.json": itemSourcesPayload, "craft.json": craftPayload,
     "coords.json": coordsPayload, "map-meta.json": mapMeta, "map-spawns.json": mapSpawns,
-    "equipment.json": equipment, "quests.json": quests,
+    "equipment.json": equipment, "quests.json": quests, "builder.json": builder,
   };
   for (const [name, payload] of Object.entries(outputs)) writeJsonAtomic(path.join(OUT_DIR, name), payload);
   if (translationIndex) {

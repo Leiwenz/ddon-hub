@@ -1,6 +1,7 @@
 import { parseCsv, TRANSLATION_SOURCES } from "./sources.mjs";
 
 const NAME_FILES = /\/(enemy_name|spot_name|area\d+_spot_name|stage_list|area_list|field_area_name|land_name|item_name|npc_name|custom_skill_name_\d+|normal_skill_name_\d+|ability_name)\.gmd$/;
+const BUILDER_INFO_FILES = /\/(ability_info|custom_skill_info_\d+)\.gmd$/;
 const QUEST_FILE = /\/quest_info\/q(\d{8})_(\d+)\.gmd$/;
 const WORD_TABLES = {
   enemy: ["enemy_name"], spot: ["spot_name", "area_spot_name"],
@@ -105,18 +106,20 @@ function collectRows(raw) {
     const path = file?.replace(/\\/g, "/").toLowerCase();
     const slot = Number(readIndex);
     if (!path || !readIndex?.toString().trim() || !Number.isSafeInteger(slot) || slot < 0) return;
-    const nameType = path.match(NAME_FILES)?.[1]
-      .replace(/^area\d+_/, "area_")
+    const rawNameMatch = path.match(NAME_FILES)?.[1];
+    const nameType = rawNameMatch
+      ?.replace(/^area\d+_/, "area_")
       .replace(/^(custom_skill_name|normal_skill_name)_\d+$/, "$1");
+    const builderInfoType = path.match(BUILDER_INFO_FILES)?.[1] || null;
     const quest = path.match(QUEST_FILE);
-    if (!nameType && !quest) return;
+    if (!nameType && !builderInfoType && !quest) return;
     const id = `${path}:${slot}`;
     const rows = slots.get(id) || [];
     arc = arc?.replace(/\\/g, "/").toLowerCase();
     const existing = matchingRow(rows, key, jp, arc);
     const zh = source && (nameType ? localizedName : chineseText)(text, jp || existing?.jp);
     if (source && !zh) return;
-    const entry = existing || { path, slot, key, jp, arc, nameType, quest };
+    const entry = existing || { path, slot, key, jp, arc, nameType, rawNameMatch, builderInfoType, quest };
     if (!existing) rows.push(entry);
     entry.jp ||= jp;
     if (source) {
@@ -195,14 +198,25 @@ export function buildTranslationIndex(raw, previous) {
   const { preferred, ...terms } = readGlossary(raw.glossary);
   const byType = new Map();
   const questFiles = new Map();
+  const builderSlots = new Map();
   for (const rows of collectRows(raw).values()) {
     const row = rows.reduce((best, candidate) => (candidate.priority || 0) > (best.priority || 0) ? candidate : best);
     if (row.zh) row.zh = preferred.get(textKey(row.en)) || localizeTerms(row.zh, terms);
+    if (row.rawNameMatch === "ability_name" || /^custom_skill_name_\d+$/.test(row.rawNameMatch || "")) {
+      const groupKey = row.rawNameMatch;
+      if (!builderSlots.has(groupKey)) builderSlots.set(groupKey, new Map());
+      builderSlots.get(groupKey).set(row.slot, row);
+    }
+    if (row.builderInfoType) {
+      if (!builderSlots.has(row.builderInfoType)) builderSlots.set(row.builderInfoType, new Map());
+      builderSlots.get(row.builderInfoType).set(row.slot, row);
+      continue;
+    }
     if (row.nameType) {
       if (!row.zh) continue;
       if (!byType.has(row.nameType)) byType.set(row.nameType, []);
       byType.get(row.nameType).push(row);
-    } else {
+    } else if (row.quest) {
       if (!questFiles.has(row.path)) questFiles.set(row.path, new Map());
       questFiles.get(row.path).set(row.slot, row);
     }
@@ -238,7 +252,47 @@ export function buildTranslationIndex(raw, previous) {
     const m = p?.match(QUEST_FILE);
     if (m) serverArchiveQuestIds.add(String(Number(m[1])));
   }
-  return { dict, lookup, questGroups, boardTitles, serverArchiveQuestIds, aliases: raw.aliases };
+  const builderTexts = { abilities: {}, customSkills: {} };
+  const abNames = builderSlots.get("ability_name") || new Map();
+  const abInfos = builderSlots.get("ability_info") || new Map();
+  for (const [slot, row] of abNames.entries()) {
+    const m = /^ABILITY_NAME_(\d+)$/i.exec(row.key || "");
+    if (!m) continue;
+    const id = String(Number(m[1]));
+    const info = abInfos.get(slot);
+    builderTexts.abilities[id] = {
+      zh: row.zh || "",
+      ja: clean(row.jp || ""),
+      en: clean(row.en || ""),
+      descZh: info?.zh || "",
+    };
+  }
+  for (let j = 1; j <= 11; j++) {
+    const pad = String(j).padStart(2, "0");
+    const names = builderSlots.get(`custom_skill_name_${pad}`) || new Map();
+    const infos = builderSlots.get(`custom_skill_info_${pad}`) || new Map();
+    const list = [];
+    for (const [slot, row] of [...names.entries()].sort(([a], [b]) => a - b)) {
+      const zh = row.zh || "";
+      const ja = clean(row.jp || "");
+      const en = clean(row.en || "");
+      if (!zh && !ja && !en) continue;
+      if (/^(?:ダミー|テスト|dummy|test|none|-+)$/i.test(ja || en || zh)) continue;
+      const keyMatch = /^CUSTOM_SKILL_NAME_\d+_(\d+)$/i.exec(row.key || "");
+      const info = infos.get(slot);
+      list.push({
+        id: keyMatch ? String(Number(keyMatch[1])) : `${pad}_${slot}`,
+        slot,
+        zh: zh || ja || en,
+        ja,
+        en,
+        descZh: info?.zh || "",
+      });
+    }
+    builderTexts.customSkills[pad] = list;
+  }
+
+  return { dict, lookup, questGroups, boardTitles, serverArchiveQuestIds, builderTexts, aliases: raw.aliases };
 }
 
 function customQuestCategory(id) {
@@ -249,7 +303,7 @@ function customQuestCategory(id) {
 }
 
 export function extractTranslations(index, quests, items, npcNames) {
-  const { dict: zhDict, lookup, questGroups, boardTitles, serverArchiveQuestIds, aliases } = index;
+  const { dict: zhDict, lookup, questGroups, boardTitles, serverArchiveQuestIds, builderTexts, aliases } = index;
   const baseQuestIds = new Set(quests.map((quest) => String(quest.id)));
   const customQuests = [];
   for (const id of [...(serverArchiveQuestIds || [])].sort((a, b) => Number(a) - Number(b))) {
@@ -278,7 +332,7 @@ export function extractTranslations(index, quests, items, npcNames) {
   const translations = {
     sources: TRANSLATION_SOURCES,
     quests: Object.fromEntries(quests.map((quest) => [`${quest.id}:${quest.group}`, questInfo(questGroups, quest)])),
-    boardTitles, customQuests, enemyAliases, items: {}, npcs: {}, charMap: {},
+    boardTitles, customQuests, builderTexts, enemyAliases, items: {}, npcs: {}, charMap: {},
   };
   const itemNames = lookup.item;
   for (const [id, { ja, en }] of items) {

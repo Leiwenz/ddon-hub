@@ -8,6 +8,7 @@ const cache = {
   skills: null,
   equipment: null,
   quests: null,
+  builder: null,
   servers: new Map(),
   enemyPos: new Map(),
 };
@@ -79,6 +80,17 @@ export async function loadEquipment() {
 export async function loadQuests() {
   if (!cache.quests) cache.quests = await fetchJsonOnce("quests", "./data/quests.json");
   return cache.quests;
+}
+
+export async function loadBuilder() {
+  if (!cache.builder) {
+    const data = await fetchJsonOnce("builder", "./data/builder.json");
+    if (cache.builder) return cache.builder;
+    const crestById = new Map((data.crests || []).map((c) => [c.id, c]));
+    const abilityById = new Map((data.abilities || []).map((a) => [a.id, a]));
+    cache.builder = { ...data, crestById, abilityById };
+  }
+  return cache.builder;
 }
 
 export async function loadEnemyPositions(stageNo) {
@@ -172,12 +184,19 @@ export function esc(value) {
     .replace(/"/g, "&quot;");
 }
 
+const EXTRA_CHAR_MAP = {
+  虛: "虚", 傑: "杰", 撃: "击", 擊: "击", 劍: "剑", 剣: "剑", 彎: "弯", 斬: "斩",
+  閃: "闪", 鬥: "斗", 闘: "斗", 勢: "势", 滅: "灭", 聖: "圣", 闇: "暗", 紋: "纹",
+  剛: "刚", 氣: "气", 気: "气", 絕: "绝", 絶: "绝", 飛: "飞", 護: "护", 盾: "盾",
+  圓: "圆", 円: "圆", 遊: "游", 獵: "猎", 煉: "炼", 鍊: "炼", 術: "术", 師: "师",
+  槍: "枪", 靈: "灵", 霊: "灵", 蝕: "蚀", 殘: "残", 戰: "战", 戦: "战",
+};
+
 export function simplifyText(text, charMap) {
   if (!text) return "";
   const s = String(text).normalize("NFKC");
-  if (!charMap) return s;
   let out = "";
-  for (const ch of s) out += charMap[ch] || ch;
+  for (const ch of s) out += (charMap && charMap[ch]) || EXTRA_CHAR_MAP[ch] || ch;
   return out;
 }
 

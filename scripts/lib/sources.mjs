@@ -27,6 +27,8 @@ export const TRANSLATION_SOURCES = {
 };
 export const ARROWGENE_ITEMLIST =
   "https://raw.githubusercontent.com/sebastian-heinz/Arrowgene.DragonsDogmaOnline/refs/heads/develop/Arrowgene.Ddon.Shared/Files/Assets/itemlist.csv";
+export const ARROWGENE_SKILL_DATA =
+  "https://raw.githubusercontent.com/sebastian-heinz/Arrowgene.DragonsDogmaOnline/refs/heads/develop/Arrowgene.Ddon.Shared/Files/Assets/SkillData.json";
 
 export const FORMAL_STAGE_ZH = {
   "200": "白龍神殿雷澤",

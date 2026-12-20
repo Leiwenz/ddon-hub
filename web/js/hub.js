@@ -290,6 +290,15 @@ export async function renderHub(root, meta, serverKey, navigate) {
       foot: "查看任务 →",
       route: `/s/${serverKey}/quests`,
     },
+    {
+      id: "builder",
+      icon: "🧩",
+      title: "角色配装器",
+      badge: "14 槽 · 紋章 · 能力 Cost",
+      desc: "自由搭配 11 职业装备、星级、紋章镶嵌、4 槽自定义技能与 10 槽全职业能力 Cost，实时汇总面板与本服获取来源，支持链接分享。",
+      foot: "开始配装 →",
+      route: `/s/${serverKey}/builder`,
+    },
   ];
 
   root.innerHTML = `

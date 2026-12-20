@@ -136,7 +136,7 @@ function main() {
       mapGather: gather,
     })
   }
-  for (const name of ['map-meta.json', 'craft.json', 'equipment.json', 'quests.json']) {
+  for (const name of ['map-meta.json', 'craft.json', 'equipment.json', 'quests.json', 'builder.json']) {
     fs.copyFileSync(path.join(SOURCE_DIR, name), path.join(dataDir, name))
   }
   const zhDict = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'zh-dict.json'), 'utf8'))

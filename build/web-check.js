@@ -379,8 +379,8 @@ function main() {
   const jsDir = path.join(root, 'web', 'js')
   const modules = fs.readdirSync(jsDir).filter((name) => name.endsWith('.js')).sort()
   const builtModules = fs.readdirSync(path.join(site, 'js')).filter((name) => name.endsWith('.js')).sort()
-  assert(modules.length === 12 && ['app.js', 'weapons-view.js', 'armors-view.js', 'quests-view.js'].every((name) =>
-    modules.includes(name)), 'Expected 12 frontend modules including the Phase 2 views')
+  assert(modules.length === 13 && ['app.js', 'weapons-view.js', 'armors-view.js', 'quests-view.js', 'builder-view.js'].every((name) =>
+    modules.includes(name)), 'Expected 13 frontend modules including builder-view.js')
   assert.deepEqual(builtModules, modules, 'Missing or stale frontend modules')
   for (const name of builtModules) {
     const file = `js/${name}`
@@ -389,13 +389,13 @@ function main() {
   }
   console.log(`  ok  static files, 2 PNGs and ${builtModules.length} browser ES modules`)
 
-  const names = ['meta', ...serverKeys.map((key) => `server-${key}`), 'craft', 'map-meta', 'skills', 'equipment', 'quests']
+  const names = ['meta', ...serverKeys.map((key) => `server-${key}`), 'craft', 'map-meta', 'skills', 'equipment', 'quests', 'builder']
   const files = fs.readdirSync(path.join(site, 'data')).sort()
-  assert.deepEqual(files, names.map((name) => `${name}.json`).sort(), 'Expected nine JSON packages')
+  assert.deepEqual(files, names.map((name) => `${name}.json`).sort(), 'Expected ten JSON packages')
   const packages = Object.fromEntries(names.map((name) => [name, readData(name)]))
-  const { meta, craft, skills, equipment, quests, 'map-meta': mapMeta } = packages
+  const { meta, craft, skills, equipment, quests, builder, 'map-meta': mapMeta } = packages
   const packs = Object.fromEntries(serverKeys.map((key) => [key, packages[`server-${key}`]]))
-  console.log('  ok  9 JSON packages parse and all static files are smaller than 15 MiB')
+  console.log('  ok  10 JSON packages parse and all static files are smaller than 15 MiB')
   checkServers(meta, packs)
   assert(count(meta.charMap) > 100, 'Missing charMap entries')
   assert(craft.craft.length > 1000 && count(craft.starOf) > 5000, 'Craft data incomplete')
@@ -406,6 +406,12 @@ function main() {
   checkMap(mapMeta)
   checkLocalization(meta, equipment, skills, quests, mapMeta)
   checkCatalogues(meta, equipment, quests, craft, mapMeta, packs.legacy.mapSpawns.quest)
+  assert(Array.isArray(builder.crests) && builder.crests.length >= 400, `Incomplete builder crests: ${builder.crests?.length}`)
+  assert(Array.isArray(builder.abilities) && builder.abilities.length >= 350, `Incomplete builder abilities: ${builder.abilities?.length}`)
+  assert(Object.keys(builder.customSkills || {}).length === 11 &&
+    Object.values(builder.customSkills).every((list) => Array.isArray(list) && list.length >= 6),
+    'Incomplete builder customSkills per job')
+  console.log(`  ok  builder: ${builder.crests.length} crests, ${builder.abilities.length} abilities (with Cost), 11 jobs customSkills`)
 
   const workerFile = path.join(root, 'worker', 'index.js')
   const worker = fs.readFileSync(workerFile, 'utf8')

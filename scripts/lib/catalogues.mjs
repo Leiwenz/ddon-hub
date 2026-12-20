@@ -1,4 +1,4 @@
-import { LEGACY_BASE, LEGACY_BOARD_URL, MAP_BASE, REFERENCE_ARCHIVE, REVIVAL_BASE, parseCsvObjects } from "./sources.mjs";
+import { ARROWGENE_SKILL_DATA, LEGACY_BASE, LEGACY_BOARD_URL, MAP_BASE, REFERENCE_ARCHIVE, REVIVAL_BASE, parseCsvObjects } from "./sources.mjs";
 import { textKey } from "./translations.mjs";
 
 const SLOT_LABELS = {
@@ -430,5 +430,160 @@ export function buildServerQuestData(data, quests, translations, mapMeta, legacy
       targetTitles,
       titles: translations.boardTitles,
     },
+  };
+}
+
+const JOB_ID_TO_KEY = {
+  0: "all",
+  1: "fighter",
+  2: "seeker",
+  3: "hunter",
+  4: "priest",
+  5: "shield_sage",
+  6: "sorcerer",
+  7: "warrior",
+  8: "element_archer",
+  9: "alchemist",
+  10: "spirit_lancer",
+  11: "high_scepter",
+};
+
+const CREST_PARAM_LABELS = {
+  ATTACK_UP_ELEMENT: "物理攻擊力",
+  MAGICATTACK_UP_ELEMENT: "魔法攻擊力",
+  POWERREV_UP_ELEMENT: "吹飛力",
+  StanSav_UP_ELEMENT: "氣絕力",
+  WEIGHT_DOWN_ELEMENT: "重量減輕",
+  AWAKENING_WEIGHT_LIGHTRY: "裝備輕量化",
+  ALL_WEIGHT_REDUCTION_EX: "全裝備重量減輕",
+  LOW_LV_EXP_UP: "低等級經驗加成",
+  DASH_ST_UP: "衝刺耐力減免",
+  REDUCE_DASH_ST_COST_EX: "衝刺耐力減免 EX",
+  JUMP_UP: "跳躍高度提升",
+  INCREASE_JUMP_HEIGHT_EX: "跳躍高度提升 EX",
+  CLIME_SPD_UP: "攀爬速度提升",
+  INCREASE_CLIMB_SPEED_EX: "攀爬速度提升 EX",
+  BB_JOB_PHYS_UP: "黒咒迷宮物攻強化",
+  BB_JOB_ELE_UP: "黒咒迷宮屬性強化",
+  VsEm00_DEMIHUMAN_UP_ELEMENT: "亞人特攻",
+  VsEm01_BEAST_UP_ELEMENT: "獸類特攻",
+  VsEm02_KIZIN_UP_ELEMENT: "鬼人特攻",
+  VsEm03_ZOMBIE_UP_ELEMENT: "不死特攻",
+  VsEm04_SKELETON_UP_ELEMENT: "骸骨特攻",
+  VsEm05_WINGED_UP_ELEMENT: "有翼特攻",
+  VsEm06_GIANT_UP_ELEMENT: "巨人特攻",
+  VsEm07_SOFT_BODY_UP_ELEMENT: "軟體特攻",
+  VsEm08_GHOST_UP_ELEMENT: "靈體特攻",
+  VsEm09_CURSE_UP_ELEMENT: "魔族特攻",
+  VsEm10_ART_EVIL_UP_ELEMENT: "造魔特攻",
+  VsEm11_HUMAN_UP_ELEMENT: "人類特攻",
+  VsEm12_ALCHEMY_UP_ELEMENT: "煉金特攻",
+  VsEm13_DRAGON_UP_ELEMENT: "龍族特攻",
+  VsEm14_EVIL_UP_ELEMENT: "惡魔特攻",
+  VsEm15_EROSION_UP_ELEMENT: "侵蝕特攻",
+  VsEm16_ARMORED_UP_ELEMENT: "戰甲特攻",
+  PoisonSav_UP_ELEMENT: "中毒積蓄值",
+  SlowSav_UP_ELEMENT: "減速積蓄值",
+  SleepSav_UP_ELEMENT: "睡眠積蓄值",
+  WaterSav_UP_ELEMENT: "浸水積蓄值",
+  OilSav_UP_ELEMENT: "油污積蓄值",
+  SealSav_UP_ELEMENT: "技能封印積蓄值",
+  SoftBodySav_UP_ELEMENT: "軟體化積蓄值",
+  StoneSav_UP_ELEMENT: "石化積蓄值",
+  GoldSav_UP_ELEMENT: "黃金化積蓄值",
+  SpredSav_UP_ELEMENT: "燃燒積蓄值",
+  FreezeSav_UP_ELEMENT: "凍結積蓄值",
+  ShockSav_UP_ELEMENT: "觸電積蓄值",
+  CrossSav_UP_ELEMENT: "聖吸積蓄值",
+  BlindSav_UP_ELEMENT: "失明積蓄值",
+  FallFireSav_UP_ELEMENT: "火耐性降低積蓄值",
+  FallIceSav_UP_ELEMENT: "冰耐性降低積蓄值",
+  FallThunderSav_UP_ELEMENT: "雷耐性降低積蓄值",
+  FallSaintSav_UP_ELEMENT: "聖耐性降低積蓄值",
+  FallBlindSav_UP_ELEMENT: "闇耐性降低積蓄值",
+  FallAttackSav_UP_ELEMENT: "物攻降低積蓄值",
+  FallDefSav_UP_ELEMENT: "物防降低積蓄值",
+  FallMagicSav_UP_ELEMENT: "魔攻降低積蓄值",
+  FallMagicDefSav_UP_ELEMENT: "魔防降低積蓄值",
+};
+
+export function buildBuilderData(legItems, skillData, translations, itemsDict, capturedAt, jobLabels) {
+  const crests = [];
+  for (const [id, item] of Object.entries(legItems || {})) {
+    const inst = (item.instances || []).find((row) => row.type === "Material" && row.icon?.iconNo === 1047);
+    if (!inst || !Array.isArray(inst.params) || inst.params.length === 0) continue;
+    const params = inst.params
+      .map((p) => [p.KindTypeName || String(p.KindType), Number(p.Parameters?.Param0 ?? 0)])
+      .filter(([kind]) => Boolean(kind));
+    if (!params.length) continue;
+    const names = itemsDict[id] || {};
+    const zh = names.zh || "";
+    const ja = names.ja || "";
+    const en = names.en || item.itemName || "";
+    if (!zh && !ja && !en) continue;
+    crests.push({
+      id: String(id),
+      zh,
+      ja,
+      en,
+      rank: Number(inst.rank || 0),
+      color: Number(inst.icon?.iconColNo || 0),
+      params,
+    });
+  }
+  crests.sort((a, b) => b.rank - a.rank || Number(b.id) - Number(a.id));
+
+  const abTexts = translations.builderTexts?.abilities || {};
+  const abilities = [];
+  const seenAbility = new Set();
+  const rawAbilities = [
+    ...(Array.isArray(skillData?.ability_data) ? skillData.ability_data : []),
+    ...(Array.isArray(skillData?.secret_ability_data) ? skillData.secret_ability_data : []),
+  ];
+  for (const row of rawAbilities) {
+    const id = String(row.AbilityNo);
+    if (!id || seenAbility.has(id)) continue;
+    const txt = abTexts[id];
+    if (!txt || (!txt.zh && !txt.ja && !txt.en)) continue;
+    seenAbility.add(id);
+    const job = JOB_ID_TO_KEY[row.Job] || "all";
+    abilities.push({
+      id,
+      job,
+      cost: Number(row.Cost || 0),
+      maxLv: Array.isArray(row.Params) && row.Params.length ? row.Params.length : 6,
+      zh: txt.zh || txt.ja || txt.en,
+      ja: txt.ja || "",
+      en: txt.en || "",
+      descZh: txt.descZh || "",
+    });
+  }
+  abilities.sort((a, b) => Number(a.id) - Number(b.id));
+
+  const customSkills = {};
+  const rawCustomSkills = translations.builderTexts?.customSkills || {};
+  for (let j = 1; j <= 11; j++) {
+    const key = JOB_ID_TO_KEY[j];
+    const pad = String(j).padStart(2, "0");
+    customSkills[key] = (rawCustomSkills[pad] || []).map((sk) => ({
+      id: String(sk.id),
+      zh: sk.zh,
+      ja: sk.ja,
+      en: sk.en,
+      descZh: sk.descZh || "",
+    }));
+  }
+
+  return {
+    capturedAt,
+    source: {
+      crests: `${LEGACY_BASE}items`,
+      abilities: ARROWGENE_SKILL_DATA,
+    },
+    jobLabels,
+    crestParamLabels: CREST_PARAM_LABELS,
+    crests,
+    abilities,
+    customSkills,
   };
 }
