@@ -28,10 +28,10 @@ const GEAR_SLOTS = [
   { key: "body", slot: "body", label: "胴体防具", short: "胴體", group: "left", irCount: true },
   { key: "arms", slot: "arms", label: "腕部防具", short: "腕部", group: "left", irCount: true },
   { key: "legs", slot: "legs", label: "脚部防具", short: "腳部", group: "left", irCount: true },
-  { key: "underwear", slot: "underwear", label: "内衣", short: "內衣", group: "left", irCount: false },
-  { key: "legwear", slot: "legwear", label: "内裤", short: "內褲", group: "left", irCount: false },
-  { key: "mantle", slot: "mantle", label: "披风", short: "披風", group: "left", irCount: false },
-  { key: "sub", slot: "sub", label: "副武器", short: "副武", group: "right", irCount: true },
+  { key: "underwear", slot: "underwear", label: "内衣", short: "內衣", group: "left", irCount: true },
+  { key: "legwear", slot: "legwear", label: "内裤", short: "內褲", group: "left", irCount: true },
+  { key: "mantle", slot: "mantle", label: "披风", short: "披風", group: "left", irCount: true },
+  { key: "sub", slot: "sub", label: "副武器", short: "副武", group: "right", irCount: false },
   { key: "jewelry1", slot: "jewelry", label: "首饰 1", short: "首飾1", group: "right", irCount: false },
   { key: "jewelry2", slot: "jewelry", label: "首饰 2", short: "首飾2", group: "right", irCount: false },
   { key: "jewelry3", slot: "jewelry", label: "首饰 3", short: "首飾3", group: "right", irCount: false },
@@ -348,11 +348,13 @@ function normalizeEmblem(raw, legacyNote = "") {
 }
 
 function encodeBuild(state) {
+  const packedSkills = Array.from({ length: 8 }, (_, i) => String(state.skills[i] || ""));
+  while (packedSkills.length && !packedSkills[packedSkills.length - 1]) packedSkills.pop();
   const compact = {
     j: state.job,
     c: state.costCap,
     g: {},
-    s: state.skills.filter(Boolean),
+    s: packedSkills,
     a: state.abilities.slice(0, 10),
   };
   if (state.name?.trim()) compact.n = state.name.trim().slice(0, 40);
@@ -450,7 +452,7 @@ function decodeBuild(raw) {
       job: JOB_ORDER.includes(obj.j) ? obj.j : "high_scepter",
       costCap: Number.isFinite(Number(obj.c)) ? Math.max(20, Math.min(99, Number(obj.c))) : 63,
       gear,
-      skills: Array.isArray(obj.s) ? obj.s.slice(0, 4).map(String) : [],
+      skills: Array.isArray(obj.s) ? obj.s.slice(0, 8).map((x) => String(x || "")) : [],
       abilities: Array.isArray(obj.a) ? obj.a.slice(0, 10).map(String) : [],
       emblem: normalizeEmblem(obj.em, typeof obj.e === "string" ? obj.e : ""),
     };
@@ -562,6 +564,8 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   let selectedSlot = "main";
   let savedBuilds = loadSavedBuilds();
   let activeModal = null;
+  const jobDrafts = new Map();
+  const cloneDraft = (v) => JSON.parse(JSON.stringify(v));
 
   function currentEmblemItem() {
     return equipment.byId.get(JOB_EMBLEM_IDS[state.job]) || null;
@@ -670,7 +674,8 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     let blowSlash = 0, blowBlunt = 0, knockout = 0, endurance = 0, healing = 0, guard = 0;
     let crit = 0, fatigue = 0;
     let maxHp = 0, maxSt = 0, weight = 0;
-    const irValues = [];
+    let irSum = 0;
+    let irCount = 0;
     const elemResists = Object.fromEntries(ELEMENT_RESISTS.map(([k]) => [k, 0]));
     const ailmentResists = new Map();
     const slayers = new Map();
@@ -712,7 +717,10 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       const { item, tier, stats, crests, rolls, bonuses, innate, isCustom, plus } = eq;
       const disp = slotItemDisplay(item, tier);
       usedGearList.push({ slotLabel: def.label, item, tier, stats, isCustom, plus });
-      if (def.irCount && Number.isFinite(stats.ir) && stats.ir > 0) irValues.push(stats.ir);
+      if (def.irCount) {
+        irSum += Number(stats.ir || 0);
+        irCount++;
+      }
       equipAtk += Number(stats.atk || 0);
       equipMatk += Number(stats.matk || 0);
       equipDef += Number(stats.def || 0);
@@ -821,13 +829,14 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       }
     }
 
-    const avgIr = irValues.length ? Math.floor(irValues.reduce((s, n) => s + n, 0) / irValues.length) : 0;
+    const avgIr = irCount > 0 ? Math.floor(irSum / 8) : 0;
     const netWeight = Math.max(0, weight - crestWeightDown);
     const totalCost = state.abilities.reduce((sum, id) => sum + Number(builder.abilityById.get(id)?.cost || 0), 0);
 
     return {
       avgIr,
-      irCount: irValues.length,
+      irSum,
+      irCount,
       equipAtk, crestAtk, totalAtk: equipAtk + crestAtk,
       equipMatk, crestMatk, totalMatk: equipMatk + crestMatk,
       equipDef, crestDef, totalDef: equipDef + crestDef,
@@ -861,27 +870,43 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
 
   function switchJob(nextJob) {
     if (state.job === nextJob) return;
-    state.job = nextJob;
-    let removed = 0;
-    for (const def of GEAR_SLOTS) {
-      const g = state.gear[def.key];
-      if (!g?.id) continue;
-      if (g.id === CUSTOM_GEAR_ID) {
-        if (def.key === "sub" && !jobsWithSub.has(nextJob)) {
-          delete state.gear[def.key];
-          removed++;
-        }
-        continue;
-      }
-      const item = equipment.byId.get(g.id);
-      if (!item || !item.jobs.includes(nextJob) || (def.key === "sub" && !jobsWithSub.has(nextJob))) {
-        delete state.gear[def.key];
-        removed++;
-      }
+    const prevJob = state.job;
+    const prevLabel = jobLabels[prevJob] || prevJob;
+    const nextLabel = jobLabels[nextJob] || nextJob;
+    const hasGear = Object.values(state.gear).some((g) => g?.id);
+    const hasSkills = state.skills.slice(0, 8).some(Boolean);
+    const hasEmblem = Object.keys(state.emblem?.stats || {}).length > 0 || (state.emblem?.gems || []).some(Boolean);
+    if (hasGear || hasSkills || hasEmblem) {
+      jobDrafts.set(prevJob, {
+        gear: cloneDraft(state.gear),
+        skills: state.skills.slice(0, 8),
+        emblem: cloneDraft(state.emblem),
+      });
+    } else {
+      jobDrafts.delete(prevJob);
     }
-    state.skills = [];
-    if (removed > 0) {
-      toast(`已切换职业，自动移除了 ${removed} 件该职业无法穿戴的装备`);
+
+    state.job = nextJob;
+    selectedSlot = "main";
+    const restored = jobDrafts.get(nextJob);
+    if (restored) {
+      state.gear = cloneDraft(restored.gear || {});
+      state.skills = Array.isArray(restored.skills) ? restored.skills.slice(0, 8) : [];
+      state.emblem = restored.emblem ? normalizeEmblem(restored.emblem) : emptyEmblemState();
+      const gCnt = Object.values(state.gear).filter((g) => g?.id).length;
+      const sCnt = state.skills.slice(0, 8).filter(Boolean).length;
+      if (gCnt || sCnt) {
+        toast(`已切換至「${nextLabel}」，已自動恢復 ${gCnt} 件裝備與 ${sCnt} 個技能`);
+      } else {
+        toast(`已切換至「${nextLabel}」，已自動恢復徽章石配置`);
+      }
+    } else {
+      state.gear = {};
+      state.skills = [];
+      state.emblem = emptyEmblemState();
+      if (hasGear || hasSkills || hasEmblem) {
+        toast(`已切換至「${nextLabel}」並清空裝備與技能（已暫存「${prevLabel}」，切回即可自動恢復）`);
+      }
     }
     render();
   }
@@ -1407,10 +1432,14 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   }
 
   function openSkillPicker(skillSlotIdx) {
+    const isSub = skillSlotIdx >= 4;
+    const panelStart = isSub ? 4 : 0;
+    const panelLabel = isSub ? "次面板" : "主面板";
+    const slotNum = (skillSlotIdx % 4) + 1;
     const list = builder.customSkills?.[state.job] || [];
     let q = "";
     openModal(
-      `选择自定义技能 · 槽 ${skillSlotIdx + 1}（${jobLabels[state.job] || state.job}）`,
+      `选择自定义技能 · ${panelLabel} 槽 ${slotNum}（${jobLabels[state.job] || state.job}）`,
       `<div class="searchRow" style="margin:0 0 8px">
         <input class="searchInput" data-m-q placeholder="搜索技能名或中文说明">
       </div>
@@ -1421,15 +1450,19 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
 
         function draw() {
           const term = foldText(q.trim(), meta.charMap);
+          const mainSlice = state.skills.slice(0, 4);
+          const subSlice = state.skills.slice(4, 8);
           const filtered = list.filter((sk) =>
             !term || foldText(`${sk.zh} ${sk.ja} ${sk.en} ${sk.descZh}`, meta.charMap).includes(term)
           );
           listEl.innerHTML = filtered.map((sk) => {
-            const used = state.skills.includes(sk.id);
+            const inMain = mainSlice.includes(sk.id);
+            const inSub = subSlice.includes(sk.id);
+            const inCur = isSub ? inSub : inMain;
             return `
-              <button type="button" class="builderPickItem${used ? " on" : ""}" data-pick-skill="${esc(sk.id)}">
+              <button type="button" class="builderPickItem${inCur ? " on" : ""}" data-pick-skill="${esc(sk.id)}">
                 <span class="builderPickMain">
-                  <b>${esc(sk.zh)} ${used ? '<span class="tag ok">已装配</span>' : ""}</b>
+                  <b>${esc(sk.zh)} ${inMain ? '<span class="tag ok">主面板</span>' : ""}${inSub ? '<span class="tag accent">次面板</span>' : ""}</b>
                   <span class="cardSub">${esc(sk.ja || sk.en || "")}</span>
                   ${sk.descZh ? `<span class="cardSub" style="color:var(--fg);white-space:pre-line">${esc(sk.descZh)}</span>` : ""}
                 </span>
@@ -1442,9 +1475,9 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           const btn = ev.target.closest("[data-pick-skill]");
           if (!btn) return;
           const sid = btn.dataset.pickSkill;
-          const next = Array.from({ length: 4 }, (_, i) => state.skills[i] || "");
-          // Avoid duplicate skill in another slot
-          for (let i = 0; i < 4; i++) {
+          const next = Array.from({ length: 8 }, (_, i) => state.skills[i] || "");
+          // Avoid duplicate skill within the same palette (allow sharing between main and sub palettes)
+          for (let i = panelStart; i < panelStart + 4; i++) {
             if (i !== skillSlotIdx && next[i] === sid) next[i] = "";
           }
           next[skillSlotIdx] = sid;
@@ -2403,6 +2436,10 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       const hpPct = Math.min(100, totals.maxHp > 0 ? Math.max(18, Math.round((totals.maxHp / 1000) * 100)) : 8);
       const stPct = Math.min(100, totals.maxSt > 0 ? Math.max(18, Math.round((totals.maxSt / 600) * 100)) : 8);
 
+      const irTitle = totals.irCount
+        ? `左側 8 格平均 IR：合計 ${totals.irSum} ÷ 8 向下取整（已裝 ${totals.irCount}/8 件，不含副武與首飾）`
+        : "左側 8 格平均 IR（合計 ÷ 8 向下取整，不含副武與首飾）";
+
       return `
         <div class="ddonEquipLayout">
           <!-- Left: Status Panel (aligned with in-game left status table) -->
@@ -2417,7 +2454,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
               </div>
               <div class="ddonCharMeta">
                 <span class="ddonJobBadge">${jobIconHtml(state.job)} ${esc(jobLabels[state.job] || state.job)}</span>
-                <span class="ddonIrReadout">IR. <b>${totals.avgIr || "—"}</b></span>
+                <span class="ddonIrReadout" title="${esc(irTitle)}">IR. <b>${totals.avgIr || "—"}</b></span>
               </div>
             </div>
 
@@ -2512,7 +2549,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
             <div class="dollTopRow">
               <div class="dollTopHint">
                 <span class="ddonJobBadge">${jobIconHtml(state.job)} ${esc(jobLabels[state.job] || state.job)}</span>
-                <span class="ddonIrReadout">IR. <b>${totals.avgIr || "—"}</b></span>
+                <span class="ddonIrReadout" title="${esc(irTitle)}">IR. <b>${totals.avgIr || "—"}</b></span>
               </div>
               <div class="dollTopLantern">
                 ${renderDollSlot("accessory")}
@@ -2609,29 +2646,34 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       const overCap = totals.totalCost > state.costCap;
       const pct = Math.min(100, Math.round((totals.totalCost / Math.max(1, state.costCap)) * 100));
 
-      const skillSlotsHtml = Array.from({ length: 4 }, (_, i) => {
-        const sid = state.skills[i] || "";
+      const renderSkillPanelSlots = (offset, isSub) => Array.from({ length: 4 }, (_, i) => {
+        const idx = offset + i;
+        const sid = state.skills[idx] || "";
         const sk = sid ? jobSkillById.get(sid) : null;
+        const slotTag = `${isSub ? "次" : "主"} ${i + 1}`;
         if (!sk) {
           return `
-            <div class="ddonSkillRow emptySlot" data-open-skill="${i}">
-              <span class="tag">槽 ${i + 1}</span>
-              <span class="cardSub">点击选择自定義技能…</span>
+            <div class="ddonSkillRow emptySlot" data-open-skill="${idx}">
+              <span class="tag">${slotTag}</span>
+              <span class="cardSub">点击选择${isSub ? "次面板" : "主面板"}技能…</span>
             </div>`;
         }
         return `
           <div class="ddonSkillRow filled">
             <div style="display:flex;align-items:center;gap:6px">
-              <span class="tag accent">槽 ${i + 1}</span>
+              <span class="tag ${isSub ? "" : "accent"}">${slotTag}</span>
               <b>${esc(sk.zh)}</b>
               <span class="cardSub">${esc(sk.ja || "")}</span>
               <span class="spacer"></span>
-              <button type="button" data-open-skill="${i}" style="padding:1px 7px;font-size:11px">更換</button>
-              <button type="button" data-del-skill="${i}" style="padding:1px 6px;font-size:11px">×</button>
+              <button type="button" data-open-skill="${idx}" style="padding:1px 7px;font-size:11px">更換</button>
+              <button type="button" data-del-skill="${idx}" style="padding:1px 6px;font-size:11px">×</button>
             </div>
-            ${sk.descZh ? `<div class="cardSub" style="white-space:pre-line;margin-top:5px">${esc(sk.descZh)}</div>` : ""}
+            ${sk.descZh ? `<div class="cardSub" style="white-space:pre-line;margin-top:4px">${esc(sk.descZh)}</div>` : ""}
           </div>`;
       }).join("");
+
+      const mainCount = state.skills.slice(0, 4).filter(Boolean).length;
+      const subCount = state.skills.slice(4, 8).filter(Boolean).length;
 
       const abilitySlotsHtml = Array.from({ length: 10 }, (_, idx) => {
         const id = state.abilities[idx];
@@ -2659,12 +2701,18 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       return `
         <div class="ddonSkillsLayout">
           <div class="ddonSkillsLeft">
-            <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
-              <div class="ddonPanelLabel">自定義技能 主面板</div>
+            <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap">
+              <div class="ddonPanelLabel">自定義技能 主面板 <small>${mainCount}/4</small></div>
               <span class="spacer"></span>
+              <button type="button" data-swap-skill-panels title="互換主面板與次面板" style="padding:2px 8px;font-size:11.5px">⇅ 互換</button>
               <a class="chip" href="${esc(buildHash(`/s/${serverKey}/skills`, { job: state.job }))}">⚡ 技能倍率表 →</a>
             </div>
-            <div class="ddonSkillStack">${skillSlotsHtml}</div>
+            <div class="ddonSkillStack">${renderSkillPanelSlots(0, false)}</div>
+
+            <div style="display:flex;align-items:center;gap:6px;margin:12px 0 6px;flex-wrap:wrap">
+              <div class="ddonPanelLabel sub">自定義技能 次面板 <small>${subCount}/4</small></div>
+            </div>
+            <div class="ddonSkillStack">${renderSkillPanelSlots(4, true)}</div>
           </div>
 
           <div class="ddonSkillsRight">
@@ -2763,6 +2811,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         </div>`;
     };
 
+    const equippedSkills = state.skills.slice(0, 8).filter(Boolean).length;
     const sourceItemCount = totals.usedGearList.length + totals.usedCrestCounts.size;
     const savedOptionsHtml = savedBuilds.length
       ? savedBuilds.map((b, i) => `<option value="${i}" ${state.name && b.name === state.name ? "selected" : ""}>${esc(b.name)} (${esc(jobLabels[b.data.job] || b.data.job)})</option>`).join("")
@@ -2796,7 +2845,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           <div class="ddonTabs" id="bMainTabs" role="tablist">
             <button type="button" class="ddonTab ${mainTab === "equip" ? "on" : ""}" data-mtab="equip">狀態·裝備</button>
             <button type="button" class="ddonTab ${mainTab === "resist" ? "on" : ""}" data-mtab="resist">抗性和特性</button>
-            <button type="button" class="ddonTab ${mainTab === "skills" ? "on" : ""}" data-mtab="skills">技能·能力 <small>${state.abilities.length}/10 · ${totals.totalCost}/${state.costCap}</small></button>
+            <button type="button" class="ddonTab ${mainTab === "skills" ? "on" : ""}" data-mtab="skills">技能·能力 <small>${equippedSkills}/8 技 · ${state.abilities.length}/10 · ${totals.totalCost}/${state.costCap}</small></button>
             <button type="button" class="ddonTab ${mainTab === "sources" ? "on" : ""}" data-mtab="sources">獲取與配方 <small>${sourceItemCount}</small></button>
           </div>
 
@@ -2887,6 +2936,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       if (!loaded) return;
       Object.assign(state, loaded);
       state.name = savedBuilds[idx].name;
+      jobDrafts.clear();
       toast(`已读取方案「${savedBuilds[idx].name}」`);
       render();
     });
@@ -2910,6 +2960,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       state.abilities = [];
       state.emblem = emptyEmblemState();
       state.name = "";
+      jobDrafts.delete(state.job);
       toast("已清空当前配装");
       render();
     });
@@ -3022,9 +3073,19 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         if (def) openGearPicker(def);
         return;
       }
+      if (ev.target.closest("[data-swap-skill-panels]")) {
+        const padded = Array.from({ length: 8 }, (_, i) => state.skills[i] || "");
+        state.skills = [...padded.slice(4, 8), ...padded.slice(0, 4)];
+        toast("已互換自定義技能主面板與次面板");
+        render();
+        return;
+      }
       const delSk = ev.target.closest("[data-del-skill]");
       if (delSk) {
-        state.skills[Number(delSk.dataset.delSkill)] = "";
+        const idx = Number(delSk.dataset.delSkill);
+        const next = Array.from({ length: 8 }, (_, i) => state.skills[i] || "");
+        if (idx >= 0 && idx < 8) next[idx] = "";
+        state.skills = next;
         render();
         return;
       }

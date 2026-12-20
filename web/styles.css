@@ -1435,12 +1435,23 @@ td.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color
   border: 1px solid #3a404f;
   border-radius: 5px;
 }
-.ddonSkillStack { display: flex; flex-direction: column; gap: 8px; }
+.ddonPanelLabel.sub {
+  color: #bdd4f5;
+  border-color: #32435c;
+  background: #19202b;
+}
+.ddonPanelLabel small {
+  margin-left: 6px;
+  font-weight: 500;
+  opacity: .75;
+  font-size: 11px;
+}
+.ddonSkillStack { display: flex; flex-direction: column; gap: 6px; }
 .ddonSkillRow {
   background: #181c24;
   border: 1px solid #2e3442;
   border-radius: 8px;
-  padding: 10px 12px;
+  padding: 8px 11px;
 }
 .ddonSkillRow.emptySlot {
   display: flex;
@@ -1448,7 +1459,7 @@ td.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color
   gap: 10px;
   cursor: pointer;
   border-style: dashed;
-  min-height: 54px;
+  min-height: 44px;
 }
 .ddonSkillRow.emptySlot:hover { border-color: #d4af63; background: #1e232e; }
 .ddonCostHeader {
