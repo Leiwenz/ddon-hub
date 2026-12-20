@@ -505,13 +505,54 @@ const CREST_PARAM_LABELS = {
   FallDefSav_UP_ELEMENT: "物防降低積蓄值",
   FallMagicSav_UP_ELEMENT: "魔攻降低積蓄值",
   FallMagicDefSav_UP_ELEMENT: "魔防降低積蓄值",
+  DEFENCE_UP_ELEMENT: "物理防禦力",
+  MAGICDEFENSE_UP_ELEMENT: "魔法防禦力",
+  DURABILITY_UP_ELEMENT: "耐久力",
+  SPIRIT_UP_ELEMENT: "生命治癒力",
+  HP_UP_ELEMENT: "最大體力",
+  ST_UP_ELEMENT: "最大耐力",
+  FireEleDef_UP_ELEMENT: "火屬性耐性",
+  IceEleDef_UP_ELEMENT: "冰屬性耐性",
+  ThunderEleDef_UP_ELEMENT: "雷屬性耐性",
+  SaintEleDef_UP_ELEMENT: "聖屬性耐性",
+  DarkEleDef_UP_ELEMENT: "暗屬性耐性",
+  SpredDef_UP_ELEMENT: "延燒耐性",
+  FreezeDef_UP_ELEMENT: "凍結耐性",
+  ShockDef_UP_ELEMENT: "感電耐性",
+  CrossDef_UP_ELEMENT: "聖吸耐性",
+  BlindDef_UP_ELEMENT: "暗霧耐性",
+  PoisonDef_UP_ELEMENT: "中毒耐性",
+  SlowDef_UP_ELEMENT: "遲緩耐性",
+  SleepDef_UP_ELEMENT: "睡眠耐性",
+  StanDef_UP_ELEMENT: "氣絕耐性",
+  SealDef_UP_ELEMENT: "技能封印耐性",
+  CurseDef_UP_ELEMENT: "詛咒耐性",
+  StoneDef_UP_ELEMENT: "石化耐性",
+  GoldDef_UP_ELEMENT: "黃金化耐性",
+  SoftBodyDef_UP_ELEMENT: "軟化耐性",
+  WaterDef_UP_ELEMENT: "浸濕耐性",
+  OilDef_UP_ELEMENT: "油污耐性",
+  FallFireDef_UP_ELEMENT: "炎防降低耐性",
+  FallIceDef_UP_ELEMENT: "冰防降低耐性",
+  FallThunderDef_UP_ELEMENT: "雷防降低耐性",
+  FallSaintDef_UP_ELEMENT: "聖防降低耐性",
+  FallBlindDef_UP_ELEMENT: "暗防降低耐性",
+  FallAttackDef_UP_ELEMENT: "物攻降低耐性",
+  FallMagicAttackDef_UP_ELEMENT: "魔攻降低耐性",
+  FallDefenceDef_UP_ELEMENT: "物防降低耐性",
+  FallMagicDefenceDef_UP_ELEMENT: "魔防降低耐性",
 };
 
 export function buildBuilderData(legItems, skillData, translations, itemsDict, capturedAt, jobLabels) {
   const crests = [];
   for (const [id, item] of Object.entries(legItems || {})) {
-    const inst = (item.instances || []).find((row) => row.type === "Material" && row.icon?.iconNo === 1047);
+    const inst = (item.instances || []).find(
+      (row) => row.type === "Material" && (row.icon?.iconNo === 1047 || row.icon?.iconNo === 1048)
+    );
     if (!inst || !Array.isArray(inst.params) || inst.params.length === 0) continue;
+    const isArmor = inst.icon?.iconNo === 1048;
+    // Skip ability gems (KindTypeName === "ABILITY") and Bitterblack red job-element gems (BB_JOB_*)
+    if (inst.params.some((p) => p.KindTypeName === "ABILITY" || /^BB_JOB_/.test(p.KindTypeName || ""))) continue;
     const params = inst.params
       .map((p) => [p.KindTypeName || String(p.KindType), Number(p.Parameters?.Param0 ?? 0)])
       .filter(([kind]) => Boolean(kind));
@@ -523,6 +564,7 @@ export function buildBuilderData(legItems, skillData, translations, itemsDict, c
     if (!zh && !ja && !en) continue;
     crests.push({
       id: String(id),
+      slot: isArmor ? "armor" : "weapon",
       zh,
       ja,
       en,

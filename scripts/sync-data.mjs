@@ -1395,7 +1395,7 @@ async function main() {
     }
   }
   for (const [id, item] of Object.entries(data.legItems || {})) {
-    if ((item.instances || []).some((row) => row.type === "Material" && row.icon?.iconNo === 1047 && row.params?.length)) {
+    if ((item.instances || []).some((row) => row.type === "Material" && (row.icon?.iconNo === 1047 || row.icon?.iconNo === 1048) && row.params?.length && !row.params.some((p) => p.KindTypeName === "ABILITY"))) {
       ensureItem(id);
     }
   }

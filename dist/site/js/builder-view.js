@@ -120,6 +120,12 @@ const CREST_TO_STAT = {
   POWERREV_UP_ELEMENT: "blow",
   StanSav_UP_ELEMENT: "knockout",
   WEIGHT_DOWN_ELEMENT: "weightDown",
+  DEFENCE_UP_ELEMENT: "def",
+  MAGICDEFENSE_UP_ELEMENT: "mdef",
+  DURABILITY_UP_ELEMENT: "endurance",
+  SPIRIT_UP_ELEMENT: "healing",
+  HP_UP_ELEMENT: "maxHp",
+  ST_UP_ELEMENT: "maxSt",
 };
 
 const CREST_SLAYER_MAP = {
@@ -163,6 +169,42 @@ const CREST_INFLICT_MAP = {
   FallDefSav_UP_ELEMENT: "INFLICT_PHYS_DEF_DOWN",
   FallMagicSav_UP_ELEMENT: "INFLICT_MAG_ATK_DOWN",
   FallMagicDefSav_UP_ELEMENT: "INFLICT_MAG_DEF_DOWN",
+};
+
+const CREST_ELEM_DEF_MAP = {
+  FireEleDef_UP_ELEMENT: "FIRE_RESIST",
+  IceEleDef_UP_ELEMENT: "ICE_RESIST",
+  ThunderEleDef_UP_ELEMENT: "THUNDER_RESIST",
+  SaintEleDef_UP_ELEMENT: "HOLY_RESIST",
+  DarkEleDef_UP_ELEMENT: "DARK_RESIST",
+};
+
+const CREST_AILMENT_DEF_MAP = {
+  SpredDef_UP_ELEMENT: "RESIST_CATCHING_FIRE",
+  FreezeDef_UP_ELEMENT: "RESIST_FROZEN_SOLID",
+  ShockDef_UP_ELEMENT: "RESIST_SHOCK",
+  CrossDef_UP_ELEMENT: "RESIST_HOLY_DRAIN",
+  BlindDef_UP_ELEMENT: "RESIST_BLIND",
+  PoisonDef_UP_ELEMENT: "RESIST_POISON",
+  SlowDef_UP_ELEMENT: "RESIST_TORPOR",
+  SleepDef_UP_ELEMENT: "RESIST_SLEEP",
+  StanDef_UP_ELEMENT: "RESIST_KNOCKOUT",
+  SealDef_UP_ELEMENT: "RESIST_SKILL_STIFLING",
+  CurseDef_UP_ELEMENT: "RESIST_CURSE",
+  StoneDef_UP_ELEMENT: "RESIST_PETRIFICATION",
+  GoldDef_UP_ELEMENT: "RESIST_GOLDEN",
+  SoftBodyDef_UP_ELEMENT: "RESIST_FRAIL",
+  WaterDef_UP_ELEMENT: "RESIST_DRENCHING",
+  OilDef_UP_ELEMENT: "RESIST_TARRING",
+  FallFireDef_UP_ELEMENT: "RESIST_FIRE_RES_DOWN",
+  FallIceDef_UP_ELEMENT: "RESIST_ICE_RES_DOWN",
+  FallThunderDef_UP_ELEMENT: "RESIST_THUNDER_RES_DOWN",
+  FallSaintDef_UP_ELEMENT: "RESIST_HOLY_RES_DOWN",
+  FallBlindDef_UP_ELEMENT: "RESIST_DARK_RES_DOWN",
+  FallAttackDef_UP_ELEMENT: "RESIST_PHYS_ATK_DOWN",
+  FallMagicAttackDef_UP_ELEMENT: "RESIST_MAG_ATK_DOWN",
+  FallDefenceDef_UP_ELEMENT: "RESIST_PHYS_DEF_DOWN",
+  FallMagicDefenceDef_UP_ELEMENT: "RESIST_MAG_DEF_DOWN",
 };
 
 const CREST_COLORS = [
@@ -439,7 +481,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
 
   function computeTotals() {
     let equipAtk = 0, equipMatk = 0, equipDef = 0, equipMdef = 0;
-    let crestAtk = 0, crestMatk = 0, crestBlow = 0, crestKo = 0, crestWeightDown = 0;
+    let crestAtk = 0, crestMatk = 0, crestDef = 0, crestMdef = 0, crestBlow = 0, crestKo = 0, crestWeightDown = 0;
     let blowSlash = 0, blowBlunt = 0, knockout = 0, endurance = 0, healing = 0, guard = 0;
     let crit = 0, fatigue = 0;
     let maxHp = 0, maxSt = 0, weight = 0;
@@ -520,10 +562,21 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           const statKey = CREST_TO_STAT[ck];
           if (statKey === "atk") crestAtk += cv;
           else if (statKey === "matk") crestMatk += cv;
+          else if (statKey === "def") crestDef += cv;
+          else if (statKey === "mdef") crestMdef += cv;
           else if (statKey === "blow") crestBlow += cv;
           else if (statKey === "knockout") crestKo += cv;
           else if (statKey === "weightDown") crestWeightDown += cv;
-          else if (CREST_SLAYER_MAP[ck]) {
+          else if (statKey === "endurance") endurance += cv;
+          else if (statKey === "healing") healing += cv;
+          else if (statKey === "maxHp") maxHp += cv;
+          else if (statKey === "maxSt") maxSt += cv;
+          else if (CREST_ELEM_DEF_MAP[ck]) {
+            elemResists[CREST_ELEM_DEF_MAP[ck]] += cv;
+          } else if (CREST_AILMENT_DEF_MAP[ck]) {
+            const ak = CREST_AILMENT_DEF_MAP[ck];
+            ailmentResists.set(ak, (ailmentResists.get(ak) || 0) + cv);
+          } else if (CREST_SLAYER_MAP[ck]) {
             const sk = CREST_SLAYER_MAP[ck];
             slayers.set(sk, (slayers.get(sk) || 0) + cv);
           } else if (CREST_INFLICT_MAP[ck]) {
@@ -578,7 +631,8 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       irCount: irValues.length,
       equipAtk, crestAtk, totalAtk: equipAtk + crestAtk,
       equipMatk, crestMatk, totalMatk: equipMatk + crestMatk,
-      equipDef, equipMdef,
+      equipDef, crestDef, totalDef: equipDef + crestDef,
+      equipMdef, crestMdef, totalMdef: equipMdef + crestMdef,
       blowSlash, blowBlunt, crestBlow,
       knockout: knockout + crestKo,
       crestKo,
@@ -751,11 +805,17 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     let limit = 80;
     const eq = resolveSlot(slotKey);
     if (!eq) return;
+    const wantSlot = eq.item.kind === "weapon" ? "weapon" : "armor";
+    const slotCrests = crestIndex.filter((c) => (c.slot || "weapon") === wantSlot);
+    const kindLabel = wantSlot === "weapon" ? "武器紋章" : "防具紋章";
+    const placeholder = wantSlot === "weapon"
+      ? "搜武器紋章名或效果（如：物理、魔法、吹飛、聖吸、龍族、減重）"
+      : "搜防具紋章名或效果（如：物理防禦、魔法防禦、耐久、治癒、體力、火耐、石化、減重）";
 
     openModal(
-      `选择紋章（槽位 #${crestIdx + 1} · 共 ${crestIndex.length} 枚）`,
+      `選擇${kindLabel}（槽位 #${crestIdx + 1} · 共 ${slotCrests.length} 枚）`,
       `<div class="searchRow" style="margin:0 0 8px">
-        <input class="searchInput" data-m-q placeholder="搜紋章名或效果（如：物理、魔法、吹飞、圣吸、龙族、减重）">
+        <input class="searchInput" data-m-q placeholder="${placeholder}">
       </div>
       <div class="cardSub" data-m-status style="margin-bottom:6px"></div>
       <div class="builderPickerList" data-m-list></div>
@@ -768,9 +828,9 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
 
         function draw() {
           const term = foldText(q.trim(), meta.charMap);
-          const filtered = crestIndex.filter((c) => !term || c.hay.includes(term));
+          const filtered = slotCrests.filter((c) => !term || c.hay.includes(term));
           const shown = filtered.slice(0, limit);
-          statusEl.textContent = `匹配 ${filtered.length} / ${crestIndex.length} 枚紋章`;
+          statusEl.textContent = `匹配 ${filtered.length} / ${slotCrests.length} 枚${kindLabel}`;
           listEl.innerHTML = shown.map((c) => {
             const dotColor = CREST_COLORS[c.color % CREST_COLORS.length] || "#7fb2ff";
             const active = eq.crests[crestIdx] === c.id;
@@ -1496,13 +1556,15 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       const isWeapon = item.kind === "weapon";
 
       // Per-item crest bonus preview
-      let itemCrestAtk = 0, itemCrestMatk = 0;
+      let itemCrestAtk = 0, itemCrestMatk = 0, itemCrestDef = 0, itemCrestMdef = 0;
       for (const cid of crests) {
         const c = cid ? builder.crestById.get(cid) : null;
         if (!c) continue;
         for (const [ck, cv] of c.params || []) {
           if (ck === "ATTACK_UP_ELEMENT") itemCrestAtk += Number(cv || 0);
           if (ck === "MAGICATTACK_UP_ELEMENT") itemCrestMatk += Number(cv || 0);
+          if (ck === "DEFENCE_UP_ELEMENT") itemCrestDef += Number(cv || 0);
+          if (ck === "MAGICDEFENSE_UP_ELEMENT") itemCrestMdef += Number(cv || 0);
         }
       }
 
@@ -1517,10 +1579,14 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
 
       const primaryLeftLabel = isWeapon ? `物理攻擊力 ${physTag}` : "物理防禦力";
       const primaryRightLabel = isWeapon ? `魔法攻擊力 ${eleTag}` : "魔法防禦力";
-      const primaryLeftVal = isWeapon ? (Number(stats.atk || 0) + itemCrestAtk) : Number(stats.def || 0);
-      const primaryRightVal = isWeapon ? (Number(stats.matk || 0) + itemCrestMatk) : Number(stats.mdef || 0);
-      const primaryLeftSub = isWeapon && itemCrestAtk ? `基礎 ${stats.atk} + 紋章 ${itemCrestAtk}` : "";
-      const primaryRightSub = isWeapon && itemCrestMatk ? `基礎 ${stats.matk} + 紋章 ${itemCrestMatk}` : "";
+      const primaryLeftVal = isWeapon ? (Number(stats.atk || 0) + itemCrestAtk) : (Number(stats.def || 0) + itemCrestDef);
+      const primaryRightVal = isWeapon ? (Number(stats.matk || 0) + itemCrestMatk) : (Number(stats.mdef || 0) + itemCrestMdef);
+      const primaryLeftSub = isWeapon
+        ? (itemCrestAtk ? `基礎 ${stats.atk} + 紋章 ${itemCrestAtk}` : "")
+        : (itemCrestDef ? `基礎 ${stats.def} + 紋章 ${itemCrestDef}` : "");
+      const primaryRightSub = isWeapon
+        ? (itemCrestMatk ? `基礎 ${stats.matk} + 紋章 ${itemCrestMatk}` : "")
+        : (itemCrestMdef ? `基礎 ${stats.mdef} + 紋章 ${itemCrestMdef}` : "");
 
       const jobStripHtml = JOB_ORDER.map((jk) => {
         const ok = item.jobs.includes(jk);
@@ -1768,11 +1834,15 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
               </div>
               <div class="ddonStatRow">
                 <span>物理防禦力</span>
-                <b>${totals.equipDef}</b>
+                <b title="${totals.crestDef ? `裝備 ${totals.equipDef} + 紋章 ${totals.crestDef}` : ""}">
+                  ${totals.totalDef}${totals.crestDef ? `<small class="statCrestTag">+${totals.crestDef}</small>` : ""}
+                </b>
               </div>
               <div class="ddonStatRow">
                 <span>魔法防禦力</span>
-                <b>${totals.equipMdef}</b>
+                <b title="${totals.crestMdef ? `裝備 ${totals.equipMdef} + 紋章 ${totals.crestMdef}` : ""}">
+                  ${totals.totalMdef}${totals.crestMdef ? `<small class="statCrestTag">+${totals.crestMdef}</small>` : ""}
+                </b>
               </div>
               <div class="ddonStatRow">
                 <span>擊飛強度 (斬)</span>

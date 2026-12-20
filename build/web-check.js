@@ -407,11 +407,14 @@ function main() {
   checkLocalization(meta, equipment, skills, quests, mapMeta)
   checkCatalogues(meta, equipment, quests, craft, mapMeta, packs.legacy.mapSpawns.quest)
   assert(Array.isArray(builder.crests) && builder.crests.length >= 400, `Incomplete builder crests: ${builder.crests?.length}`)
+  const wCrests = builder.crests.filter((c) => c.slot !== 'armor').length
+  const aCrests = builder.crests.filter((c) => c.slot === 'armor').length
+  assert(wCrests >= 900 && aCrests >= 280, `Incomplete builder crests by slot: weapon=${wCrests}, armor=${aCrests}`)
   assert(Array.isArray(builder.abilities) && builder.abilities.length >= 350, `Incomplete builder abilities: ${builder.abilities?.length}`)
   assert(Object.keys(builder.customSkills || {}).length === 11 &&
     Object.values(builder.customSkills).every((list) => Array.isArray(list) && list.length >= 6),
     'Incomplete builder customSkills per job')
-  console.log(`  ok  builder: ${builder.crests.length} crests, ${builder.abilities.length} abilities (with Cost), 11 jobs customSkills`)
+  console.log(`  ok  builder: ${builder.crests.length} crests (weapon=${wCrests}, armor=${aCrests}), ${builder.abilities.length} abilities (with Cost), 11 jobs customSkills`)
 
   const workerFile = path.join(root, 'worker', 'index.js')
   const worker = fs.readFileSync(workerFile, 'utf8')
