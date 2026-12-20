@@ -43,6 +43,7 @@ const LEFT_SLOT_KEYS = ["main", "head", "body", "arms", "legs", "underwear", "le
 const RIGHT_SLOT_TRACK = ["sub", null, null, "jewelry1", "jewelry2", "jewelry3", "jewelry4", "emblem"];
 const SLOT_BY_KEY = new Map(GEAR_SLOTS.map((s) => [s.key, s]));
 const ROLLABLE_SLOTS = new Set(["accessory", "jewelry1", "jewelry2", "jewelry3", "jewelry4"]);
+const PLUS_UPGRADE_SLOTS = new Set(["main", "sub", "head", "body", "arms", "legs"]);
 
 const JOB_EMBLEM_IDS = {
   fighter: "18143",
@@ -58,6 +59,42 @@ const JOB_EMBLEM_IDS = {
   high_scepter: "21354",
 };
 const EMBLEM_ID_SET = new Set(Object.values(JOB_EMBLEM_IDS));
+
+const INNATE_JEWELRY_MAP = new Map([
+  // 無上系 12 件（固有能力，不計 Cost）
+  ["18599", { t: "ab", id: "461", lv: 1, innate: true }],
+  ["18600", { t: "ab", id: "461", lv: 1, innate: true }],
+  ["18601", { t: "ab", id: "461", lv: 1, innate: true }],
+  ["18602", { t: "ab", id: "462", lv: 1, innate: true }],
+  ["18603", { t: "ab", id: "462", lv: 1, innate: true }],
+  ["18604", { t: "ab", id: "462", lv: 1, innate: true }],
+  ["18605", { t: "ab", id: "463", lv: 1, innate: true }],
+  ["18606", { t: "ab", id: "463", lv: 1, innate: true }],
+  ["18607", { t: "ab", id: "463", lv: 1, innate: true }],
+  ["18608", { t: "ab", id: "464", lv: 1, innate: true }],
+  ["18609", { t: "ab", id: "464", lv: 1, innate: true }],
+  ["18610", { t: "ab", id: "464", lv: 1, innate: true }],
+  // 極系列四天王 44 件（固有紫色特效）
+  ...["21369", "21370", "21371", "21372", "21373", "21374", "21375", "21376", "21377", "21378", "21605"]
+    .map((id) => [id, { t: "pur", text: "極限衝刺ST減少消耗", desc: "衝刺時消耗的耐力大幅減少，且移動速度提升", innate: true }]),
+  ...["21299", "21300", "21301", "21302", "21303", "21304", "21305", "21306", "21307", "21308", "21570"]
+    .map((id) => [id, { t: "pur", text: "極限攀巖速度提昇", desc: "攀爬大型魔物時的移動速度大幅提升", innate: true }]),
+  ...["21309", "21310", "21311", "21312", "21313", "21314", "21315", "21316", "21317", "21318", "21569"]
+    .map((id) => [id, { t: "pur", text: "極限跳躍力提昇", desc: "跳躍時可跳得更高", innate: true }]),
+  ...["21359", "21360", "21361", "21362", "21363", "21364", "21365", "21366", "21367", "21368", "21604"]
+    .map((id) => [id, { t: "pur", text: "極限·重量減輕", desc: "大幅減輕裝備武器與防具的負重", innate: true }]),
+  // 普通機動手環 & 祝福新手戒指 5 件
+  ["11048", { t: "pur", text: "減少衝刺耐力消耗", desc: "衝刺時消耗的耐力減少", innate: true }],
+  ["11049", { t: "pur", text: "跳躍力提昇", desc: "跳躍時可跳得更高", innate: true }],
+  ["11050", { t: "pur", text: "提升攀爬速度", desc: "攀爬時的移動速度提升", innate: true }],
+  ["11652", { t: "pur", text: "減輕重量", desc: "減輕裝備武器與防具的負重", innate: true }],
+  ["11718", { t: "pur", text: "低等級時經驗獲取量上升", desc: "低等級時獲得的經驗值上升", innate: true }],
+]);
+
+function getInnateJewelryBonus(item) {
+  if (!item || item.slot !== "jewelry") return null;
+  return INNATE_JEWELRY_MAP.get(String(item.id)) || null;
+}
 
 const EMBLEM_STAT_DEFS = [
   ["atk", "物理攻擊力", 20],
@@ -545,9 +582,18 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     return equipmentDisplay(meta, item, tier?.id);
   }
 
-  function tierStats(tier) {
-    if (serverKey === "legacy" && tier?.legacy) {
+  function tierStats(tier, item) {
+    if (!tier?.legacy) return tier;
+    if (serverKey === "legacy") {
       return { ...tier, ...tier.legacy };
+    }
+    if (item?.slot === "jewelry") {
+      const merged = { ...tier };
+      if (!merged.atk && tier.legacy.atk) merged.atk = tier.legacy.atk;
+      if (!merged.matk && tier.legacy.matk) merged.matk = tier.legacy.matk;
+      if (!merged.def && tier.legacy.def) merged.def = tier.legacy.def;
+      if (!merged.mdef && tier.legacy.mdef) merged.mdef = tier.legacy.mdef;
+      return merged;
     }
     return tier;
   }
@@ -600,20 +646,22 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       const crests = Array.from({ length: crestCount }, (_, i) => g.crests?.[i] || "");
       const rolls = Array.isArray(g.rolls) ? g.rolls : [];
       const bonuses = Array.isArray(g.bonuses) ? g.bonuses : [];
-      return { item, tier, stats: tier, crestCount, baseCrest: crestCount, plus: 0, maxPlus: 0, crests, rolls, bonuses, isCustom: true, custom: c };
+      return { item, tier, stats: tier, crestCount, baseCrest: crestCount, plus: 0, maxPlus: 0, crests, rolls, bonuses, innate: null, isCustom: true, custom: c };
     }
     const item = equipment.byId.get(g.id);
     if (!item) return null;
     const tier = item.tiers.find((t) => t.id === g.tierId) || item.tiers[item.tiers.length - 1];
-    const stats = tierStats(tier);
-    const baseCrest = Math.max(0, Number(tier.crest || 0));
-    const maxPlus = baseCrest >= 1 && baseCrest < 4 ? (4 - baseCrest) : 0;
+    const stats = tierStats(tier, item);
+    const canSocketCrest = item.slot !== "jewelry" && item.slot !== "accessory";
+    const baseCrest = canSocketCrest ? Math.max(0, Number(tier.crest || 0)) : 0;
+    const maxPlus = PLUS_UPGRADE_SLOTS.has(item.slot) && baseCrest < 4 ? Math.min(3, 4 - baseCrest) : 0;
     const plus = Math.min(maxPlus, clampInt(g.plus, 0, 3, 0));
-    const crestCount = Math.min(4, baseCrest + plus);
+    const crestCount = canSocketCrest ? Math.min(4, baseCrest + plus) : 0;
     const crests = Array.from({ length: crestCount }, (_, i) => g.crests?.[i] || "");
     const rolls = Array.isArray(g.rolls) ? g.rolls : [];
     const bonuses = Array.isArray(g.bonuses) ? g.bonuses : [];
-    return { item, tier, stats, crestCount, baseCrest, plus, maxPlus, crests, rolls, bonuses, isCustom: false };
+    const innate = getInnateJewelryBonus(item);
+    return { item, tier, stats, crestCount, baseCrest, plus, maxPlus, crests, rolls, bonuses, innate, isCustom: false };
   }
 
   function computeTotals() {
@@ -661,7 +709,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       if (def.key === "sub" && !jobsWithSub.has(state.job)) continue;
       const eq = resolveSlot(def.key);
       if (!eq) continue;
-      const { item, tier, stats, crests, rolls, bonuses, isCustom, plus } = eq;
+      const { item, tier, stats, crests, rolls, bonuses, innate, isCustom, plus } = eq;
       const disp = slotItemDisplay(item, tier);
       usedGearList.push({ slotLabel: def.label, item, tier, stats, isCustom, plus });
       if (def.irCount && Number.isFinite(stats.ir) && stats.ir > 0) irValues.push(stats.ir);
@@ -681,11 +729,21 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         applyParam(pk, Number(pvRaw || 0));
       }
 
+      if (innate) {
+        if (innate.t === "ab" && innate.id) {
+          bonusAbilities.push({ id: innate.id, lv: Number(innate.lv || 1), source: `${def.short} · ${disp.label}（固有）` });
+        } else if (innate.t === "pur" && innate.text) {
+          emblemRedGems.push({ t: "pur", text: innate.text, source: `${def.short} · ${disp.label}（固有）` });
+        }
+      }
+
       for (const b of bonuses) {
         if (!b) continue;
         if (b.t === "red" || b.t === "pur") {
+          if (innate?.t === "pur" && b.text === innate.text) continue;
           if (b.text) emblemRedGems.push({ t: b.t, text: b.text, source: `${def.short} · ${disp.label}` });
         } else if (b.id) {
+          if (innate?.t === "ab" && String(b.id) === String(innate.id)) continue;
           bonusAbilities.push({ id: b.id, lv: Number(b.lv || 6), source: `${def.short} · ${disp.label}` });
         }
       }
@@ -893,17 +951,19 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           const term = foldText(q.trim(), meta.charMap);
           const filtered = pool.filter((e) => !term || e.hay.includes(term));
           filtered.sort((a, b) => {
-            const sa = tierStats(a.maxTier);
-            const sb = tierStats(b.maxTier);
+            const sa = tierStats(a.maxTier, a.item);
+            const sb = tierStats(b.maxTier, b.item);
             return (Number(sb[sortKey] || 0) - Number(sa[sortKey] || 0)) || (sb.ir - sa.ir) || (Number(b.item.id) - Number(a.item.id));
           });
           const shown = filtered.slice(0, limit);
           statusEl.textContent = `匹配 ${filtered.length} / ${pool.length} 件（默认按最高星级装备，可在主界面随时切星级）`;
           listEl.innerHTML = shown.map(({ item, names, maxTier }) => {
-            const st = tierStats(maxTier);
+            const st = tierStats(maxTier, item);
             const statLine = item.kind === "weapon"
               ? `IR ${st.ir} · 物攻 ${st.atk} · 魔攻 ${st.matk} · 槽 ${maxTier.crest ?? 0}`
-              : `IR ${st.ir} · 物防 ${st.def} · 魔防 ${st.mdef} · 槽 ${maxTier.crest ?? 0} · 重 ${st.w}`;
+              : item.slot === "jewelry"
+                ? `IR ${st.ir}${st.atk ? ` · 物攻 +${st.atk}` : ""}${st.matk ? ` · 魔攻 +${st.matk}` : ""} · 物防 ${st.def} · 魔防 ${st.mdef} · 重 ${st.w}`
+                : `IR ${st.ir} · 物防 ${st.def} · 魔防 ${st.mdef} · 槽 ${maxTier.crest ?? 0} · 重 ${st.w}`;
             const curEq = state.gear[slotDef.key]?.id === item.id;
             return `
               <button type="button" class="builderPickItem${curEq ? " on" : ""}" data-pick-item="${esc(item.id)}" data-pick-tier="${esc(maxTier.id)}">
@@ -1871,10 +1931,16 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
             <span class="dollSlotPlus">+</span>
           </button>`;
       }
-      const { item, tier, crestCount, plus, crests, rolls, bonuses, isCustom } = eq;
+      const { item, tier, crestCount, plus, crests, rolls, bonuses, innate, isCustom } = eq;
       const disp = slotItemDisplay(item, tier);
       const filledCrests = crests.filter(Boolean);
-      const extraDotCount = rolls.length + bonuses.length;
+      const visibleBonuses = bonuses.filter((b) => {
+        if (!b || !innate) return Boolean(b);
+        if (innate.t === "ab" && b.t !== "red" && b.t !== "pur" && String(b.id) === String(innate.id)) return false;
+        if (innate.t === "pur" && b.t === "pur" && b.text === innate.text) return false;
+        return true;
+      });
+      const extraDotCount = (innate ? 1 : 0) + rolls.length + visibleBonuses.length;
       const crestDots = crestCount > 0
         ? `<span class="dollCrestDots">${crests.map((cid) => {
             const c = cid ? builder.crestById.get(cid) : null;
@@ -1883,7 +1949,8 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           }).join("")}</span>`
         : extraDotCount > 0
           ? `<span class="dollCrestDots">${[
-              ...bonuses.map((b) => {
+              ...(innate ? [`<i class="on" style="background:${innate.t === "pur" ? "#b77dff" : "#56b2ff"}"></i>`] : []),
+              ...visibleBonuses.map((b) => {
                 const col = b?.t === "red" ? "#ee5d76" : b?.t === "pur" ? "#b77dff" : "#56b2ff";
                 return `<i class="on" style="background:${col}"></i>`;
               }),
@@ -2034,7 +2101,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           </div>`;
       }
 
-      const { item, tier, stats, crestCount, baseCrest, plus, maxPlus, crests, rolls, bonuses, isCustom } = eq;
+      const { item, tier, stats, crestCount, baseCrest, plus, maxPlus, crests, rolls, bonuses, innate, isCustom } = eq;
       const disp = slotItemDisplay(item, tier);
       const isWeapon = item.kind === "weapon";
 
@@ -2054,7 +2121,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
 
       const tierControl = item.tiers.length > 1
         ? `<select class="inspectTierSel" data-change-tier="${esc(def.key)}" aria-label="星级">
-            ${item.tiers.map((t) => `<option value="${esc(t.id)}" ${t.id === tier.id ? "selected" : ""}>${esc(starLabel(t.q))} (IR${tierStats(t).ir})</option>`).join("")}
+            ${item.tiers.map((t) => `<option value="${esc(t.id)}" ${t.id === tier.id ? "selected" : ""}>${esc(starLabel(t.q))} (IR${tierStats(t, item).ir})</option>`).join("")}
           </select>`
         : `<span class="inspectStars">${esc(starText(tier.q))}</span>`;
       const plusControl = !isCustom && maxPlus > 0
@@ -2140,12 +2207,58 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           </div>`
         : "";
 
+      const innateRowHtml = (() => {
+        if (!innate) return "";
+        if (innate.t === "ab") {
+          const ab = builder.abilityById.get(innate.id);
+          const lbl = ab ? (ab.zh || ab.ja || ab.en) : `能力 #${innate.id}`;
+          return `
+            <div class="inspectCrestRow innate blue">
+              <div class="inspectCrestPick" style="cursor:default;flex-direction:column;align-items:stretch;gap:3px">
+                <div style="display:flex;align-items:center;gap:7px">
+                  <span class="gemIcon blue"></span>
+                  <span class="inspectCrestName" style="color:#b8deff;font-weight:600">${esc(lbl)} LV.${innate.lv || 1}</span>
+                  <span class="inspectCrestStat" style="color:#7cc4ff">首飾固有</span>
+                </div>
+                ${ab?.descZh ? `<div class="cardSub" style="padding-left:18px;white-space:pre-line;line-height:1.38">${esc(ab.descZh)}</div>` : ""}
+              </div>
+            </div>`;
+        }
+        return `
+          <div class="inspectCrestRow innate purple">
+            <div class="inspectCrestPick" style="cursor:default;flex-direction:column;align-items:stretch;gap:3px">
+              <div style="display:flex;align-items:center;gap:7px">
+                <span class="gemIcon purple"></span>
+                <span class="inspectCrestName" style="color:#e2c6ff;font-weight:600">${esc(innate.text)}</span>
+                <span class="inspectCrestStat" style="color:#cfa3ff">首飾固有</span>
+              </div>
+              ${innate.desc ? `<div class="cardSub" style="padding-left:18px;line-height:1.38">${esc(innate.desc)}</div>` : ""}
+            </div>
+          </div>`;
+      })();
+
+      const visibleBonuses = bonuses
+        .map((b, bi) => ({ b, bi }))
+        .filter(({ b }) => {
+          if (!b || !innate) return Boolean(b);
+          if (innate.t === "ab" && b.t !== "red" && b.t !== "pur" && String(b.id) === String(innate.id)) return false;
+          if (innate.t === "pur" && b.t === "pur" && b.text === innate.text) return false;
+          return true;
+        });
+
       const maxRolls = isCustom ? 5 : 3;
       const rollSectionHtml = ROLLABLE_SLOTS.has(def.key) || isCustom
         ? `<div class="inspectCrestSection">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:2px">
-              <span class="inspectSectionCap" style="margin:0">${isCustom ? "自訂附加詞條與附帶能力（特攻 / 積蓄 / 屬性 / 能力）" : "隨機鑑定詞條與附帶能力（黑燈 / 龍戒 / 首飾）"}</span>
+              <span class="inspectSectionCap" style="margin:0">${
+                isCustom
+                  ? "自訂附加詞條與附帶能力（特攻 / 積蓄 / 屬性 / 能力）"
+                  : innate
+                    ? "自有固有能力 / 特效（自動生效 · 可額外補充隨機詞條）"
+                    : "隨機鑑定詞條與附帶能力（黑燈 / 龍戒 / 黑咒）"
+              }</span>
             </div>
+            ${innateRowHtml}
             ${rolls.map(([pk, pv], ri) => {
               const opt = rollOptionByKey.get(pk);
               const lbl = opt ? opt.label : (CUSTOM_PARAM_LABELS[pk] || paramLabels[pk] || pk);
@@ -2159,7 +2272,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
                   <button type="button" class="crestMiniBtn" data-del-roll="${esc(def.key)}" data-roll-idx="${ri}" title="移除詞條">×</button>
                 </div>`;
             }).join("")}
-            ${bonuses.map((b, bi) => {
+            ${visibleBonuses.map(({ b, bi }) => {
               if (b.t === "red" || b.t === "pur") {
                 const isPur = b.t === "pur";
                 return `
