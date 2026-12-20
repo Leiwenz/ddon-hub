@@ -42,6 +42,57 @@ const GEAR_SLOTS = [
 const LEFT_SLOT_KEYS = ["main", "head", "body", "arms", "legs", "underwear", "legwear", "mantle"];
 const RIGHT_SLOT_TRACK = ["sub", null, null, "jewelry1", "jewelry2", "jewelry3", "jewelry4", "emblem"];
 const SLOT_BY_KEY = new Map(GEAR_SLOTS.map((s) => [s.key, s]));
+const ROLLABLE_SLOTS = new Set(["accessory", "jewelry1", "jewelry2", "jewelry3", "jewelry4"]);
+
+const JOB_EMBLEM_IDS = {
+  fighter: "18143",
+  seeker: "18144",
+  hunter: "18145",
+  priest: "18146",
+  shield_sage: "18147",
+  sorcerer: "18148",
+  warrior: "18149",
+  element_archer: "18150",
+  alchemist: "18151",
+  spirit_lancer: "18152",
+  high_scepter: "21354",
+};
+const EMBLEM_ID_SET = new Set(Object.values(JOB_EMBLEM_IDS));
+
+const EMBLEM_STAT_DEFS = [
+  ["atk", "物理攻擊力", 20],
+  ["matk", "魔法攻擊力", 20],
+  ["def", "物理防禦力", 20],
+  ["mdef", "魔法防禦力", 20],
+  ["hp", "最大體力", 200],
+  ["st", "最大耐力", 150],
+  ["heal", "生命治癒力", 100],
+  ["end", "耐久力", 100],
+  ["blow", "擊飛強度", 60],
+  ["crit", "暴擊", 20],
+  ["fat", "疲勞攻擊力", 20],
+  ["ko", "眩暈攻擊力", 20],
+  ["fire", "火炎抗性", 30],
+  ["ice", "冰抗性", 30],
+  ["thu", "雷抗性", 30],
+  ["holy", "聖耐性", 30],
+  ["dark", "黑暗抗性", 30],
+];
+
+const EXTRA_ROLL_STAT_DEFS = [
+  ["STAT_ATK", "物理攻擊力", 15],
+  ["STAT_MATK", "魔法攻擊力", 15],
+  ["STAT_DEF", "物理防禦力", 15],
+  ["STAT_MDEF", "魔法防禦力", 15],
+  ["STAT_BLOW", "擊飛強度", 20],
+  ["STAT_CRIT", "暴擊", 5],
+  ["STAT_FATIGUE", "疲勞攻擊力", 10],
+  ["KNOCKOUT_POWER", "眩暈攻擊力", 10],
+  ["ENDURANCE", "耐久力", 20],
+  ["HEALING_POWER", "生命治癒力", 20],
+  ["MAX_HEALTH", "最大體力", 100],
+  ["MAX_STAMINA", "最大耐力", 60],
+];
 
 const PHYS_LABELS = { Slash: "斬", Strike: "打", Pierce: "突", Blunt: "打", Shot: "射" };
 const ELEM_LABELS = { Fire: "火", Ice: "冰", Thunder: "雷", Holy: "聖", Dark: "暗" };
@@ -136,6 +187,36 @@ function saveSavedBuilds(list) {
   }
 }
 
+function emptyEmblemState() {
+  return { stats: {}, gems: [null, null, null, null] };
+}
+
+function normalizeEmblem(raw, legacyNote = "") {
+  const out = emptyEmblemState();
+  if (raw && typeof raw === "object") {
+    const srcStats = raw.s || raw.stats || {};
+    for (const [k] of EMBLEM_STAT_DEFS) {
+      const n = Number(srcStats[k]);
+      if (Number.isFinite(n) && n !== 0) out.stats[k] = Math.max(-999, Math.min(999, Math.round(n)));
+    }
+    const srcGems = Array.isArray(raw.g) ? raw.g : Array.isArray(raw.gems) ? raw.gems : [];
+    for (let i = 0; i < 4; i++) {
+      const g = srcGems[i];
+      if (!g) continue;
+      if (Array.isArray(g)) {
+        if (g[0] === "ab" && g[1]) out.gems[i] = { t: "ab", id: String(g[1]), lv: Math.max(1, Math.min(10, Number(g[2] || 6))) };
+        else if (g[0] === "red" && g[1]) out.gems[i] = { t: "red", text: String(g[1]).slice(0, 60) };
+      } else if (typeof g === "object") {
+        if (g.t === "ab" && g.id) out.gems[i] = { t: "ab", id: String(g.id), lv: Math.max(1, Math.min(10, Number(g.lv || 6))) };
+        else if (g.t === "red" && g.text) out.gems[i] = { t: "red", text: String(g.text).slice(0, 60) };
+      }
+    }
+  } else if (legacyNote && typeof legacyNote === "string" && legacyNote.trim()) {
+    out.gems[0] = { t: "red", text: legacyNote.trim().slice(0, 60) };
+  }
+  return out;
+}
+
 function encodeBuild(state) {
   const compact = {
     j: state.job,
@@ -144,12 +225,41 @@ function encodeBuild(state) {
     s: state.skills.filter(Boolean),
     a: state.abilities.slice(0, 10),
   };
-  if (state.emblemNote?.trim()) compact.e = state.emblemNote.trim().slice(0, 120);
+  const emStats = {};
+  for (const [k, v] of Object.entries(state.emblem?.stats || {})) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n !== 0) emStats[k] = Math.round(n);
+  }
+  const emGems = (state.emblem?.gems || []).slice(0, 4).map((g) => {
+    if (!g) return null;
+    if (g.t === "ab" && g.id) return ["ab", String(g.id), Number(g.lv || 6)];
+    if (g.t === "red" && g.text) return ["red", String(g.text).slice(0, 60)];
+    return null;
+  });
+  if (Object.keys(emStats).length || emGems.some(Boolean)) {
+    compact.em = {};
+    if (Object.keys(emStats).length) compact.em.s = emStats;
+    if (emGems.some(Boolean)) compact.em.g = emGems;
+  }
   for (const [k, v] of Object.entries(state.gear)) {
     if (!v?.id) continue;
     const crests = (v.crests || []).map((x) => x || "");
-    const hasCrest = crests.some(Boolean);
-    compact.g[k] = hasCrest ? [v.id, v.tierId, crests] : [v.id, v.tierId];
+    const rolls = (v.rolls || [])
+      .filter((r) => Array.isArray(r) && r[0] && Number.isFinite(Number(r[1])) && Number(r[1]) !== 0)
+      .slice(0, 3)
+      .map(([pk, pv]) => [String(pk), Math.round(Number(pv))]);
+    const bonuses = (v.bonuses || [])
+      .filter((b) => b && (b.id || b.text))
+      .slice(0, 2)
+      .map((b) => {
+        if (b.t === "red" || b.t === "pur") return [b.t, String(b.text || "").slice(0, 60)];
+        return [String(b.id), Math.max(1, Math.min(10, Number(b.lv || 6)))];
+      });
+    const entry = [v.id, v.tierId];
+    if (crests.some(Boolean) || rolls.length || bonuses.length) entry.push(crests);
+    if (rolls.length || bonuses.length) entry.push(rolls);
+    if (bonuses.length) entry.push(bonuses);
+    compact.g[k] = entry;
   }
   const bytes = new TextEncoder().encode(JSON.stringify(compact));
   let bin = "";
@@ -168,10 +278,21 @@ function decodeBuild(raw) {
     const gear = {};
     for (const [k, val] of Object.entries(obj.g || {})) {
       if (Array.isArray(val) && val[0]) {
+        const rolls = Array.isArray(val[3])
+          ? val[3].filter((r) => Array.isArray(r) && r[0]).slice(0, 3).map(([pk, pv]) => [String(pk), Number(pv || 0)])
+          : [];
+        const bonuses = Array.isArray(val[4])
+          ? val[4].filter((b) => Array.isArray(b) && b[0]).slice(0, 2).map(([a, b]) => {
+              if (a === "red" || a === "pur") return { t: a, text: String(b || "").slice(0, 60) };
+              return { t: "ab", id: String(a), lv: Math.max(1, Math.min(10, Number(b || 6))) };
+            })
+          : [];
         gear[k] = {
           id: String(val[0]),
           tierId: String(val[1] || val[0]),
           crests: Array.isArray(val[2]) ? val[2].map((x) => String(x || "")) : [],
+          rolls,
+          bonuses,
         };
       }
     }
@@ -181,7 +302,7 @@ function decodeBuild(raw) {
       gear,
       skills: Array.isArray(obj.s) ? obj.s.slice(0, 4).map(String) : [],
       abilities: Array.isArray(obj.a) ? obj.a.slice(0, 10).map(String) : [],
-      emblemNote: typeof obj.e === "string" ? obj.e.slice(0, 120) : "",
+      emblem: normalizeEmblem(obj.em, typeof obj.e === "string" ? obj.e : ""),
     };
   } catch {
     return null;
@@ -211,9 +332,10 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   const gradeSet = new Set((craft.gradeup || []).flatMap((r) => [String(r.f), String(r.t)]));
   const srvItemSources = pack.itemSources?.items || {};
 
-  // Pre-index equipment by slot for instant modal filtering
+  // Pre-index equipment by slot for instant modal filtering (keep 11 Job Emblem Stones out of jewelry picker)
   const equipBySlot = new Map();
   for (const item of equipment.items) {
+    if (EMBLEM_ID_SET.has(item.id)) continue;
     if (!equipBySlot.has(item.slot)) equipBySlot.set(item.slot, []);
     const names = equipmentDisplay(meta, item);
     const maxTier = item.tiers[item.tiers.length - 1];
@@ -227,6 +349,22 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       ),
     });
   }
+
+  // Build searchable catalog for Blackshatter Lantern / Jewelry random rolls
+  const rollOptions = [
+    ...Object.entries(paramLabels)
+      .filter(([k]) => k.startsWith("INFLICT_"))
+      .map(([k, lbl]) => ({ key: k, label: `附加【${lbl.replace(/积蓄值$/, "")}】積累值`, group: "異常積蓄", defVal: 50 })),
+    ...Object.entries(paramLabels)
+      .filter(([k]) => k.endsWith("_SLAYER"))
+      .map(([k, lbl]) => ({ key: k, label: `對敵特攻【${lbl.replace(/特攻$/, "")}】`, group: "對敵特攻", defVal: 20 })),
+    ...ELEMENT_RESISTS.map(([k, lbl]) => ({ key: k, label: `${lbl}屬性耐性`, group: "屬性耐性", defVal: 15 })),
+    ...EXTRA_ROLL_STAT_DEFS.map(([k, lbl, defVal]) => ({ key: k, label: lbl, group: "基礎屬性", defVal })),
+    ...Object.entries(paramLabels)
+      .filter(([k]) => k.startsWith("RESIST_"))
+      .map(([k, lbl]) => ({ key: k, label: lbl, group: "異常耐性", defVal: 20 })),
+  ].map((o) => ({ ...o, hay: foldText(`${o.key} ${o.label} ${o.group}`, meta.charMap) }));
+  const rollOptionByKey = new Map(rollOptions.map((o) => [o.key, o]));
 
   // Check which jobs have sub weapons
   const jobsWithSub = new Set();
@@ -265,13 +403,18 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     gear: {},
     skills: [],
     abilities: [],
-    emblemNote: "",
+    emblem: emptyEmblemState(),
   };
+  if (!state.emblem) state.emblem = emptyEmblemState();
   let mainTab = "equip"; // "equip" | "resist" | "skills" | "sources"
   let selectedSlot = "main";
   let currentBuildName = "";
   let savedBuilds = loadSavedBuilds();
   let activeModal = null;
+
+  function currentEmblemItem() {
+    return equipment.byId.get(JOB_EMBLEM_IDS[state.job]) || null;
+  }
 
   function tierStats(tier) {
     if (serverKey === "legacy" && tier?.legacy) {
@@ -289,13 +432,16 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     const stats = tierStats(tier);
     const crestCount = Math.max(0, Number(tier.crest || 0));
     const crests = Array.from({ length: crestCount }, (_, i) => g.crests?.[i] || "");
-    return { item, tier, stats, crestCount, crests };
+    const rolls = Array.isArray(g.rolls) ? g.rolls : [];
+    const bonuses = Array.isArray(g.bonuses) ? g.bonuses : [];
+    return { item, tier, stats, crestCount, crests, rolls, bonuses };
   }
 
   function computeTotals() {
     let equipAtk = 0, equipMatk = 0, equipDef = 0, equipMdef = 0;
     let crestAtk = 0, crestMatk = 0, crestBlow = 0, crestKo = 0, crestWeightDown = 0;
     let blowSlash = 0, blowBlunt = 0, knockout = 0, endurance = 0, healing = 0, guard = 0;
+    let crit = 0, fatigue = 0;
     let maxHp = 0, maxSt = 0, weight = 0;
     const irValues = [];
     const elemResists = Object.fromEntries(ELEMENT_RESISTS.map(([k]) => [k, 0]));
@@ -305,12 +451,39 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     const extraEffects = new Map();
     const usedGearList = [];
     const usedCrestCounts = new Map();
+    const bonusAbilities = [];
+    const emblemRedGems = [];
+
+    const applyParam = (pk, pv) => {
+      if (!Number.isFinite(pv) || pv === 0) return;
+      if (pk === "STAT_ATK") equipAtk += pv;
+      else if (pk === "STAT_MATK") equipMatk += pv;
+      else if (pk === "STAT_DEF") equipDef += pv;
+      else if (pk === "STAT_MDEF") equipMdef += pv;
+      else if (pk === "STAT_BLOW") { blowSlash += pv; blowBlunt += pv; }
+      else if (pk === "STAT_CRIT") crit += pv;
+      else if (pk === "STAT_FATIGUE") fatigue += pv;
+      else if (pk === "BLOW_POWER_SLASHING" || pk === "BLOW_POWER_S") blowSlash += pv;
+      else if (pk === "BLOW_POWER_BBLUNT" || pk === "BLOW_POWER_B") blowBlunt += pv;
+      else if (pk === "KNOCKOUT_POWER") knockout += pv;
+      else if (pk === "ENDURANCE") endurance += pv;
+      else if (pk === "HEALING_POWER") healing += pv;
+      else if (pk === "GUARD_POWER") guard += pv;
+      else if (pk === "MAX_HEALTH") maxHp += pv;
+      else if (pk === "MAX_STAMINA") maxSt += pv;
+      else if (Object.hasOwn(elemResists, pk)) elemResists[pk] += pv;
+      else if (pk.startsWith("RESIST_")) ailmentResists.set(pk, (ailmentResists.get(pk) || 0) + pv);
+      else if (pk.endsWith("_SLAYER")) slayers.set(pk, (slayers.get(pk) || 0) + pv);
+      else if (pk.startsWith("INFLICT_")) inflicts.set(pk, (inflicts.get(pk) || 0) + pv);
+      else extraEffects.set(paramLabels[pk] || pk, (extraEffects.get(paramLabels[pk] || pk) || 0) + pv);
+    };
 
     for (const def of GEAR_SLOTS) {
       if (def.key === "sub" && !jobsWithSub.has(state.job)) continue;
       const eq = resolveSlot(def.key);
       if (!eq) continue;
-      const { item, tier, stats, crests } = eq;
+      const { item, tier, stats, crests, rolls, bonuses } = eq;
+      const disp = equipmentDisplay(meta, item, tier.id);
       usedGearList.push({ slotLabel: def.label, item, tier, stats });
       if (def.irCount && Number.isFinite(stats.ir) && stats.ir > 0) irValues.push(stats.ir);
       equipAtk += Number(stats.atk || 0);
@@ -321,20 +494,20 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
 
       for (const [pk, pvRaw] of tier.params || []) {
         const pv = Array.isArray(pvRaw) ? Number(pvRaw[0] || 0) : Number(pvRaw || 0);
-        if (!Number.isFinite(pv)) continue;
-        if (pk === "BLOW_POWER_SLASHING" || pk === "BLOW_POWER_S") blowSlash += pv;
-        else if (pk === "BLOW_POWER_BBLUNT" || pk === "BLOW_POWER_B") blowBlunt += pv;
-        else if (pk === "KNOCKOUT_POWER") knockout += pv;
-        else if (pk === "ENDURANCE") endurance += pv;
-        else if (pk === "HEALING_POWER") healing += pv;
-        else if (pk === "GUARD_POWER") guard += pv;
-        else if (pk === "MAX_HEALTH") maxHp += pv;
-        else if (pk === "MAX_STAMINA") maxSt += pv;
-        else if (Object.hasOwn(elemResists, pk)) elemResists[pk] += pv;
-        else if (pk.startsWith("RESIST_")) ailmentResists.set(pk, (ailmentResists.get(pk) || 0) + pv);
-        else if (pk.endsWith("_SLAYER")) slayers.set(pk, (slayers.get(pk) || 0) + pv);
-        else if (pk.startsWith("INFLICT_")) inflicts.set(pk, (inflicts.get(pk) || 0) + pv);
-        else extraEffects.set(paramLabels[pk] || pk, (extraEffects.get(paramLabels[pk] || pk) || 0) + pv);
+        applyParam(pk, pv);
+      }
+
+      for (const [pk, pvRaw] of rolls) {
+        applyParam(pk, Number(pvRaw || 0));
+      }
+
+      for (const b of bonuses) {
+        if (!b) continue;
+        if (b.t === "red" || b.t === "pur") {
+          if (b.text) emblemRedGems.push({ t: b.t, text: b.text, source: `${def.short} · ${disp.label}` });
+        } else if (b.id) {
+          bonusAbilities.push({ id: b.id, lv: Number(b.lv || 6), source: `${def.short} · ${disp.label}` });
+        }
       }
 
       for (const cid of crests) {
@@ -364,6 +537,38 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       }
     }
 
+    // Apply Job Emblem Stone self-allocated EP stats & 4 gem slots
+    const emS = state.emblem?.stats || {};
+    equipAtk += Number(emS.atk || 0);
+    equipMatk += Number(emS.matk || 0);
+    equipDef += Number(emS.def || 0);
+    equipMdef += Number(emS.mdef || 0);
+    maxHp += Number(emS.hp || 0);
+    maxSt += Number(emS.st || 0);
+    healing += Number(emS.heal || 0);
+    endurance += Number(emS.end || 0);
+    blowSlash += Number(emS.blow || 0);
+    blowBlunt += Number(emS.blow || 0);
+    crit += Number(emS.crit || 0);
+    fatigue += Number(emS.fat || 0);
+    knockout += Number(emS.ko || 0);
+    elemResists.FIRE_RESIST += Number(emS.fire || 0);
+    elemResists.ICE_RESIST += Number(emS.ice || 0);
+    elemResists.THUNDER_RESIST += Number(emS.thu || 0);
+    elemResists.HOLY_RESIST += Number(emS.holy || 0);
+    elemResists.DARK_RESIST += Number(emS.dark || 0);
+
+    const embItem = currentEmblemItem();
+    const embName = embItem ? equipmentDisplay(meta, embItem).label : `${jobLabels[state.job] || state.job} 徽章石`;
+    for (const g of state.emblem?.gems || []) {
+      if (!g) continue;
+      if (g.t === "ab" && g.id) {
+        bonusAbilities.push({ id: g.id, lv: Number(g.lv || 6), source: `徽章石 · ${embName}` });
+      } else if (g.t === "red" && g.text) {
+        emblemRedGems.push({ t: "red", text: g.text, source: `徽章石 · ${embName}` });
+      }
+    }
+
     const avgIr = irValues.length ? Math.floor(irValues.reduce((s, n) => s + n, 0) / irValues.length) : 0;
     const netWeight = Math.max(0, weight - crestWeightDown);
     const totalCost = state.abilities.reduce((sum, id) => sum + Number(builder.abilityById.get(id)?.cost || 0), 0);
@@ -377,10 +582,12 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       blowSlash, blowBlunt, crestBlow,
       knockout: knockout + crestKo,
       crestKo,
+      crit, fatigue,
       endurance, healing, guard, maxHp, maxSt,
       weight, crestWeightDown, netWeight,
       elemResists, ailmentResists, slayers, inflicts, extraEffects,
       usedGearList, usedCrestCounts, totalCost,
+      bonusAbilities, emblemRedGems,
     };
   }
 
@@ -517,8 +724,15 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           if (!btn) return;
           const id = btn.dataset.pickItem;
           const tierId = btn.dataset.pickTier;
-          const prevCrests = state.gear[slotDef.key]?.id === id ? (state.gear[slotDef.key].crests || []) : [];
-          state.gear[slotDef.key] = { id, tierId, crests: prevCrests };
+          const prev = state.gear[slotDef.key];
+          const sameItem = prev?.id === id;
+          state.gear[slotDef.key] = {
+            id,
+            tierId,
+            crests: sameItem ? (prev.crests || []) : [],
+            rolls: sameItem ? (prev.rolls || []) : [],
+            bonuses: sameItem ? (prev.bonuses || []) : [],
+          };
           selectedSlot = slotDef.key;
           closeModal();
           render();
@@ -734,6 +948,341 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     );
   }
 
+  function openEmblemGemPicker(gemIdx) {
+    const jobName = jobLabels[state.job] || state.job;
+    const cur = state.emblem.gems[gemIdx];
+    let mode = cur?.t === "red" ? "red" : "ab";
+    let q = "";
+    let abLv = cur?.t === "ab" ? Number(cur.lv || 6) : 6;
+    let jobFilter = "all";
+    let limit = 80;
+    const redPresets = [
+      `${jobName}的聖屬性傷害+20%`,
+      `${jobName}的聖屬性傷害+17%`,
+      `${jobName}的火屬性傷害+20%`,
+      `${jobName}的冰屬性傷害+20%`,
+      `${jobName}的雷屬性傷害+20%`,
+      `${jobName}的暗屬性傷害+20%`,
+      `${jobName}的物理傷害+15%`,
+      `${jobName}的魔法傷害+15%`,
+      `${jobName}的攻擊威力+15%`,
+    ];
+
+    openModal(
+      `徽章石 · 鑲嵌寶石（槽 ${gemIdx + 1} / 4）`,
+      `<div class="pills" data-m-tabs style="margin:0 0 10px">
+        <button type="button" class="pill ${mode === "ab" ? "on" : ""}" data-gem-mode="ab">🔵 能力寶石（如 魔充 LV.6）</button>
+        <button type="button" class="pill ${mode === "red" ? "on" : ""}" data-gem-mode="red">🔴 特化 / 強化寶石（如 屬性傷害+%）</button>
+      </div>
+      <div data-m-panel></div>`,
+      (body) => {
+        const tabsEl = body.querySelector("[data-m-tabs]");
+        const panelEl = body.querySelector("[data-m-panel]");
+
+        function drawMode() {
+          for (const b of tabsEl.querySelectorAll("[data-gem-mode]")) {
+            b.classList.toggle("on", b.dataset.gemMode === mode);
+          }
+          if (mode === "red") {
+            const initText = cur?.t === "red" ? cur.text : "";
+            panelEl.innerHTML = `
+              <div class="cardSub" style="margin-bottom:6px">選擇常見強化寶石詞條，或直接輸入自訂數值（如「${esc(jobName)}的聖屬性傷害+20%」）：</div>
+              <div class="searchRow" style="margin:0 0 10px">
+                <input class="searchInput" data-red-input maxlength="60" value="${esc(initText)}" placeholder="輸入強化寶石效果…">
+                <button type="button" class="primary" data-red-save>確認鑲嵌</button>
+              </div>
+              <div class="chipRow" data-red-presets>
+                ${redPresets.map((t) => `<button type="button" class="chip" data-red-pick="${esc(t)}">🔴 ${esc(t)}</button>`).join("")}
+              </div>`;
+            const inp = panelEl.querySelector("[data-red-input]");
+            panelEl.querySelector("[data-red-save]")?.addEventListener("click", () => {
+              const txt = inp.value.trim();
+              if (!txt) return;
+              state.emblem.gems[gemIdx] = { t: "red", text: txt.slice(0, 60) };
+              closeModal();
+              render();
+            });
+            panelEl.querySelector("[data-red-presets]")?.addEventListener("click", (ev) => {
+              const b = ev.target.closest("[data-red-pick]");
+              if (!b) return;
+              state.emblem.gems[gemIdx] = { t: "red", text: b.dataset.redPick };
+              closeModal();
+              render();
+            });
+            inp?.focus();
+            return;
+          }
+
+          panelEl.innerHTML = `
+            <div class="searchRow" style="margin:0 0 8px">
+              <input class="searchInput" data-m-q placeholder="搜能力名或效果（如：魔充、攻聖、鬥勢、空擊、節魔）" value="${esc(q)}">
+              <select data-m-job style="min-width:120px">
+                <option value="all">全部職業 + 秘傳</option>
+                <option value="${esc(state.job)}">僅 ${esc(jobName)}</option>
+                <option value="secret">僅通用秘傳</option>
+              </select>
+              <select data-m-lv style="min-width:80px" aria-label="能力等級">
+                ${[6, 5, 4, 3, 2, 1].map((lv) => `<option value="${lv}" ${lv === abLv ? "selected" : ""}>LV.${lv}</option>`).join("")}
+              </select>
+            </div>
+            <div class="cardSub" data-m-status style="margin-bottom:6px"></div>
+            <div class="builderPickerList" data-m-list></div>
+            <div style="margin-top:8px;text-align:center" data-m-more></div>`;
+          const qInput = panelEl.querySelector("[data-m-q]");
+          const jobSel = panelEl.querySelector("[data-m-job]");
+          const lvSel = panelEl.querySelector("[data-m-lv]");
+          const statusEl = panelEl.querySelector("[data-m-status]");
+          const listEl = panelEl.querySelector("[data-m-list]");
+          const moreEl = panelEl.querySelector("[data-m-more]");
+          jobSel.value = jobFilter;
+
+          function drawAb() {
+            const term = foldText(q.trim(), meta.charMap);
+            const filtered = abilityIndex.filter((a) => {
+              if (jobFilter === "secret" && a.job !== "all") return false;
+              if (jobFilter !== "all" && jobFilter !== "secret" && a.job !== jobFilter) return false;
+              return !term || a.hay.includes(term);
+            });
+            const shown = filtered.slice(0, limit);
+            statusEl.textContent = `匹配 ${filtered.length} / ${abilityIndex.length} 條能力（作為徽章石藍寶石鑲嵌，不佔 63 Cost）`;
+            listEl.innerHTML = shown.map((a) => `
+              <button type="button" class="builderPickItem${cur?.t === "ab" && cur.id === a.id ? " on" : ""}" data-pick-ab="${esc(a.id)}">
+                <span class="gemIcon blue"></span>
+                <span class="builderPickMain">
+                  <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <b>${esc(a.label)} LV.${abLv}</b>
+                    <span class="tag">${esc(a.jobText)}</span>
+                    <span class="cardSub">原 Cost ${a.cost}</span>
+                  </span>
+                  ${a.descZh ? `<span class="cardSub" style="color:var(--fg);white-space:pre-line">${esc(a.descZh)}</span>` : ""}
+                </span>
+              </button>`).join("") || `<div class="empty">沒有匹配的能力</div>`;
+            moreEl.innerHTML = filtered.length > limit
+              ? `<button type="button" data-show-more>顯示更多（已展示 ${shown.length} / ${filtered.length}）</button>`
+              : "";
+          }
+          qInput.addEventListener("input", () => { q = qInput.value; limit = 80; drawAb(); });
+          jobSel.addEventListener("change", () => { jobFilter = jobSel.value; limit = 80; drawAb(); });
+          lvSel.addEventListener("change", () => { abLv = Number(lvSel.value); drawAb(); });
+          listEl.addEventListener("click", (ev) => {
+            const b = ev.target.closest("[data-pick-ab]");
+            if (!b) return;
+            state.emblem.gems[gemIdx] = { t: "ab", id: b.dataset.pickAb, lv: abLv };
+            closeModal();
+            render();
+          });
+          moreEl.addEventListener("click", (ev) => {
+            if (ev.target.closest("[data-show-more]")) { limit += 80; drawAb(); }
+          });
+          drawAb();
+          qInput.focus();
+        }
+
+        tabsEl.addEventListener("click", (ev) => {
+          const b = ev.target.closest("[data-gem-mode]");
+          if (!b) return;
+          mode = b.dataset.gemMode;
+          drawMode();
+        });
+        drawMode();
+      }
+    );
+  }
+
+  function openSlotBonusAbilityPicker(slotKey, idx) {
+    const g = state.gear[slotKey];
+    if (!g) return;
+    const def = SLOT_BY_KEY.get(slotKey);
+    const jobName = jobLabels[state.job] || state.job;
+    const cur = g.bonuses?.[idx];
+    let mode = cur?.t === "red" || cur?.t === "pur" ? cur.t : "ab";
+    let q = "";
+    let abLv = Number(cur?.lv || 6);
+    let limit = 80;
+    const redPresets = [
+      `${jobName}的聖屬性傷害+18%`,
+      `${jobName}的聖屬性傷害+20%`,
+      "雷之力85", "炎之力85", "冰之力85", "聖之力85", "暗之力85",
+      `${jobName}的物理傷害+15%`,
+      `${jobName}的魔法傷害+15%`,
+    ];
+    const purPresets = [
+      "極限衝刺ST減少消耗",
+      "衝刺移動速度上升",
+      "起跳高度上升",
+      "受身耐力消耗減少",
+      "復活救援速度上升",
+      "爬怪耐力消耗減少",
+    ];
+
+    openModal(
+      `${def?.label || slotKey} · 附帶能力 / 特殊詞條（龍戒・無上之戒・黑咒・快走）`,
+      `<div class="pills" data-m-tabs style="margin:0 0 10px">
+        <button type="button" class="pill ${mode === "ab" ? "on" : ""}" data-sb-mode="ab">🔵 能力（節魔 / 戰徒等）</button>
+        <button type="button" class="pill ${mode === "red" ? "on" : ""}" data-sb-mode="red">🔴 黑咒 / 特化（雷之力・屬傷+%）</button>
+        <button type="button" class="pill ${mode === "pur" ? "on" : ""}" data-sb-mode="pur">🟣 特殊效果（極限衝刺ST減少等）</button>
+      </div>
+      <div data-m-panel></div>`,
+      (body) => {
+        const tabsEl = body.querySelector("[data-m-tabs]");
+        const panelEl = body.querySelector("[data-m-panel]");
+
+        function drawMode() {
+          for (const b of tabsEl.querySelectorAll("[data-sb-mode]")) {
+            b.classList.toggle("on", b.dataset.sbMode === mode);
+          }
+          if (mode === "red" || mode === "pur") {
+            const isPur = mode === "pur";
+            const presets = isPur ? purPresets : redPresets;
+            const initText = cur?.t === mode ? (cur.text || "") : "";
+            panelEl.innerHTML = `
+              <div class="cardSub" style="margin-bottom:6px">點選常見${isPur ? "紫色特殊" : "紅色特化/黑咒"}詞條，或直接輸入自訂效果：</div>
+              <div class="searchRow" style="margin:0 0 10px">
+                <input class="searchInput" data-txt-input maxlength="60" value="${esc(initText)}" placeholder="${isPur ? "如：極限衝刺ST減少消耗" : `如：${jobName}的聖屬性傷害+18% / 雷之力85`}">
+                <button type="button" class="primary" data-txt-save>確認添加</button>
+              </div>
+              <div class="chipRow" data-txt-presets>
+                ${presets.map((t) => `<button type="button" class="chip" data-txt-pick="${esc(t)}">${isPur ? "🟣" : "🔴"} ${esc(t)}</button>`).join("")}
+              </div>`;
+            const inp = panelEl.querySelector("[data-txt-input]");
+            panelEl.querySelector("[data-txt-save]")?.addEventListener("click", () => {
+              const txt = inp.value.trim();
+              if (!txt) return;
+              if (!Array.isArray(g.bonuses)) g.bonuses = [];
+              g.bonuses[idx] = { t: mode, text: txt.slice(0, 60) };
+              closeModal();
+              render();
+            });
+            panelEl.querySelector("[data-txt-presets]")?.addEventListener("click", (ev) => {
+              const b = ev.target.closest("[data-txt-pick]");
+              if (!b) return;
+              if (!Array.isArray(g.bonuses)) g.bonuses = [];
+              g.bonuses[idx] = { t: mode, text: b.dataset.txtPick };
+              closeModal();
+              render();
+            });
+            inp?.focus();
+            return;
+          }
+
+          panelEl.innerHTML = `
+            <div class="searchRow" style="margin:0 0 8px">
+              <input class="searchInput" data-m-q placeholder="搜能力名或效果（如：節魔、戰徒、魔充、攻聖、鬥勢）" value="${esc(q)}">
+              <select data-m-lv style="min-width:80px" aria-label="能力等級">
+                ${[6, 5, 4, 3, 2, 1].map((lv) => `<option value="${lv}" ${lv === abLv ? "selected" : ""}>LV.${lv}</option>`).join("")}
+              </select>
+            </div>
+            <div class="cardSub" data-m-status style="margin-bottom:6px"></div>
+            <div class="builderPickerList" data-m-list></div>
+            <div style="margin-top:8px;text-align:center" data-m-more></div>`;
+          const qInput = panelEl.querySelector("[data-m-q]");
+          const lvSel = panelEl.querySelector("[data-m-lv]");
+          const statusEl = panelEl.querySelector("[data-m-status]");
+          const listEl = panelEl.querySelector("[data-m-list]");
+          const moreEl = panelEl.querySelector("[data-m-more]");
+
+          function drawAb() {
+            const term = foldText(q.trim(), meta.charMap);
+            const filtered = abilityIndex.filter((a) => !term || a.hay.includes(term));
+            const shown = filtered.slice(0, limit);
+            statusEl.textContent = `匹配 ${filtered.length} / ${abilityIndex.length} 條能力（不佔 63 Cost，將自動匯入附帶能力列表）`;
+            listEl.innerHTML = shown.map((a) => `
+              <button type="button" class="builderPickItem${cur?.id === a.id ? " on" : ""}" data-pick-ab="${esc(a.id)}">
+                <span class="gemIcon blue"></span>
+                <span class="builderPickMain">
+                  <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <b>${esc(a.label)} LV.${abLv}</b>
+                    <span class="tag">${esc(a.jobText)}</span>
+                  </span>
+                  ${a.descZh ? `<span class="cardSub" style="color:var(--fg);white-space:pre-line">${esc(a.descZh)}</span>` : ""}
+                </span>
+              </button>`).join("") || `<div class="empty">沒有匹配的能力</div>`;
+            moreEl.innerHTML = filtered.length > limit
+              ? `<button type="button" data-show-more>顯示更多（已展示 ${shown.length} / ${filtered.length}）</button>`
+              : "";
+          }
+          qInput.addEventListener("input", () => { q = qInput.value; limit = 80; drawAb(); });
+          lvSel.addEventListener("change", () => { abLv = Number(lvSel.value); drawAb(); });
+          listEl.addEventListener("click", (ev) => {
+            const b = ev.target.closest("[data-pick-ab]");
+            if (!b) return;
+            if (!Array.isArray(g.bonuses)) g.bonuses = [];
+            g.bonuses[idx] = { t: "ab", id: b.dataset.pickAb, lv: abLv };
+            closeModal();
+            render();
+          });
+          moreEl.addEventListener("click", (ev) => {
+            if (ev.target.closest("[data-show-more]")) { limit += 80; drawAb(); }
+          });
+          drawAb();
+          qInput.focus();
+        }
+
+        tabsEl.addEventListener("click", (ev) => {
+          const b = ev.target.closest("[data-sb-mode]");
+          if (!b) return;
+          mode = b.dataset.sbMode;
+          drawMode();
+        });
+        drawMode();
+      }
+    );
+  }
+
+  function openSlotRollPicker(slotKey, idx) {
+    const g = state.gear[slotKey];
+    if (!g) return;
+    const def = SLOT_BY_KEY.get(slotKey);
+    const cur = g.rolls?.[idx];
+    let q = "";
+    let customVal = cur ? Number(cur[1] || 50) : 50;
+
+    openModal(
+      `${def?.label || slotKey} · 添加隨機鑑定屬性 / 異常積蓄詞條`,
+      `<div class="searchRow" style="margin:0 0 8px">
+        <input class="searchInput" data-m-q placeholder="搜詞條（如：技能封印、聖吸、聖防、物攻、龍族、火耐）">
+        <label class="cardSub" style="display:inline-flex;align-items:center;gap:4px">
+          數值
+          <input type="number" data-m-val value="${customVal}" min="-500" max="500" style="width:70px;padding:4px 6px;font-size:12.5px">
+        </label>
+      </div>
+      <div class="cardSub" data-m-status style="margin-bottom:6px"></div>
+      <div class="builderPickerList" data-m-list></div>`,
+      (body) => {
+        const qInput = body.querySelector("[data-m-q]");
+        const valInput = body.querySelector("[data-m-val]");
+        const statusEl = body.querySelector("[data-m-status]");
+        const listEl = body.querySelector("[data-m-list]");
+
+        function draw() {
+          const term = foldText(q.trim(), meta.charMap);
+          const filtered = rollOptions.filter((o) => !term || o.hay.includes(term));
+          statusEl.textContent = `共 ${filtered.length} 種詞條（黑碎之燈常用異常積蓄預設 50，可在右側上方調整數值）`;
+          listEl.innerHTML = filtered.map((o) => `
+            <button type="button" class="builderPickItem${cur?.[0] === o.key ? " on" : ""}" data-pick-roll="${esc(o.key)}" data-def-val="${o.defVal}">
+              <span class="tag">${esc(o.group)}</span>
+              <span class="builderPickMain"><b>${esc(o.label)}</b></span>
+              <span class="tag accent">+${Number(valInput.value) || o.defVal}</span>
+            </button>`).join("") || `<div class="empty">沒有匹配的詞條</div>`;
+        }
+        qInput.addEventListener("input", () => { q = qInput.value; draw(); });
+        valInput.addEventListener("input", () => { customVal = Number(valInput.value); draw(); });
+        listEl.addEventListener("click", (ev) => {
+          const b = ev.target.closest("[data-pick-roll]");
+          if (!b) return;
+          const v = Number(valInput.value);
+          const val = Number.isFinite(v) && v !== 0 ? Math.round(v) : Number(b.dataset.defVal || 50);
+          if (!Array.isArray(g.rolls)) g.rolls = [];
+          g.rolls[idx] = [b.dataset.pickRoll, val];
+          closeModal();
+          render();
+        });
+        draw();
+        qInput.focus();
+      }
+    );
+  }
+
   function render() {
     const totals = computeTotals();
     const hasSub = jobsWithSub.has(state.job);
@@ -751,11 +1300,21 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       }
       if (slotKey === "emblem") {
         const isSelected = selectedSlot === "emblem";
-        const hasNote = Boolean(state.emblemNote?.trim());
+        const embItem = currentEmblemItem();
+        const embName = embItem ? equipmentDisplay(meta, embItem).label : `${jobLabels[state.job] || state.job} 徽章石`;
+        const gemList = state.emblem?.gems || [];
+        const hasAnyStat = Object.values(state.emblem?.stats || {}).some((v) => Number(v) !== 0);
+        const gemCount = gemList.filter(Boolean).length;
+        const gemDots = `<span class="dollCrestDots">${gemList.map((g) => {
+          if (!g) return `<i></i>`;
+          const col = g.t === "ab" ? "#56b2ff" : "#ee5d76";
+          return `<i class="on" style="background:${col}"></i>`;
+        }).join("")}</span>`;
         return `
-          <button type="button" class="dollSlot emblemSlot${isSelected ? " active" : ""}${hasNote ? " hasNote" : ""}" data-doll-slot="emblem" title="職階徽章（繼承龍力槽）：点击查看或记录徽章词条">
-            <span class="emblemShield">${jobIconHtml(state.job)}</span>
-            <span class="dollStarBar emblemBar"><span>徽章</span>${hasNote ? "<small>●</small>" : ""}</span>
+          <button type="button" class="dollSlot filled emblemSlot${isSelected ? " active" : ""}${hasAnyStat || gemCount ? " hasNote" : ""}" data-doll-slot="emblem" title="珠寶:徽章石 · ${esc(embName)}（点击分配屬性與鑲嵌寶石）">
+            ${embItem ? equipIconHtml(embItem, 48) : `<span class="emblemShield">${jobIconHtml(state.job)}</span>`}
+            ${gemDots}
+            <span class="dollStarBar emblemBar"><span>徽章</span>${gemCount ? `<small>+${gemCount}</small>` : ""}</span>
           </button>`;
       }
       const def = SLOT_BY_KEY.get(slotKey);
@@ -776,49 +1335,136 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
             <span class="dollSlotPlus">+</span>
           </button>`;
       }
-      const { item, tier, crestCount, crests } = eq;
+      const { item, tier, crestCount, crests, rolls, bonuses } = eq;
       const disp = equipmentDisplay(meta, item, tier.id);
       const filledCrests = crests.filter(Boolean);
+      const extraDotCount = rolls.length + bonuses.length;
       const crestDots = crestCount > 0
         ? `<span class="dollCrestDots">${crests.map((cid) => {
             const c = cid ? builder.crestById.get(cid) : null;
             const col = c ? (CREST_COLORS[c.color % CREST_COLORS.length] || "#e07070") : "transparent";
             return `<i class="${c ? "on" : ""}" style="${c ? `background:${col}` : ""}"></i>`;
           }).join("")}</span>`
-        : "";
+        : extraDotCount > 0
+          ? `<span class="dollCrestDots">${[
+              ...bonuses.map((b) => {
+                const col = b?.t === "red" ? "#ee5d76" : b?.t === "pur" ? "#b77dff" : "#56b2ff";
+                return `<i class="on" style="background:${col}"></i>`;
+              }),
+              ...rolls.map(() => `<i class="on" style="background:#e0b153"></i>`),
+            ].join("")}</span>`
+          : "";
       return `
-        <button type="button" class="dollSlot filled${isSelected ? " active" : ""}" data-doll-slot="${esc(slotKey)}" title="${esc(def.label)}：${esc(disp.label)}（单击查看/嵌紋章，双击更换）">
+        <button type="button" class="dollSlot filled${isSelected ? " active" : ""}" data-doll-slot="${esc(slotKey)}" title="${esc(def.label)}：${esc(disp.label)}（单击查看/編輯，双击更换）">
           ${equipIconHtml(item, 48)}
           ${crestDots}
-          <span class="dollStarBar">${esc(tier.q > 0 ? "★".repeat(Math.min(4, tier.q)) : "0★")}${filledCrests.length ? `<small>+${filledCrests.length}</small>` : ""}</span>
+          <span class="dollStarBar">${esc(tier.q > 0 ? "★".repeat(Math.min(4, tier.q)) : "0★")}${filledCrests.length ? `<small>+${filledCrests.length}</small>` : extraDotCount ? `<small>+${extraDotCount}</small>` : ""}</span>
         </button>`;
     };
 
     const renderInspectCard = () => {
       if (selectedSlot === "emblem") {
         const jobName = jobLabels[state.job] || state.job;
+        const embItem = currentEmblemItem();
+        const embDisp = embItem ? equipmentDisplay(meta, embItem) : { label: `${jobName}紋章石` };
+        const emStats = state.emblem?.stats || {};
+        const emGems = state.emblem?.gems || [null, null, null, null];
+        const jobStripHtml = JOB_ORDER.map((jk) => {
+          const ok = jk === state.job;
+          return `<span class="inspectJobIcon${ok ? " on" : ""}" title="${esc(jobLabels[jk] || jk)}">${jobIconHtml(jk)}</span>`;
+        }).join("");
+        const statCount = Object.values(emStats).filter((v) => Number(v) !== 0).length;
+
         return `
           <div class="ddonInspect">
             <div class="inspectTop">
-              <div class="inspectEmblemBadge">${jobIconHtml(state.job)}</div>
+              ${embItem ? equipIconHtml(embItem, 48) : `<div class="inspectEmblemBadge">${jobIconHtml(state.job)}</div>`}
               <div style="flex:1;min-width:0">
                 <div class="inspectTopMeta">
-                  <span class="cardSub">職階徽章（Job Emblem）</span>
-                  <span class="tag accent">繼承龍力</span>
+                  <span class="cardSub">珠寶：徽章石</span>
+                  <span class="tag accent">EP 自選 + 4 寶石</span>
                 </div>
-                <div class="inspectTitle">${esc(jobName)} · 職階徽章</div>
+                <div class="inspectTitle">
+                  ${embItem ? `<a href="${esc(equipmentHash(serverKey, embItem, embItem.id))}">${esc(embDisp.label)}</a>` : esc(embDisp.label)}
+                </div>
+              </div>
+              <div class="inspectTopBtns">
+                ${statCount || emGems.some(Boolean) ? `<button type="button" data-clear-emblem title="重置徽章加點與寶石">重置</button>` : ""}
               </div>
             </div>
-            <div class="inspectIrBar">
-              <b>職階專屬槽位</b>
-              <span>首飾 4 下方 · 隨當前職業自動切換</span>
+
+            <div class="inspectBigStats">
+              <div class="inspectBigStat">
+                <div class="cardSub">物理防禦力</div>
+                <div class="inspectBigNum">${Number(emStats.def || 0)}</div>
+              </div>
+              <div class="inspectBigStat">
+                <div class="cardSub">魔法防禦力</div>
+                <div class="inspectBigNum">${Number(emStats.mdef || 0)}</div>
+              </div>
             </div>
-            <div class="inspectEmptyBody">
-              <p class="cardSub" style="margin:0 0 10px;line-height:1.55">
-                對應遊戲內首飾 4 下方的紅盾職階徽章格（與副武器上方的提燈分屬不同槽位），用於記錄本套配裝的職階徽章強化與繼承龍力效果，並隨分享連結一併保存。
-              </p>
-              <label class="cardSub" style="display:block;margin-bottom:5px">徽章 / 繼承龍力詞條備註（可選，會寫入分享連結）：</label>
-              <textarea id="bEmblemNote" rows="3" maxlength="120" placeholder="例如：火龍/白龍/黃金龍/對黑龍繼承詞條、覺醒職階徽章備註…" style="width:100%;box-sizing:border-box;background:#14171f;border:1px solid #353c4a;border-radius:7px;color:var(--fg);padding:7px 9px;font-size:12.5px;resize:vertical">${esc(state.emblemNote || "")}</textarea>
+
+            <div class="inspectIrBar">
+              <b>IR. ${embItem?.ir || 75}</b>
+              <span>LV.1~</span>
+              <span class="spacer"></span>
+              <span style="font-size:11px;opacity:.9">已分配 ${statCount} 項屬性 · ${emGems.filter(Boolean).length}/4 寶石</span>
+            </div>
+
+            <div class="inspectJobStrip">${jobStripHtml}</div>
+
+            <div class="inspectCrestSection">
+              <div class="inspectSectionCap">徽章寶石槽（${emGems.filter(Boolean).length} / 4 · 🔵 能力不佔 Cost / 🔴 特化傷害）</div>
+              ${Array.from({ length: 4 }, (_, gi) => {
+                const g = emGems[gi];
+                if (!g) {
+                  return `
+                    <button type="button" class="inspectCrestRow empty" data-open-emgem="${gi}">
+                      <span class="gemIcon empty"></span>
+                      <span class="cardSub">寶石槽 ${gi + 1} · 點擊鑲嵌能力 / 強化寶石…</span>
+                    </button>`;
+                }
+                if (g.t === "ab") {
+                  const ab = builder.abilityById.get(g.id);
+                  const lbl = ab ? (ab.zh || ab.ja || ab.en) : `能力 #${g.id}`;
+                  return `
+                    <div class="inspectCrestRow filled">
+                      <button type="button" class="inspectCrestPick" data-open-emgem="${gi}" title="點擊更換寶石">
+                        <span class="gemIcon blue"></span>
+                        <span class="inspectCrestName">${esc(lbl)} LV.${g.lv || 6}</span>
+                        <span class="inspectCrestStat" style="color:#7cc4ff">能力寶石</span>
+                      </button>
+                      <button type="button" class="crestMiniBtn" data-del-emgem="${gi}" title="卸下寶石">×</button>
+                    </div>`;
+                }
+                return `
+                  <div class="inspectCrestRow filled">
+                    <button type="button" class="inspectCrestPick" data-open-emgem="${gi}" title="點擊更換寶石">
+                      <span class="gemIcon red"></span>
+                      <span class="inspectCrestName">${esc(g.text)}</span>
+                      <span class="inspectCrestStat" style="color:#ff94a8">強化寶石</span>
+                    </button>
+                    <button type="button" class="crestMiniBtn" data-del-emgem="${gi}" title="卸下寶石">×</button>
+                  </div>`;
+              }).join("")}
+            </div>
+
+            <div class="inspectEmblemStats">
+              <div class="inspectSectionCap">自選屬性加成（對應遊戲內 EP 分配，即時匯入左欄總面板）</div>
+              <div class="emblemStatGrid">
+                ${EMBLEM_STAT_DEFS.map(([k, lbl]) => `
+                  <label class="emblemStatItem">
+                    <span>${esc(lbl)}</span>
+                    <input type="number" data-em-stat="${esc(k)}" min="-99" max="999" value="${Number(emStats[k] || 0)}">
+                  </label>`).join("")}
+              </div>
+            </div>
+
+            <div class="inspectFoot">
+              <span>集市 <b style="color:var(--err)">NG</b></span>
+              <span>出售 <b>100 G</b></span>
+              <span class="spacer"></span>
+              <span class="cardSub">資料隨分享連結保存</span>
             </div>
           </div>`;
       }
@@ -845,7 +1491,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           </div>`;
       }
 
-      const { item, tier, stats, crestCount, crests } = eq;
+      const { item, tier, stats, crestCount, crests, rolls, bonuses } = eq;
       const disp = equipmentDisplay(meta, item, tier.id);
       const isWeapon = item.kind === "weapon";
 
@@ -932,6 +1578,56 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           </div>`
         : "";
 
+      const rollSectionHtml = ROLLABLE_SLOTS.has(def.key)
+        ? `<div class="inspectCrestSection">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:2px">
+              <span class="inspectSectionCap" style="margin:0">隨機鑑定詞條與附帶能力（黑燈 / 龍戒 / 首飾）</span>
+            </div>
+            ${rolls.map(([pk, pv], ri) => {
+              const opt = rollOptionByKey.get(pk);
+              const lbl = opt ? opt.label : (paramLabels[pk] || pk);
+              return `
+                <div class="inspectCrestRow filled">
+                  <button type="button" class="inspectCrestPick" data-open-roll="${esc(def.key)}" data-roll-idx="${ri}" title="點擊修改詞條">
+                    <span class="crestDot sm" style="background:#e0b153"></span>
+                    <span class="inspectCrestName" style="color:#f5c27b">${esc(lbl)}</span>
+                    <span class="inspectCrestStat">${Number(pv) >= 0 ? `+${pv}` : pv}</span>
+                  </button>
+                  <button type="button" class="crestMiniBtn" data-del-roll="${esc(def.key)}" data-roll-idx="${ri}" title="移除詞條">×</button>
+                </div>`;
+            }).join("")}
+            ${bonuses.map((b, bi) => {
+              if (b.t === "red" || b.t === "pur") {
+                const isPur = b.t === "pur";
+                return `
+                  <div class="inspectCrestRow filled">
+                    <button type="button" class="inspectCrestPick" data-open-slotab="${esc(def.key)}" data-slotab-idx="${bi}" title="點擊修改詞條">
+                      <span class="gemIcon ${isPur ? "purple" : "red"}"></span>
+                      <span class="inspectCrestName">${esc(b.text)}</span>
+                      <span class="inspectCrestStat" style="color:${isPur ? "#cfa3ff" : "#ff94a8"}">${isPur ? "特殊效果" : "強化詞條"}</span>
+                    </button>
+                    <button type="button" class="crestMiniBtn" data-del-slotab="${esc(def.key)}" data-slotab-idx="${bi}" title="移除詞條">×</button>
+                  </div>`;
+              }
+              const ab = builder.abilityById.get(b.id);
+              const lbl = ab ? (ab.zh || ab.ja || ab.en) : `能力 #${b.id}`;
+              return `
+                <div class="inspectCrestRow filled">
+                  <button type="button" class="inspectCrestPick" data-open-slotab="${esc(def.key)}" data-slotab-idx="${bi}" title="點擊更換附帶能力">
+                    <span class="gemIcon blue"></span>
+                    <span class="inspectCrestName">${esc(lbl)} LV.${b.lv || 6}</span>
+                    <span class="inspectCrestStat" style="color:#7cc4ff">附帶能力</span>
+                  </button>
+                  <button type="button" class="crestMiniBtn" data-del-slotab="${esc(def.key)}" data-slotab-idx="${bi}" title="移除附帶能力">×</button>
+                </div>`;
+            }).join("")}
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
+              ${rolls.length < 3 ? `<button type="button" class="inspectAddChip" data-open-roll="${esc(def.key)}" data-roll-idx="${rolls.length}">+ 隨機屬性 / 積蓄 (${rolls.length}/3)</button>` : ""}
+              ${bonuses.length < 2 ? `<button type="button" class="inspectAddChip blue" data-open-slotab="${esc(def.key)}" data-slotab-idx="${bonuses.length}">🔵 + 能力 / 特化 / 紫詞條 (${bonuses.length}/2)</button>` : ""}
+            </div>
+          </div>`
+        : "";
+
       const srcTags = itemSourcesSummary(tier.id);
       const baseSrcTags = srcTags.length ? srcTags : itemSourcesSummary(item.id);
       const matHref = buildHash(`/s/${serverKey}/materials`, { q: disp.label, open: tier.id });
@@ -991,6 +1687,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           </div>
 
           ${crestRowsHtml}
+          ${rollSectionHtml}
 
           <div class="inspectFoot">
             <span>集市 <b style="color:${item.bazaar ? "var(--ok)" : "var(--err)"}">${item.bazaar ? "OK" : "NG"}</b></span>
@@ -1086,20 +1783,28 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
                 <b>${totals.blowBlunt + totals.crestBlow}</b>
               </div>
               <div class="ddonStatRow">
-                <span>眩暈攻擊力</span>
-                <b>${totals.knockout}${totals.crestKo ? `<small class="statCrestTag">+${totals.crestKo}</small>` : ""}</b>
+                <span>暴擊</span>
+                <b>${totals.crit}</b>
               </div>
               <div class="ddonStatRow">
                 <span>耐久力</span>
                 <b>${totals.endurance}</b>
               </div>
               <div class="ddonStatRow">
-                <span>格擋力</span>
-                <b>${totals.guard}</b>
+                <span>疲勞攻擊力</span>
+                <b>${totals.fatigue}</b>
               </div>
               <div class="ddonStatRow">
                 <span>生命治療力</span>
                 <b>${totals.healing}</b>
+              </div>
+              <div class="ddonStatRow">
+                <span>眩暈攻擊力</span>
+                <b>${totals.knockout}${totals.crestKo ? `<small class="statCrestTag">+${totals.crestKo}</small>` : ""}</b>
+              </div>
+              <div class="ddonStatRow">
+                <span>格擋力</span>
+                <b>${totals.guard}</b>
               </div>
             </div>
 
@@ -1205,6 +1910,8 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           <h3>異常狀態耐性</h3>
           <div class="chipRow">${ailmentHtml || `<span class="cardSub">尚未附加異常耐性</span>`}</div>
 
+          ${totals.emblemRedGems.length ? `<h3>徽章 / 首飾強化與特殊詞條</h3><div class="chipRow">${totals.emblemRedGems.map((g) => `<span class="chip hl" title="${esc(g.source)}">${g.t === "pur" ? "🟣" : "🔴"} ${esc(g.text)} <small class="cardSub">(${esc(g.source)})</small></span>`).join("")}</div>` : ""}
+
           ${extraHtml ? `<h3>其他特效與增益</h3><div class="chipRow">${extraHtml}</div>` : ""}
         </div>`;
     };
@@ -1284,6 +1991,26 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
               <button type="button" class="primary" id="bAddAbilityBtn" style="padding:4px 10px;font-size:12px">+ 挑選能力</button>
             </div>
             <div class="ddonAbilityMatrix">${abilitySlotsHtml}</div>
+            ${totals.bonusAbilities.length ? `
+              <div class="ddonBonusAbilityBox">
+                <div class="inspectSectionCap" style="margin-bottom:6px">🔵 裝備 / 徽章石附帶能力（不計 Cost · 共 ${totals.bonusAbilities.length} 條）</div>
+                <div class="ddonBonusAbilityGrid">
+                  ${totals.bonusAbilities.map((b) => {
+                    const ab = builder.abilityById.get(b.id);
+                    const lbl = ab ? (ab.zh || ab.ja || ab.en) : `能力 #${b.id}`;
+                    return `
+                      <div class="ddonAbilityCell filled bonus" title="${esc(ab?.descZh || "")}">
+                        <div class="ddonAbilityHead">
+                          <span class="gemIcon blue"></span>
+                          <b>${esc(lbl)} LV.${b.lv}</b>
+                          <span class="spacer"></span>
+                          <span class="cardSub">${esc(b.source)}</span>
+                        </div>
+                        ${ab?.descZh ? `<div class="cardSub ddonAbilityDesc">${esc(ab.descZh)}</div>` : ""}
+                      </div>`;
+                  }).join("")}
+                </div>
+              </div>` : ""}
           </div>
         </div>`;
     };
@@ -1447,7 +2174,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       state.gear = {};
       state.skills = [];
       state.abilities = [];
-      state.emblemNote = "";
+      state.emblem = emptyEmblemState();
       currentBuildName = "";
       toast("已清空当前配装");
       render();
@@ -1503,6 +2230,46 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         openCrestPicker(openCrest.dataset.openCrest, Number(openCrest.dataset.crestIdx));
         return;
       }
+      const openEmGem = ev.target.closest("[data-open-emgem]");
+      if (openEmGem) {
+        openEmblemGemPicker(Number(openEmGem.dataset.openEmgem));
+        return;
+      }
+      const delEmGem = ev.target.closest("[data-del-emgem]");
+      if (delEmGem) {
+        state.emblem.gems[Number(delEmGem.dataset.delEmgem)] = null;
+        render();
+        return;
+      }
+      if (ev.target.closest("[data-clear-emblem]")) {
+        state.emblem = emptyEmblemState();
+        render();
+        return;
+      }
+      const openRoll = ev.target.closest("[data-open-roll]");
+      if (openRoll) {
+        openSlotRollPicker(openRoll.dataset.openRoll, Number(openRoll.dataset.rollIdx));
+        return;
+      }
+      const delRoll = ev.target.closest("[data-del-roll]");
+      if (delRoll) {
+        const g = state.gear[delRoll.dataset.delRoll];
+        if (g?.rolls) g.rolls.splice(Number(delRoll.dataset.rollIdx), 1);
+        render();
+        return;
+      }
+      const openSlotAb = ev.target.closest("[data-open-slotab]");
+      if (openSlotAb) {
+        openSlotBonusAbilityPicker(openSlotAb.dataset.openSlotab, Number(openSlotAb.dataset.slotabIdx));
+        return;
+      }
+      const delSlotAb = ev.target.closest("[data-del-slotab]");
+      if (delSlotAb) {
+        const g = state.gear[delSlotAb.dataset.delSlotab];
+        if (g?.bonuses) g.bonuses.splice(Number(delSlotAb.dataset.slotabIdx), 1);
+        render();
+        return;
+      }
       const openGear = ev.target.closest("[data-open-gear]");
       if (openGear) {
         const def = SLOT_BY_KEY.get(openGear.dataset.openGear);
@@ -1547,6 +2314,18 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         render();
         return;
       }
+      const emStatInp = ev.target.closest("[data-em-stat]");
+      if (emStatInp) {
+        const k = emStatInp.dataset.emStat;
+        const val = Number(emStatInp.value);
+        if (Number.isFinite(val) && val !== 0) {
+          state.emblem.stats[k] = Math.max(-99, Math.min(999, Math.round(val)));
+        } else {
+          delete state.emblem.stats[k];
+        }
+        render();
+        return;
+      }
       if (ev.target.id === "bCostCap") {
         const val = Number(ev.target.value);
         if (Number.isFinite(val)) {
@@ -1557,10 +2336,15 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     });
 
     bodyEl?.addEventListener("input", (ev) => {
-      if (ev.target.id === "bEmblemNote") {
-        state.emblemNote = ev.target.value.slice(0, 120);
-        const embBtn = bodyEl.querySelector('[data-doll-slot="emblem"]');
-        if (embBtn) embBtn.classList.toggle("hasNote", Boolean(state.emblemNote.trim()));
+      const emStatInp = ev.target.closest("[data-em-stat]");
+      if (emStatInp) {
+        const k = emStatInp.dataset.emStat;
+        const val = Number(emStatInp.value);
+        if (Number.isFinite(val) && val !== 0) {
+          state.emblem.stats[k] = Math.max(-99, Math.min(999, Math.round(val)));
+        } else {
+          delete state.emblem.stats[k];
+        }
       }
     });
   }

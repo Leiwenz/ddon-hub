@@ -1298,6 +1298,86 @@ td.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color
 .inspectCrestStat { color: #f4c775; font-size: 11px; margin-left: auto; flex: none; }
 .emptyDot { background: transparent; border-color: #6b7280; }
 
+/* Emblem Gem Hex Icons, EP Stat Grid & Lantern/Ring Roll Chips */
+.gemIcon {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  display: inline-block;
+  clip-path: polygon(50% 0%, 95% 25%, 95% 75%, 50% 100%, 5% 75%, 5% 25%);
+}
+.gemIcon.blue { background: radial-gradient(circle at 35% 30%, #a8deff, #2f82e6 70%, #1c4b9c); }
+.gemIcon.red { background: radial-gradient(circle at 35% 30%, #ffadb9, #db3753 70%, #871c2e); }
+.gemIcon.purple { background: radial-gradient(circle at 35% 30%, #e4c2ff, #8c48d6 70%, #4f2088); }
+.gemIcon.empty { background: #2c3240; opacity: .75; }
+
+.inspectEmblemStats {
+  padding: 9px 12px;
+  border-bottom: 1px solid #222631;
+  background: #10131a;
+}
+.emblemStatGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 10px;
+  max-height: 210px;
+  overflow: auto;
+  padding-right: 2px;
+}
+.emblemStatItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--dim);
+  padding: 2px 4px;
+  border-radius: 5px;
+  background: #151923;
+}
+.emblemStatItem input {
+  width: 54px;
+  padding: 2px 5px;
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  background: #0d1016;
+  border: 1px solid #2f3646;
+  border-radius: 5px;
+  color: var(--fg);
+}
+.emblemStatItem input:focus { border-color: #d4af63; outline: none; }
+
+.inspectAddChip {
+  padding: 4px 8px;
+  font-size: 11.5px;
+  border-radius: 6px;
+  border: 1px dashed #4a4536;
+  background: #161922;
+  color: #e8cf97;
+}
+.inspectAddChip:hover { border-color: #d4af63; background: #1d212d; }
+.inspectAddChip.blue { border-color: #2f4b70; color: #8ec9ff; }
+.inspectAddChip.blue:hover { border-color: #56b2ff; background: #162233; }
+
+.ddonBonusAbilityBox {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #2b313e;
+}
+.ddonBonusAbilityGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 560px) {
+  .ddonBonusAbilityGrid { grid-template-columns: 1fr; }
+}
+.ddonAbilityCell.bonus {
+  border-color: #2c4a72;
+  background: linear-gradient(180deg, #161e2b, #141923);
+}
+
 .inspectFoot {
   display: flex;
   align-items: center;
