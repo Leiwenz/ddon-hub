@@ -23,21 +23,37 @@ const JOB_ORDER = [
 ];
 
 const GEAR_SLOTS = [
-  { key: "main", slot: "main", label: "主武器", group: "weapon", irCount: true },
-  { key: "sub", slot: "sub", label: "副武器", group: "weapon", irCount: true },
-  { key: "head", slot: "head", label: "头部防具", group: "armor", irCount: true },
-  { key: "body", slot: "body", label: "胴体防具", group: "armor", irCount: true },
-  { key: "arms", slot: "arms", label: "腕部防具", group: "armor", irCount: true },
-  { key: "legs", slot: "legs", label: "脚部防具", group: "armor", irCount: true },
-  { key: "underwear", slot: "underwear", label: "内衣", group: "armor", irCount: false },
-  { key: "legwear", slot: "legwear", label: "内裤", group: "armor", irCount: false },
-  { key: "mantle", slot: "mantle", label: "披风", group: "armor", irCount: false },
-  { key: "jewelry1", slot: "jewelry", label: "首饰 1", group: "jewelry", irCount: false },
-  { key: "jewelry2", slot: "jewelry", label: "首饰 2", group: "jewelry", irCount: false },
-  { key: "jewelry3", slot: "jewelry", label: "首饰 3", group: "jewelry", irCount: false },
-  { key: "jewelry4", slot: "jewelry", label: "首饰 4", group: "jewelry", irCount: false },
-  { key: "accessory", slot: "accessory", label: "饰品 / 提灯", group: "jewelry", irCount: false },
+  { key: "main", slot: "main", label: "主武器", short: "主武", group: "left", irCount: true },
+  { key: "head", slot: "head", label: "头部防具", short: "頭部", group: "left", irCount: true },
+  { key: "body", slot: "body", label: "胴体防具", short: "胴體", group: "left", irCount: true },
+  { key: "arms", slot: "arms", label: "腕部防具", short: "腕部", group: "left", irCount: true },
+  { key: "legs", slot: "legs", label: "脚部防具", short: "腳部", group: "left", irCount: true },
+  { key: "underwear", slot: "underwear", label: "内衣", short: "內衣", group: "left", irCount: false },
+  { key: "legwear", slot: "legwear", label: "内裤", short: "內褲", group: "left", irCount: false },
+  { key: "mantle", slot: "mantle", label: "披风", short: "披風", group: "left", irCount: false },
+  { key: "sub", slot: "sub", label: "副武器", short: "副武", group: "right", irCount: true },
+  { key: "jewelry1", slot: "jewelry", label: "首饰 1", short: "首飾1", group: "right", irCount: false },
+  { key: "jewelry2", slot: "jewelry", label: "首饰 2", short: "首飾2", group: "right", irCount: false },
+  { key: "jewelry3", slot: "jewelry", label: "首饰 3", short: "首飾3", group: "right", irCount: false },
+  { key: "jewelry4", slot: "jewelry", label: "首饰 4", short: "首飾4", group: "right", irCount: false },
+  { key: "accessory", slot: "accessory", label: "饰品 / 提灯", short: "提燈", group: "right", irCount: false },
 ];
+
+const LEFT_SLOT_KEYS = ["main", "head", "body", "arms", "legs", "underwear", "legwear", "mantle"];
+const RIGHT_SLOT_TRACK = ["sub", null, null, "jewelry1", "jewelry2", "jewelry3", "jewelry4", "accessory"];
+const SLOT_BY_KEY = new Map(GEAR_SLOTS.map((s) => [s.key, s]));
+
+const PHYS_LABELS = { Slash: "斬", Strike: "打", Pierce: "突", Blunt: "打", Shot: "射" };
+const ELEM_LABELS = { Fire: "火", Ice: "冰", Thunder: "雷", Holy: "聖", Dark: "暗" };
+
+function weightTierLabel(w) {
+  if (w <= 0) return "無負重";
+  if (w < 250) return "非常輕";
+  if (w < 420) return "輕";
+  if (w < 620) return "普通";
+  if (w < 820) return "稍重";
+  return "重";
+}
 
 const ELEMENT_RESISTS = [
   ["FIRE_RESIST", "火"],
@@ -248,7 +264,9 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     skills: [],
     abilities: [],
   };
-  let rightTab = "stats"; // "stats" | "skills"
+  let mainTab = "equip"; // "equip" | "resist" | "skills" | "sources"
+  let selectedSlot = "main";
+  let currentBuildName = "";
   let savedBuilds = loadSavedBuilds();
   let activeModal = null;
 
@@ -498,6 +516,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           const tierId = btn.dataset.pickTier;
           const prevCrests = state.gear[slotDef.key]?.id === id ? (state.gear[slotDef.key].crests || []) : [];
           state.gear[slotDef.key] = { id, tierId, crests: prevCrests };
+          selectedSlot = slotDef.key;
           closeModal();
           render();
         });
@@ -715,93 +734,396 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   function render() {
     const totals = computeTotals();
     const hasSub = jobsWithSub.has(state.job);
+    if (selectedSlot === "sub" && !hasSub) selectedSlot = "main";
     const jobSkills = builder.customSkills?.[state.job] || [];
     const jobSkillById = new Map(jobSkills.map((s) => [s.id, s]));
 
-    const renderSlotCard = (def) => {
-      const disabled = def.key === "sub" && !hasSub;
+    const totalCrestsEquipped = [...totals.usedCrestCounts.values()].reduce((a, b) => a + b, 0);
+    const totalGearCount = totals.usedGearList.length;
+    const totalGearSlots = hasSub ? 14 : 13;
+
+    const renderDollSlot = (slotKey) => {
+      if (!slotKey) {
+        return `<div class="dollSlot spacerSlot" aria-hidden="true"><span></span></div>`;
+      }
+      const def = SLOT_BY_KEY.get(slotKey);
+      const disabled = slotKey === "sub" && !hasSub;
+      const isSelected = selectedSlot === slotKey;
       if (disabled) {
         return `
-          <div class="gearSlotCard disabled">
-            <div class="gearSlotHead">
-              <span class="tag">${esc(def.label)}</span>
-              <span class="cardSub">当前职业无副武器</span>
-            </div>
+          <div class="dollSlot disabled" title="当前职业无副武器">
+            <span class="dollSlotLabel">${esc(def.short)}</span>
+            <span class="dollSlotSub">無</span>
           </div>`;
       }
-      const eq = resolveSlot(def.key);
+      const eq = resolveSlot(slotKey);
       if (!eq) {
         return `
-          <div class="gearSlotCard emptySlot" data-open-gear="${esc(def.key)}">
-            <div class="gearSlotHead">
-              <span class="tag">${esc(def.label)}</span>
-              <span class="cardSub">点击选择装备…</span>
-              <span class="spacer"></span>
-              <button type="button" class="mapBtn" data-open-gear="${esc(def.key)}">+ 选择</button>
+          <button type="button" class="dollSlot empty${isSelected ? " active" : ""}" data-doll-slot="${esc(slotKey)}" data-empty="1" title="点击选择${esc(def.label)}">
+            <span class="dollSlotLabel">${esc(def.short)}</span>
+            <span class="dollSlotPlus">+</span>
+          </button>`;
+      }
+      const { item, tier, crestCount, crests } = eq;
+      const disp = equipmentDisplay(meta, item, tier.id);
+      const filledCrests = crests.filter(Boolean);
+      const crestDots = crestCount > 0
+        ? `<span class="dollCrestDots">${crests.map((cid) => {
+            const c = cid ? builder.crestById.get(cid) : null;
+            const col = c ? (CREST_COLORS[c.color % CREST_COLORS.length] || "#e07070") : "transparent";
+            return `<i class="${c ? "on" : ""}" style="${c ? `background:${col}` : ""}"></i>`;
+          }).join("")}</span>`
+        : "";
+      return `
+        <button type="button" class="dollSlot filled${isSelected ? " active" : ""}" data-doll-slot="${esc(slotKey)}" title="${esc(def.label)}：${esc(disp.label)}（单击查看/嵌紋章，双击更换）">
+          ${equipIconHtml(item, 48)}
+          ${crestDots}
+          <span class="dollStarBar">${esc(tier.q > 0 ? "★".repeat(Math.min(4, tier.q)) : "0★")}${filledCrests.length ? `<small>+${filledCrests.length}</small>` : ""}</span>
+        </button>`;
+    };
+
+    const renderInspectCard = () => {
+      const def = SLOT_BY_KEY.get(selectedSlot) || SLOT_BY_KEY.get("main");
+      const eq = resolveSlot(def.key);
+      if (!eq) {
+        const availCount = (equipBySlot.get(def.slot) || []).filter((e) => e.item.jobs.includes(state.job)).length;
+        return `
+          <div class="ddonInspect emptyInspect">
+            <div class="inspectTop">
+              <div class="inspectEmptyBadge">${esc(def.short)}</div>
+              <div style="flex:1;min-width:0">
+                <div class="cardSub">${esc(def.label)}</div>
+                <div style="font-size:15px;font-weight:700;margin-top:2px">尚未装备</div>
+              </div>
+            </div>
+            <div class="inspectIrBar">
+              <span>${esc(jobLabels[state.job] || state.job)} 可选 ${availCount} 件</span>
+            </div>
+            <div class="inspectEmptyBody">
+              <p class="cardSub" style="margin:0 0 12px">点击左侧纸娃娃中的任意装备格，或直接点击下方按钮为「${esc(def.label)}」挑选装备。</p>
+              <button type="button" class="primary" data-open-gear="${esc(def.key)}" style="width:100%;padding:8px 12px">+ 选择 ${esc(def.label)}</button>
             </div>
           </div>`;
       }
+
       const { item, tier, stats, crestCount, crests } = eq;
       const disp = equipmentDisplay(meta, item, tier.id);
-      const statLine = item.kind === "weapon"
-        ? `IR ${stats.ir} · 物攻 ${stats.atk} · 魔攻 ${stats.matk} · 重 ${stats.w}`
-        : `IR ${stats.ir} · 物防 ${stats.def} · 魔防 ${stats.mdef} · 重 ${stats.w}`;
-      const tierSelect = item.tiers.length > 1
-        ? `<select class="tierSelect" data-change-tier="${esc(def.key)}" aria-label="星级">
+      const isWeapon = item.kind === "weapon";
+
+      // Per-item crest bonus preview
+      let itemCrestAtk = 0, itemCrestMatk = 0;
+      for (const cid of crests) {
+        const c = cid ? builder.crestById.get(cid) : null;
+        if (!c) continue;
+        for (const [ck, cv] of c.params || []) {
+          if (ck === "ATTACK_UP_ELEMENT") itemCrestAtk += Number(cv || 0);
+          if (ck === "MAGICATTACK_UP_ELEMENT") itemCrestMatk += Number(cv || 0);
+        }
+      }
+
+      const tierControl = item.tiers.length > 1
+        ? `<select class="inspectTierSel" data-change-tier="${esc(def.key)}" aria-label="星级">
             ${item.tiers.map((t) => `<option value="${esc(t.id)}" ${t.id === tier.id ? "selected" : ""}>${esc(starLabel(t.q))} (IR${tierStats(t).ir})</option>`).join("")}
           </select>`
-        : `<span class="tag accent">${esc(starLabel(tier.q))}</span>`;
+        : `<span class="inspectStars">${esc(starLabel(tier.q))}</span>`;
 
-      const crestSlotsHtml = crestCount > 0
-        ? `<div class="crestRow">
+      const physTag = PHYS_LABELS[item.phys] ? `<span class="inspectMiniTag">${PHYS_LABELS[item.phys]}</span>` : "";
+      const eleTag = ELEM_LABELS[item.ele] ? `<span class="inspectMiniTag ele">${ELEM_LABELS[item.ele]}</span>` : "";
+
+      const primaryLeftLabel = isWeapon ? `物理攻擊力 ${physTag}` : "物理防禦力";
+      const primaryRightLabel = isWeapon ? `魔法攻擊力 ${eleTag}` : "魔法防禦力";
+      const primaryLeftVal = isWeapon ? (Number(stats.atk || 0) + itemCrestAtk) : Number(stats.def || 0);
+      const primaryRightVal = isWeapon ? (Number(stats.matk || 0) + itemCrestMatk) : Number(stats.mdef || 0);
+      const primaryLeftSub = isWeapon && itemCrestAtk ? `基礎 ${stats.atk} + 紋章 ${itemCrestAtk}` : "";
+      const primaryRightSub = isWeapon && itemCrestMatk ? `基礎 ${stats.matk} + 紋章 ${itemCrestMatk}` : "";
+
+      const jobStripHtml = JOB_ORDER.map((jk) => {
+        const ok = item.jobs.includes(jk);
+        return `<span class="inspectJobIcon${ok ? " on" : ""}" title="${esc(jobLabels[jk] || jk)}">${jobIconHtml(jk)}</span>`;
+      }).join("");
+
+      const detailRows = [];
+      const paramList = tier.params || [];
+      let blowS = 0, blowB = 0;
+      for (const [pk, pvRaw] of paramList) {
+        const pv = Array.isArray(pvRaw) ? Number(pvRaw[0] || 0) : Number(pvRaw || 0);
+        if (!Number.isFinite(pv)) continue;
+        if (pk === "BLOW_POWER_SLASHING" || pk === "BLOW_POWER_S") blowS += pv;
+        else if (pk === "BLOW_POWER_BBLUNT" || pk === "BLOW_POWER_B") blowB += pv;
+      }
+      if (blowS || blowB) {
+        const blowVal = blowS && blowB && blowS !== blowB ? `${blowS} / ${blowB}` : String(Math.max(blowS, blowB));
+        detailRows.push(["擊飛強度", blowVal]);
+      }
+      for (const [pk, pvRaw] of paramList) {
+        if (pk === "BLOW_POWER_SLASHING" || pk === "BLOW_POWER_S" || pk === "BLOW_POWER_BBLUNT" || pk === "BLOW_POWER_B") continue;
+        const pv = Array.isArray(pvRaw) ? Number(pvRaw[0] || 0) : Number(pvRaw || 0);
+        if (!Number.isFinite(pv) || pv === 0) continue;
+        detailRows.push([paramLabels[pk] || pk, pv > 0 ? `+${pv}` : String(pv)]);
+      }
+      detailRows.push(["重量", String(stats.w ?? 0)]);
+
+      const crestRowsHtml = crestCount > 0
+        ? `<div class="inspectCrestSection">
+            <div class="inspectSectionCap">紋章槽（${crests.filter(Boolean).length} / ${crestCount}）</div>
             ${crests.map((cid, ci) => {
-              const crest = cid ? builder.crestById.get(cid) : null;
-              if (!crest) {
-                return `<button type="button" class="crestBtn empty" data-open-crest="${esc(def.key)}" data-crest-idx="${ci}">◇ 紋章槽 ${ci + 1}</button>`;
+              const c = cid ? builder.crestById.get(cid) : null;
+              if (!c) {
+                return `
+                  <button type="button" class="inspectCrestRow empty" data-open-crest="${esc(def.key)}" data-crest-idx="${ci}">
+                    <span class="crestDot sm emptyDot"></span>
+                    <span class="cardSub">紋章槽 ${ci + 1} · 点击镶嵌紋章…</span>
+                  </button>`;
               }
-              const dotColor = CREST_COLORS[crest.color % CREST_COLORS.length] || "#7fb2ff";
-              const label = crest.zh || crest.ja || crest.en || crest.id;
-              const pStr = (crest.params || []).map(([k, v]) => `${crestParamLabels[k] || k}${v ? `+${v}` : ""}`).join(" ");
+              const dotColor = CREST_COLORS[c.color % CREST_COLORS.length] || "#e07070";
+              const label = c.zh || c.ja || c.en || c.id;
+              const pStr = (c.params || []).map(([k, v]) => `${crestParamLabels[k] || k}${v ? `+${v}` : ""}`).join(" ");
               const hasEmpty = crests.some((x) => !x);
               return `
-                <span class="crestChip" title="${esc(pStr)}">
-                  <button type="button" class="crestChipMain" data-open-crest="${esc(def.key)}" data-crest-idx="${ci}">
+                <div class="inspectCrestRow filled">
+                  <button type="button" class="inspectCrestPick" data-open-crest="${esc(def.key)}" data-crest-idx="${ci}" title="点击更换紋章">
                     <span class="crestDot sm" style="background:${dotColor}"></span>
-                    <span>${esc(label)}</span>
-                    ${pStr ? `<small class="cardSub">${esc(pStr)}</small>` : ""}
+                    <span class="inspectCrestName">${esc(label)}</span>
+                    ${pStr ? `<span class="inspectCrestStat">${esc(pStr)}</span>` : ""}
                   </button>
                   ${hasEmpty ? `<button type="button" class="crestMiniBtn" data-fill-crest="${esc(def.key)}" data-crest-id="${esc(cid)}" title="用此紋章填满其余空槽">⧉</button>` : ""}
                   <button type="button" class="crestMiniBtn" data-del-crest="${esc(def.key)}" data-crest-idx="${ci}" title="卸下紋章">×</button>
-                </span>`;
+                </div>`;
             }).join("")}
           </div>`
         : "";
 
+      const srcTags = itemSourcesSummary(tier.id);
+      const baseSrcTags = srcTags.length ? srcTags : itemSourcesSummary(item.id);
+      const matHref = buildHash(`/s/${serverKey}/materials`, { q: disp.label, open: tier.id });
+      const craftHref = craftSet.has(tier.id)
+        ? buildHash(`/s/${serverKey}/craft`, { open: tier.id, tab: "craft" })
+        : gradeSet.has(tier.id)
+          ? buildHash(`/s/${serverKey}/craft`, { open: tier.id, tab: "gradeup" })
+          : "";
+
       return `
-        <div class="gearSlotCard filled">
-          <div class="gearSlotHead">
-            ${equipIconHtml(item, 36)}
-            <div class="gearSlotInfo">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span class="tag">${esc(def.label)}</span>
-                <a href="${esc(equipmentHash(serverKey, item, tier.id))}"><b>${esc(disp.label)}</b></a>
-                ${tierSelect}
+        <div class="ddonInspect">
+          <div class="inspectTop">
+            ${equipIconHtml(item, 48)}
+            <div style="flex:1;min-width:0">
+              <div class="inspectTopMeta">
+                <span class="cardSub">${esc(def.label)}</span>
+                ${tierControl}
               </div>
-              <div class="cardSub">${esc(statLine)}</div>
+              <div class="inspectTitle">
+                <a href="${esc(equipmentHash(serverKey, item, tier.id))}">${esc(disp.label)}</a>
+              </div>
             </div>
-            <div class="gearSlotActions">
-              <button type="button" data-open-gear="${esc(def.key)}" style="padding:2px 8px;font-size:11.5px">更换</button>
-              <button type="button" data-clear-gear="${esc(def.key)}" style="padding:2px 7px;font-size:11.5px" title="卸下">×</button>
+            <div class="inspectTopBtns">
+              <button type="button" data-open-gear="${esc(def.key)}">更換</button>
+              <button type="button" data-clear-gear="${esc(def.key)}" title="卸下">×</button>
             </div>
           </div>
-          ${crestSlotsHtml}
+
+          <div class="inspectBigStats">
+            <div class="inspectBigStat">
+              <div class="cardSub">${primaryLeftLabel}</div>
+              <div class="inspectBigNum">${primaryLeftVal}</div>
+              ${primaryLeftSub ? `<div class="inspectBigSub">${esc(primaryLeftSub)}</div>` : ""}
+            </div>
+            <div class="inspectBigStat">
+              <div class="cardSub">${primaryRightLabel}</div>
+              <div class="inspectBigNum">${primaryRightVal}</div>
+              ${primaryRightSub ? `<div class="inspectBigSub">${esc(primaryRightSub)}</div>` : ""}
+            </div>
+          </div>
+
+          <div class="inspectIrBar">
+            <b>IR. ${stats.ir || 0}</b>
+            <span>LV.${stats.lv || item.lv || 1}~</span>
+            <span class="spacer"></span>
+            <span style="font-size:11px;opacity:.9">${baseSrcTags.length ? baseSrcTags.join(" / ") : "图鉴装备"}</span>
+          </div>
+
+          <div class="inspectJobStrip">${jobStripHtml}</div>
+
+          <div class="inspectDetails">
+            ${detailRows.map(([k, v]) => `
+              <div class="inspectDetailRow">
+                <span>${esc(k)}</span>
+                <b>${esc(v)}</b>
+              </div>`).join("")}
+          </div>
+
+          ${crestRowsHtml}
+
+          <div class="inspectFoot">
+            <span>集市 <b style="color:${item.bazaar ? "var(--ok)" : "var(--err)"}">${item.bazaar ? "OK" : "NG"}</b></span>
+            ${item.sell ? `<span>出售 <b>${Number(item.sell).toLocaleString()} G</b></span>` : ""}
+            <span class="spacer"></span>
+            ${craftHref ? `<a class="chip" href="${esc(craftHref)}">⚒️ 配方</a>` : ""}
+            <a class="chip" href="${esc(matHref)}">🧪 来源</a>
+          </div>
         </div>`;
     };
 
-    const renderStatsPanel = () => {
+    const renderEquipTab = () => {
+      // Bottom-left 6-cell quick summary (matches game's 6 orb slots)
+      const quickHighlights = [];
+      for (const [k, v] of [...totals.slayers.entries()].sort((a, b) => b[1] - a[1])) {
+        quickHighlights.push({ dot: "#e0b153", label: paramLabels[k] || k, val: `+${v}` });
+      }
+      for (const [k, v] of [...totals.inflicts.entries()].sort((a, b) => b[1] - a[1])) {
+        quickHighlights.push({ dot: "#c886ff", label: paramLabels[k] || k, val: `+${v}` });
+      }
+      for (const [k, lbl] of ELEMENT_RESISTS) {
+        if (quickHighlights.length >= 6) break;
+        const v = totals.elemResists[k] || 0;
+        quickHighlights.push({ dot: "#57c08a", label: `${lbl}耐性`, val: v >= 0 ? `+${v}` : String(v) });
+      }
+      while (quickHighlights.length < 6) {
+        quickHighlights.push({ dot: "#6f7785", label: "能力 Cost", val: `${totals.totalCost}/${state.costCap}` });
+      }
+      const sixGrid = quickHighlights.slice(0, 6);
+
+      const hpPct = Math.min(100, totals.maxHp > 0 ? Math.max(18, Math.round((totals.maxHp / 1000) * 100)) : 8);
+      const stPct = Math.min(100, totals.maxSt > 0 ? Math.max(18, Math.round((totals.maxSt / 600) * 100)) : 8);
+
+      return `
+        <div class="ddonEquipLayout">
+          <!-- Left: Status Panel (aligned with in-game left status table) -->
+          <section class="ddonStatusPane">
+            <div class="ddonCharHead">
+              <div class="ddonCharName">
+                <span class="ddonCrestMark">◆</span>
+                <b>${esc(currentBuildName || `${srvInfo.label}`)}</b>
+              </div>
+              <div class="ddonCharMeta">
+                <span class="ddonJobBadge">${jobIconHtml(state.job)} ${esc(jobLabels[state.job] || state.job)}</span>
+                <span class="ddonIrReadout">IR. <b>${totals.avgIr || "—"}</b></span>
+              </div>
+            </div>
+
+            <div class="ddonBarsRow">
+              <div class="ddonBarItem">
+                <div class="ddonBarHead">
+                  <span>HP 裝備加成</span>
+                  <b>${totals.maxHp ? `+${totals.maxHp}` : "+0"}</b>
+                </div>
+                <div class="ddonBarTrack"><i class="hp" style="width:${hpPct}%"></i></div>
+              </div>
+              <div class="ddonBarItem">
+                <div class="ddonBarHead">
+                  <span>ST 裝備加成</span>
+                  <b>${totals.maxSt ? `+${totals.maxSt}` : "+0"}</b>
+                </div>
+                <div class="ddonBarTrack"><i class="st" style="width:${stPct}%"></i></div>
+              </div>
+            </div>
+
+            <div class="ddonStatTable">
+              <div class="ddonStatRow">
+                <span>物理攻擊力</span>
+                <b title="${totals.crestAtk ? `裝備 ${totals.equipAtk} + 紋章 ${totals.crestAtk}` : ""}">
+                  ${totals.totalAtk}${totals.crestAtk ? `<small class="statCrestTag">+${totals.crestAtk}</small>` : ""}
+                </b>
+              </div>
+              <div class="ddonStatRow">
+                <span>魔法攻擊力</span>
+                <b title="${totals.crestMatk ? `裝備 ${totals.equipMatk} + 紋章 ${totals.crestMatk}` : ""}">
+                  ${totals.totalMatk}${totals.crestMatk ? `<small class="statCrestTag">+${totals.crestMatk}</small>` : ""}
+                </b>
+              </div>
+              <div class="ddonStatRow">
+                <span>物理防禦力</span>
+                <b>${totals.equipDef}</b>
+              </div>
+              <div class="ddonStatRow">
+                <span>魔法防禦力</span>
+                <b>${totals.equipMdef}</b>
+              </div>
+              <div class="ddonStatRow">
+                <span>擊飛強度 (斬)</span>
+                <b>${totals.blowSlash + totals.crestBlow}${totals.crestBlow ? `<small class="statCrestTag">+${totals.crestBlow}</small>` : ""}</b>
+              </div>
+              <div class="ddonStatRow">
+                <span>擊飛強度 (打)</span>
+                <b>${totals.blowBlunt + totals.crestBlow}</b>
+              </div>
+              <div class="ddonStatRow">
+                <span>眩暈攻擊力</span>
+                <b>${totals.knockout}${totals.crestKo ? `<small class="statCrestTag">+${totals.crestKo}</small>` : ""}</b>
+              </div>
+              <div class="ddonStatRow">
+                <span>耐久力</span>
+                <b>${totals.endurance}</b>
+              </div>
+              <div class="ddonStatRow">
+                <span>格擋力</span>
+                <b>${totals.guard}</b>
+              </div>
+              <div class="ddonStatRow">
+                <span>生命治療力</span>
+                <b>${totals.healing}</b>
+              </div>
+            </div>
+
+            <div class="ddonOrbGrid" data-goto-tab="resist" title="点击查看完整抗性与特性面板">
+              ${sixGrid.map((g) => `
+                <div class="ddonOrbRow">
+                  <span class="ddonOrbDot" style="background:${g.dot}"></span>
+                  <span class="ddonOrbLbl">${esc(g.label)}</span>
+                  <b>${esc(g.val)}</b>
+                </div>`).join("")}
+            </div>
+          </section>
+
+          <!-- Center: Paper-Doll Equipment Slots (exact in-game Left 8 + Center + Right 8 alignment) -->
+          <section class="ddonDollPane">
+            <div class="dollCol leftCol">
+              ${LEFT_SLOT_KEYS.map(renderDollSlot).join("")}
+            </div>
+            <div class="dollCenter">
+              <div class="dollCanvas">
+                <div class="dollJobEmblem">${jobIconHtml(state.job)}</div>
+                <div class="dollJobName">${esc(jobLabels[state.job] || state.job)}</div>
+                <div class="dollSummaryPills">
+                  <span>已裝備 <b>${totalGearCount} / ${totalGearSlots}</b></span>
+                  <span>紋章 <b>${totalCrestsEquipped}</b> 枚</span>
+                  <span style="${totals.totalCost > state.costCap ? "color:var(--err)" : ""}">Cost <b>${totals.totalCost} / ${state.costCap}</b></span>
+                </div>
+                <div class="dollQuickActions">
+                  <button type="button" data-goto-tab="skills">⚡ 技能·能力</button>
+                  <button type="button" data-goto-tab="sources">🧪 獲取與配方</button>
+                </div>
+                <div class="dollHint">单击空槽选装备 · 单击已装格在右侧改星/嵌紋章 · 双击更换</div>
+              </div>
+              <div class="dollWeightBar" title="${totals.crestWeightDown ? `原始重量 ${totals.weight} - 紋章減重 ${totals.crestWeightDown}` : "装备净重量"}">
+                <span class="dollWeightTier">⚖ ${weightTierLabel(totals.netWeight)}</span>
+                <b class="dollWeightNum">${totals.netWeight}</b>
+              </div>
+            </div>
+            <div class="dollCol rightCol">
+              ${RIGHT_SLOT_TRACK.map(renderDollSlot).join("")}
+            </div>
+          </section>
+
+          <!-- Right: In-game Dark Gold-Border Inspect & Crest Panel -->
+          <section class="ddonInspectPane">
+            ${renderInspectCard()}
+          </section>
+        </div>
+      `;
+    };
+
+    const renderResistTab = () => {
       const elemHtml = ELEMENT_RESISTS.map(([k, lbl]) => {
         const val = totals.elemResists[k] || 0;
-        return `<span class="chip">${lbl}耐性 <b>${val >= 0 ? `+${val}` : val}</b></span>`;
+        const barW = Math.min(100, Math.abs(val));
+        return `
+          <div class="resistBox">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <span>${lbl}屬性耐性</span>
+              <b style="color:${val > 0 ? "var(--ok)" : val < 0 ? "var(--err)" : "var(--fg)"}">${val >= 0 ? `+${val}` : val}</b>
+            </div>
+            <div class="ddonBarTrack" style="margin-top:5px"><i class="${val < 0 ? "hp" : "st"}" style="width:${barW}%"></i></div>
+          </div>`;
       }).join("");
       const ailmentHtml = [...totals.ailmentResists.entries()]
         .sort((a, b) => b[1] - a[1])
@@ -819,6 +1141,104 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         .map(([lbl, v]) => `<span class="chip">${esc(lbl)} <b>+${v}</b></span>`)
         .join("");
 
+      return `
+        <div class="ddonSubPane">
+          <h3>屬性耐性</h3>
+          <div class="resistGrid">${elemHtml}</div>
+
+          <h3>對敵特攻（裝備 + 紋章合計）</h3>
+          <div class="chipRow">${slayerHtml || `<span class="cardSub">尚未附加對敵特攻</span>`}</div>
+
+          <h3>異常與弱化積蓄</h3>
+          <div class="chipRow">${inflictHtml || `<span class="cardSub">尚未附加異常積蓄</span>`}</div>
+
+          <h3>異常狀態耐性</h3>
+          <div class="chipRow">${ailmentHtml || `<span class="cardSub">尚未附加異常耐性</span>`}</div>
+
+          ${extraHtml ? `<h3>其他特效與增益</h3><div class="chipRow">${extraHtml}</div>` : ""}
+        </div>`;
+    };
+
+    const renderSkillsTab = () => {
+      const overCap = totals.totalCost > state.costCap;
+      const pct = Math.min(100, Math.round((totals.totalCost / Math.max(1, state.costCap)) * 100));
+
+      const skillSlotsHtml = Array.from({ length: 4 }, (_, i) => {
+        const sid = state.skills[i] || "";
+        const sk = sid ? jobSkillById.get(sid) : null;
+        if (!sk) {
+          return `
+            <div class="ddonSkillRow emptySlot" data-open-skill="${i}">
+              <span class="tag">槽 ${i + 1}</span>
+              <span class="cardSub">点击选择自定義技能…</span>
+            </div>`;
+        }
+        return `
+          <div class="ddonSkillRow filled">
+            <div style="display:flex;align-items:center;gap:6px">
+              <span class="tag accent">槽 ${i + 1}</span>
+              <b>${esc(sk.zh)}</b>
+              <span class="cardSub">${esc(sk.ja || "")}</span>
+              <span class="spacer"></span>
+              <button type="button" data-open-skill="${i}" style="padding:1px 7px;font-size:11px">更換</button>
+              <button type="button" data-del-skill="${i}" style="padding:1px 6px;font-size:11px">×</button>
+            </div>
+            ${sk.descZh ? `<div class="cardSub" style="white-space:pre-line;margin-top:5px">${esc(sk.descZh)}</div>` : ""}
+          </div>`;
+      }).join("");
+
+      const abilitySlotsHtml = Array.from({ length: 10 }, (_, idx) => {
+        const id = state.abilities[idx];
+        const a = id ? builder.abilityById.get(id) : null;
+        if (!a) {
+          return `
+            <button type="button" class="ddonAbilityCell empty" data-add-ab>
+              <span class="cardSub">+ 能力槽 ${idx + 1}</span>
+            </button>`;
+        }
+        const jText = a.job === "all" ? "通用秘傳" : jobLabels[a.job] || a.job;
+        return `
+          <div class="ddonAbilityCell filled" title="${esc(a.descZh || "")}">
+            <div class="ddonAbilityHead">
+              <b>${esc(a.zh || a.ja || a.en)}</b>
+              <span class="tag">${esc(jText)}</span>
+              <span class="spacer"></span>
+              <span class="ddonCostGem">${a.cost}</span>
+              <button type="button" data-del-ab="${esc(id)}" style="padding:0 5px;font-size:11px;line-height:1.4" title="卸下">×</button>
+            </div>
+            ${a.descZh ? `<div class="cardSub ddonAbilityDesc">${esc(a.descZh)}</div>` : ""}
+          </div>`;
+      }).join("");
+
+      return `
+        <div class="ddonSkillsLayout">
+          <div class="ddonSkillsLeft">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+              <div class="ddonPanelLabel">自定義技能 主面板</div>
+              <span class="spacer"></span>
+              <a class="chip" href="${esc(buildHash(`/s/${serverKey}/skills`, { job: state.job }))}">⚡ 技能倍率表 →</a>
+            </div>
+            <div class="ddonSkillStack">${skillSlotsHtml}</div>
+          </div>
+
+          <div class="ddonSkillsRight">
+            <div class="ddonCostHeader">
+              <div class="costBarWrap" style="flex:1">
+                <div class="costBarFill${overCap ? " over" : ""}" style="width:${pct}%"></div>
+                <span class="costBarText">${totals.totalCost} / ${state.costCap}${overCap ? "（超出上限）" : ""}</span>
+              </div>
+              <label class="cardSub" style="display:inline-flex;align-items:center;gap:4px">
+                上限
+                <input type="number" id="bCostCap" min="20" max="99" value="${state.costCap}" style="width:52px;padding:2px 6px;font-size:12px">
+              </label>
+              <button type="button" class="primary" id="bAddAbilityBtn" style="padding:4px 10px;font-size:12px">+ 挑選能力</button>
+            </div>
+            <div class="ddonAbilityMatrix">${abilitySlotsHtml}</div>
+          </div>
+        </div>`;
+    };
+
+    const renderSourcesTab = () => {
       const sourceRows = [];
       for (const { slotLabel, item, tier } of totals.usedGearList) {
         const disp = equipmentDisplay(meta, item, tier.id);
@@ -832,6 +1252,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
             : "";
         sourceRows.push(`
           <div class="builderSourceRow">
+            ${equipIconHtml(item, 24)}
             <span class="tag">${esc(slotLabel)}</span>
             <a href="${esc(equipmentHash(serverKey, item, tier.id))}"><b>${esc(disp.label)}</b></a>
             <span class="cardSub">${baseTags.length ? baseTags.join(" / ") : "查看图鉴"}</span>
@@ -847,6 +1268,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         const matHref = buildHash(`/s/${serverKey}/materials`, { q: label, open: cid });
         sourceRows.push(`
           <div class="builderSourceRow">
+            <span class="crestDot sm" style="background:${c ? (CREST_COLORS[c.color % CREST_COLORS.length] || "#e07070") : "#7fb2ff"}"></span>
             <span class="tag accent">紋章 ×${count}</span>
             <a href="${esc(matHref)}"><b>${esc(label)}</b></a>
             <span class="cardSub">${tags.length ? tags.join(" / ") : "查看来源"}</span>
@@ -856,140 +1278,15 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       }
 
       return `
-        <div class="builderStatGrid">
-          <div class="builderStatBox">
-            <span class="cardSub" title="主武器 + 主防具平均 IR">平均 IR（${totals.irCount} 件）</span>
-            <b class="builderStatVal">${totals.avgIr || "—"}</b>
+        <div class="ddonSubPane">
+          <h3>本套配裝 · ${esc(srvInfo.label)} 獲取與配方總覽（${sourceRows.length} 項）</h3>
+          <div class="builderSourceList" style="max-height:none">
+            ${sourceRows.length ? sourceRows.join("") : `<div class="empty">請先在「狀態·裝備」頁簽選擇裝備或紋章，這裡將自動匯總本服獲取途徑與製作配方</div>`}
           </div>
-          <div class="builderStatBox">
-            <span class="cardSub">装备物理攻击力</span>
-            <b class="builderStatVal">${totals.totalAtk}</b>
-            ${totals.crestAtk ? `<small class="cardSub">装备 ${totals.equipAtk} + 紋章 ${totals.crestAtk}</small>` : ""}
-          </div>
-          <div class="builderStatBox">
-            <span class="cardSub">装备魔法攻击力</span>
-            <b class="builderStatVal">${totals.totalMatk}</b>
-            ${totals.crestMatk ? `<small class="cardSub">装备 ${totals.equipMatk} + 紋章 ${totals.crestMatk}</small>` : ""}
-          </div>
-          <div class="builderStatBox">
-            <span class="cardSub">装备物理 / 魔法防御</span>
-            <b class="builderStatVal">${totals.equipDef} / ${totals.equipMdef}</b>
-          </div>
-          <div class="builderStatBox">
-            <span class="cardSub">吹飞力（斩 / 打）</span>
-            <b class="builderStatVal">${totals.blowSlash + totals.crestBlow} / ${totals.blowBlunt + totals.crestBlow}</b>
-            ${totals.crestBlow ? `<small class="cardSub">含紋章吹飛 +${totals.crestBlow}</small>` : ""}
-          </div>
-          <div class="builderStatBox">
-            <span class="cardSub">气绝力 / 耐久力</span>
-            <b class="builderStatVal">${totals.knockout} / ${totals.endurance}</b>
-            ${totals.crestKo ? `<small class="cardSub">含紋章氣絕 +${totals.crestKo}</small>` : ""}
-          </div>
-          <div class="builderStatBox">
-            <span class="cardSub">装备总重量</span>
-            <b class="builderStatVal">${totals.netWeight}</b>
-            ${totals.crestWeightDown ? `<small class="cardSub">原重 ${totals.weight} - 減重 ${totals.crestWeightDown}</small>` : ""}
-          </div>
-          <div class="builderStatBox">
-            <span class="cardSub">能力 Cost 消耗</span>
-            <b class="builderStatVal" style="${totals.totalCost > state.costCap ? "color:var(--err)" : ""}">${totals.totalCost} / ${state.costCap}</b>
-            <small class="cardSub">已装 ${state.abilities.length}/10 个能力</small>
-          </div>
-        </div>
-        ${(totals.maxHp || totals.maxSt || totals.healing || totals.guard) ? `
-          <div class="chipRow" style="margin-top:8px">
-            ${totals.maxHp ? `<span class="chip">最大生命值 <b>+${totals.maxHp}</b></span>` : ""}
-            ${totals.maxSt ? `<span class="chip">最大耐力 <b>+${totals.maxSt}</b></span>` : ""}
-            ${totals.healing ? `<span class="chip">治疗量 <b>+${totals.healing}</b></span>` : ""}
-            ${totals.guard ? `<span class="chip">格挡力 <b>+${totals.guard}</b></span>` : ""}
-          </div>` : ""}
-
-        <h3>属性耐性</h3>
-        <div class="chipRow">${elemHtml}</div>
-
-        ${slayerHtml ? `<h3>对敌特攻</h3><div class="chipRow">${slayerHtml}</div>` : ""}
-        ${inflictHtml ? `<h3>异常与弱化积蓄</h3><div class="chipRow">${inflictHtml}</div>` : ""}
-        ${ailmentHtml ? `<h3>异常状态耐性</h3><div class="chipRow">${ailmentHtml}</div>` : ""}
-        ${extraHtml ? `<h3>其他特效与增益</h3><div class="chipRow">${extraHtml}</div>` : ""}
-
-        <h3>本套配装 · ${esc(srvInfo.label)} 获取与配方总览（${sourceRows.length} 项）</h3>
-        <div class="builderSourceList">
-          ${sourceRows.length ? sourceRows.join("") : `<div class="empty">请先在左侧选择装备或紋章，这里将自动汇总本服获取途径与制作配方</div>`}
-        </div>
-      `;
+        </div>`;
     };
 
-    const renderSkillsPanel = () => {
-      const overCap = totals.totalCost > state.costCap;
-      const pct = Math.min(100, Math.round((totals.totalCost / Math.max(1, state.costCap)) * 100));
-      const skillSlotsHtml = Array.from({ length: 4 }, (_, i) => {
-        const sid = state.skills[i] || "";
-        const sk = sid ? jobSkillById.get(sid) : null;
-        if (!sk) {
-          return `
-            <div class="builderSkillCard emptySlot" data-open-skill="${i}">
-              <span class="tag">技能槽 ${i + 1}</span>
-              <span class="cardSub">点击选择自定义技能…</span>
-            </div>`;
-        }
-        return `
-          <div class="builderSkillCard">
-            <div style="display:flex;align-items:center;gap:6px">
-              <span class="tag accent">槽 ${i + 1}</span>
-              <b>${esc(sk.zh)}</b>
-              <span class="cardSub">${esc(sk.ja || "")}</span>
-              <span class="spacer"></span>
-              <button type="button" data-open-skill="${i}" style="padding:1px 7px;font-size:11px">更换</button>
-              <button type="button" data-del-skill="${i}" style="padding:1px 6px;font-size:11px">×</button>
-            </div>
-            ${sk.descZh ? `<div class="cardSub" style="white-space:pre-line;margin-top:4px">${esc(sk.descZh)}</div>` : ""}
-          </div>`;
-      }).join("");
-
-      const abilityCardsHtml = state.abilities.map((id) => {
-        const a = builder.abilityById.get(id);
-        if (!a) return "";
-        const jText = a.job === "all" ? "通用秘傳" : jobLabels[a.job] || a.job;
-        return `
-          <div class="builderAbilityCard">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-              <b>${esc(a.zh || a.ja || a.en)}</b>
-              <span class="tag ok">Cost ${a.cost}</span>
-              <span class="tag">${esc(jText)}</span>
-              <span class="spacer"></span>
-              <button type="button" data-del-ab="${esc(id)}" style="padding:1px 6px;font-size:11px">×</button>
-            </div>
-            ${a.descZh ? `<div class="cardSub" style="white-space:pre-line;margin-top:4px">${esc(a.descZh)}</div>` : ""}
-          </div>`;
-      }).join("");
-
-      return `
-        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
-          <h3 style="margin:0">自定义技能 · 主面板（4 槽）</h3>
-          <span class="spacer"></span>
-          <a class="chip" href="${esc(buildHash(`/s/${serverKey}/skills`, { job: state.job }))}">⚡ 查本职业技能倍率表 →</a>
-        </div>
-        <div class="builderSkillGrid">${skillSlotsHtml}</div>
-
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 6px">
-          <h3 style="margin:0">能力配置（${state.abilities.length} / 10）</h3>
-          <span class="spacer"></span>
-          <label class="cardSub" style="display:inline-flex;align-items:center;gap:4px">
-            Cost 上限
-            <input type="number" id="bCostCap" min="20" max="99" value="${state.costCap}" style="width:58px;padding:2px 6px;font-size:12px">
-          </label>
-          <button type="button" class="primary" id="bAddAbilityBtn" style="padding:3px 10px;font-size:12px">+ 挑选能力</button>
-        </div>
-        <div class="costBarWrap">
-          <div class="costBarFill${overCap ? " over" : ""}" style="width:${pct}%"></div>
-          <span class="costBarText">${totals.totalCost} / ${state.costCap}${overCap ? "（超出上限）" : ""}</span>
-        </div>
-        <div class="builderAbilityGrid">
-          ${abilityCardsHtml || `<div class="empty">尚未配置能力，点击上方「+ 挑选能力」支持全职业能力混搭与 Cost 统计</div>`}
-        </div>
-      `;
-    };
-
+    const sourceItemCount = totals.usedGearList.length + totals.usedCrestCounts.size;
     const savedOptionsHtml = savedBuilds.length
       ? savedBuilds.map((b, i) => `<option value="${i}">${esc(b.name)} (${esc(jobLabels[b.data.job] || b.data.job)})</option>`).join("")
       : `<option value="">暂无已保存方案</option>`;
@@ -998,7 +1295,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       <div class="wrap">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
           <div style="font-size:17px;font-weight:700">${esc(srvInfo.label)} · 角色配装器</div>
-          <span class="tag accent">14 槽装备 · 紋章镶嵌 · 技能与能力 Cost · 链接分享</span>
+          <span class="tag accent">遊戲介面佈局 · 14 槽紙娃娃 · 紋章與能力 Cost · 連結分享</span>
           <span class="spacer"></span>
           <button type="button" class="primary" id="bShareBtn">🔗 复制分享链接</button>
           <button type="button" id="bSaveBtn">💾 保存方案</button>
@@ -1017,36 +1314,36 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
             </button>`).join("")}
         </div>
 
-        <div class="builderLayout">
-          <section class="builderLeft">
-            <div class="builderGroupTitle">武器</div>
-            ${GEAR_SLOTS.filter((s) => s.group === "weapon").map(renderSlotCard).join("")}
-            <div class="builderGroupTitle">防具与内衬</div>
-            ${GEAR_SLOTS.filter((s) => s.group === "armor").map(renderSlotCard).join("")}
-            <div class="builderGroupTitle">首饰与饰品</div>
-            ${GEAR_SLOTS.filter((s) => s.group === "jewelry").map(renderSlotCard).join("")}
-          </section>
+        <div class="ddonSheet">
+          <div class="ddonTabs" id="bMainTabs" role="tablist">
+            <button type="button" class="ddonTab ${mainTab === "equip" ? "on" : ""}" data-mtab="equip">狀態·裝備</button>
+            <button type="button" class="ddonTab ${mainTab === "resist" ? "on" : ""}" data-mtab="resist">抗性和特性</button>
+            <button type="button" class="ddonTab ${mainTab === "skills" ? "on" : ""}" data-mtab="skills">技能·能力 <small>${state.abilities.length}/10 · ${totals.totalCost}/${state.costCap}</small></button>
+            <button type="button" class="ddonTab ${mainTab === "sources" ? "on" : ""}" data-mtab="sources">獲取與配方 <small>${sourceItemCount}</small></button>
+          </div>
 
-          <section class="builderRight card">
-            <div class="pills" id="bRightTabs" style="margin:0 0 10px">
-              <button type="button" class="pill ${rightTab === "stats" ? "on" : ""}" data-rtab="stats">📊 属性面板与来源汇总</button>
-              <button type="button" class="pill ${rightTab === "skills" ? "on" : ""}" data-rtab="skills">⚡ 技能与能力 (${state.abilities.length}/10 · ${totals.totalCost}/${state.costCap})</button>
-            </div>
-            ${rightTab === "stats" ? renderStatsPanel() : renderSkillsPanel()}
-          </section>
+          <div class="ddonSheetBody" id="bSheetBody">
+            ${mainTab === "equip"
+              ? renderEquipTab()
+              : mainTab === "resist"
+                ? renderResistTab()
+                : mainTab === "skills"
+                  ? renderSkillsTab()
+                  : renderSourcesTab()}
+          </div>
         </div>
       </div>
     `;
 
-    // Bind events
+    // Bind top toolbar & tabs
     root.querySelector("#bJobs")?.addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-b-job]");
       if (btn) switchJob(btn.dataset.bJob);
     });
-    root.querySelector("#bRightTabs")?.addEventListener("click", (ev) => {
-      const btn = ev.target.closest("[data-rtab]");
+    root.querySelector("#bMainTabs")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-mtab]");
       if (!btn) return;
-      rightTab = btn.dataset.rtab;
+      mainTab = btn.dataset.mtab;
       render();
     });
     root.querySelector("#bShareBtn")?.addEventListener("click", async () => {
@@ -1061,10 +1358,11 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       history.replaceState(null, "", buildHash(`/s/${serverKey}/builder`, { b: code }));
     });
     root.querySelector("#bSaveBtn")?.addEventListener("click", () => {
-      const defName = `${jobLabels[state.job] || state.job} IR${totals.avgIr || 0}`;
+      const defName = currentBuildName || `${jobLabels[state.job] || state.job} IR${totals.avgIr || 0}`;
       const name = window.prompt("给当前配装方案起个名字：", defName);
       if (!name || !name.trim()) return;
       const trimmed = name.trim();
+      currentBuildName = trimmed;
       const snap = decodeBuild(encodeBuild(state));
       const idx = savedBuilds.findIndex((b) => b.name === trimmed);
       if (idx >= 0) savedBuilds[idx] = { name: trimmed, updatedAt: Date.now(), data: snap };
@@ -1079,6 +1377,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       const loaded = decodeBuild(encodeBuild(savedBuilds[idx].data));
       if (!loaded) return;
       Object.assign(state, loaded);
+      currentBuildName = savedBuilds[idx].name;
       toast(`已读取方案「${savedBuilds[idx].name}」`);
       render();
     });
@@ -1098,12 +1397,32 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       state.gear = {};
       state.skills = [];
       state.abilities = [];
+      currentBuildName = "";
       toast("已清空当前配装");
       render();
     });
 
-    // Left gear slots
-    root.querySelector(".builderLeft")?.addEventListener("click", (ev) => {
+    // Sheet body delegated events
+    const bodyEl = root.querySelector("#bSheetBody");
+    bodyEl?.addEventListener("click", (ev) => {
+      const gotoTab = ev.target.closest("[data-goto-tab]");
+      if (gotoTab) {
+        mainTab = gotoTab.dataset.gotoTab;
+        render();
+        return;
+      }
+      const dollBtn = ev.target.closest("[data-doll-slot]");
+      if (dollBtn) {
+        const key = dollBtn.dataset.dollSlot;
+        selectedSlot = key;
+        if (dollBtn.dataset.empty === "1") {
+          const def = SLOT_BY_KEY.get(key);
+          if (def) openGearPicker(def);
+        } else {
+          render();
+        }
+        return;
+      }
       const clearBtn = ev.target.closest("[data-clear-gear]");
       if (clearBtn) {
         delete state.gear[clearBtn.dataset.clearGear];
@@ -1133,33 +1452,12 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         openCrestPicker(openCrest.dataset.openCrest, Number(openCrest.dataset.crestIdx));
         return;
       }
-      if (ev.target.closest("a, select")) return;
       const openGear = ev.target.closest("[data-open-gear]");
       if (openGear) {
-        const def = GEAR_SLOTS.find((s) => s.key === openGear.dataset.openGear);
+        const def = SLOT_BY_KEY.get(openGear.dataset.openGear);
         if (def) openGearPicker(def);
+        return;
       }
-    });
-
-    root.querySelector(".builderLeft")?.addEventListener("change", (ev) => {
-      const sel = ev.target.closest("[data-change-tier]");
-      if (!sel) return;
-      const g = state.gear[sel.dataset.changeTier];
-      if (!g) return;
-      g.tierId = sel.value;
-      render();
-    });
-
-    // Right skills & abilities panel
-    root.querySelector("#bAddAbilityBtn")?.addEventListener("click", openAbilityPicker);
-    root.querySelector("#bCostCap")?.addEventListener("change", (ev) => {
-      const val = Number(ev.target.value);
-      if (Number.isFinite(val)) {
-        state.costCap = Math.max(20, Math.min(99, Math.round(val)));
-        render();
-      }
-    });
-    root.querySelector(".builderRight")?.addEventListener("click", (ev) => {
       const delSk = ev.target.closest("[data-del-skill]");
       if (delSk) {
         state.skills[Number(delSk.dataset.delSkill)] = "";
@@ -1175,6 +1473,35 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       if (delAb) {
         state.abilities = state.abilities.filter((id) => id !== delAb.dataset.delAb);
         render();
+        return;
+      }
+      if (ev.target.closest("#bAddAbilityBtn, [data-add-ab]")) {
+        openAbilityPicker();
+      }
+    });
+
+    bodyEl?.addEventListener("dblclick", (ev) => {
+      const dollBtn = ev.target.closest("[data-doll-slot]");
+      if (!dollBtn || dollBtn.dataset.empty === "1") return;
+      const def = SLOT_BY_KEY.get(dollBtn.dataset.dollSlot);
+      if (def) openGearPicker(def);
+    });
+
+    bodyEl?.addEventListener("change", (ev) => {
+      const tierSel = ev.target.closest("[data-change-tier]");
+      if (tierSel) {
+        const g = state.gear[tierSel.dataset.changeTier];
+        if (!g) return;
+        g.tierId = tierSel.value;
+        render();
+        return;
+      }
+      if (ev.target.id === "bCostCap") {
+        const val = Number(ev.target.value);
+        if (Number.isFinite(val)) {
+          state.costCap = Math.max(20, Math.min(99, Math.round(val)));
+          render();
+        }
       }
     });
   }
