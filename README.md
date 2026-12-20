@@ -4,7 +4,7 @@ DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online（Dragon's Dogma Online�
 
 - 🌐 线上地址：**[https://ddon-hub.com](https://ddon-hub.com)**（备用：[https://ddon-hub.3605369480.workers.dev](https://ddon-hub.3605369480.workers.dev)）
 - 📦 GitHub 开源仓库：**[https://github.com/Leiwenz/ddon-hub](https://github.com/Leiwenz/ddon-hub)**
-- 💬 玩家交流 QQ 群：**`671957073`**（欢迎进群交流配装、反馈 Bug 或一起刷本）
+- 💬 Q群：**`671957073`**
 
 ## 三服独立数据源
 
