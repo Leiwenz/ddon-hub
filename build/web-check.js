@@ -9,7 +9,7 @@ const root = path.join(__dirname, '..')
 const site = path.join(root, 'dist', 'site')
 const limit = 15 * 1024 * 1024
 const serverKeys = ['revival', 'rising', 'legacy']
-const expectedVariants = { revival: 4, rising: 2, legacy: 3 }
+const expectedVariants = { revival: 3, rising: 2, legacy: 3 }
 const pngSignature = '89504e470d0a1a0a'
 const machinePath = /[A-Z]:[\\/]+(?:Users|gemini|codex)[\\/]+|\.dsh[\\/]+plugins/i
 
@@ -136,6 +136,8 @@ function checkServers(meta, packs) {
   }
 
   assert.deepEqual(Object.keys(meta.servers.legacy.variants).sort(), ['caution', 'normal', 'quest'])
+  assert.equal(meta.servers.revival.variants.collab, undefined, 'Retired Revival collab channel must stay removed')
+  assert(packs.revival.itemSources.items['25791']?.length > 0, 'Missing Void Crystal (25791) sources in Revival')
   const rising = meta.servers.rising
   assert(rising.source.includes('Normal%20Channels/EnemySpawn.json'))
   for (const { source } of [rising, ...Object.values(rising.variants)]) {
@@ -182,6 +184,8 @@ function checkMap(mapMeta) {
   for (const bid of ['st0507', 'st0804', 'st0807']) {
     assert(blocks[bid]?.pd_pieces?.length > 0, `Missing pd_pieces for procedural dungeon ${bid}`)
   }
+  assert.equal(stageToBlock['4697']?.block, 'field000_void', 'Missing Void Lestania (#4697) map mapping')
+  assert.equal(blocks.field000_void?.serverOnly, 'revival', 'Void Lestania must stay isolated to Revival')
   console.log(`  ok  map: ${count(blocks)} blocks (${pdBlocks.length} pd_pieces dungeons), ${count(stageToBlock)} stages, ${count(gatherPoints)} gather stages, ${count(coords)} coords`)
   console.log(`  ok  entrance grid benchmarks: ${benchmarks.map(([sid, , , xy]) => `${sid}=[${xy}]`).join(', ')}`)
 }

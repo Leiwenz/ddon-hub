@@ -88,6 +88,20 @@ export async function renderHub(root, meta, serverKey, navigate) {
 
     const guides = [];
     if (serverKey === "revival") {
+      const voidSt = normalMap.get("4697");
+      if (voidSt) {
+        guides.push({
+          vkey: "normal",
+          title: "虛空雷斯塔尼亞（Void Lestania）· Revival 專屬終局地圖",
+          badge: `${voidSt.spots} 刷怪点 · Lv.${voidSt.minLv}~${voidSt.maxLv}`,
+          accent: "warn",
+          desc: "Revival 原创终局平行世界地图（普通频道舞台 #4697），复用雷斯塔尼亚大陆坐标，包含 42 张专属虚空掉落表（虛空結晶 / 高濃度虛空結晶及 20% 高阶素材）。",
+          stages: [voidSt],
+          totalStages: 1,
+          maxVisible: 1,
+          extraLink: { label: "💎 查虛空結晶掉落", href: buildHash("/s/revival/materials", { q: "虛空結晶" }) },
+        });
+      }
       if (srvVars.br) {
         const stages = sortDungeonFirst([...stageStatsForVariant(srvVars.br).values()]);
         const primary = stages.filter((s) => !isFieldStage(s.sid) && s.maxLv >= 90);
@@ -101,19 +115,6 @@ export async function renderHub(root, meta, serverKey, navigate) {
           stages: shown,
           totalStages: stages.length,
           maxVisible: 12,
-        });
-      }
-      if (srvVars.collab) {
-        const diffs = sortDungeonFirst(diffStages("collab"));
-        guides.push({
-          vkey: "collab",
-          title: "联动频道专属改动（Collab）",
-          badge: `${diffs.length} 处与普通频道不同`,
-          accent: "accent",
-          desc: "包含联动活动专属怪物配置与掉落表，仅在联动频道生效。以下自动对比并列出与普通频道存在差异的副本与区域。",
-          stages: diffs,
-          totalStages: diffs.length,
-          maxVisible: 10,
         });
       }
       if (srvVars.custom) {

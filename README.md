@@ -9,7 +9,7 @@ DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online（Dragon's Dogma Online�
 
 | 服务器 | 怪物生成与掉落 | 采集 / 商店 / 特殊兑换 | 合成与强化 | 实时状态与公告 |
 |---|---|---|---|---|
-| **DDON Revival** | `live.ddon.org/datas/EnemySpawn{,BR,Collab,Custom}.json`（4 玩法变体） | `live.ddon.org/datas/` 独立表 | 原生合成（2,759 条）+ 强化 | Worker `/api/revival`、`/api/news` |
+| **DDON Revival** | `live.ddon.org/datas/EnemySpawn{,BR,Custom}.json`（3 玩法变体 + 专属「虛空雷斯塔尼亞」`#4697`） | `live.ddon.org/datas/`（含 `BR` / `Custom` 分频道采集与商店） | 原生合成（2,759 条）+ 强化 | Worker `/api/revival`、`/api/news` |
 | **DDO Rising** | `edelarrow/map-spawns`（`Normal Channels` & `Channel 4`） | 两个频道各自的 `GatheringItem.csv` / `Shop.json` / `SpecialShops.json` | 合成/强化（标注 Revival 参考） | Worker `/api/rising` + Discord Live News 入口 |
 | **LegacyDDON** | `legacyddon.com/api/{enemyspawn,quest-spawns,caution-spawns}`（普通 / 任务怪 / 警戒怪） | `legacyddon.com/api/{gathering,shops,specialshops}` | **原生合成（2,371 条）** + 强化（Revival 参考） | Worker `/api/legacy`、`/api/news` |
 

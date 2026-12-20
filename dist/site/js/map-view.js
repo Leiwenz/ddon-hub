@@ -197,6 +197,9 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
   if (!initBlock && targetStage && Object.hasOwn(stageToBlock, targetStage) && blocks[stageToBlock[targetStage].block]) {
     initBlock = stageToBlock[targetStage].block;
   }
+  if (initBlock && blocks[initBlock]?.serverOnly && blocks[initBlock].serverOnly !== serverKey) {
+    initBlock = "";
+  }
   if (!initBlock) {
     initBlock = blocks.field000_m00 ? "field000_m00" : Object.keys(blocks)[0];
   }
@@ -423,6 +426,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
       if (state.continentFilter !== "all" && grp.continent !== state.continentFilter) continue;
       const matchedBlocks = [];
       for (const b of grp.blocks || []) {
+        if (b.serverOnly && b.serverOnly !== serverKey) continue;
         const stages = b.stages || [];
         const stageNames = stages.map((st) => {
           const sd = stageDisplayName(meta, st.sid);
@@ -470,7 +474,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
                   : "";
                 return `
                   <div class="treeItem ${isActiveBlock && !state.stageFilter ? "on" : ""}" data-select-block="${esc(b.id)}">
-                    <span>${esc(title)}</span>
+                    <span>${esc(title)}${b.serverOnly === serverKey ? ` <span class="tag accent" style="font-size:10px;padding:0 5px">專屬</span>` : ""}</span>
                     <span class="treeItemSub">${esc(b.name_en || b.id)} (${stages.length} ${isFieldBlock(b.id) ? "区域" : "独立副本"})</span>
                   </div>
                   ${subHtml}

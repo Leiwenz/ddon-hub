@@ -795,6 +795,37 @@ function buildMapMeta(mapParams, rawConnections, rawGatherPoints, stageNames, zh
     }
   }
 
+  // Inject Revival-exclusive Void Lestania (#4697) reusing field000_m00 map image & st0100 coordinates.
+  if (blocks.field000_m00) {
+    const voidStageMeta = lookupNameEntry(stageNames, "4697");
+    const voidZh = resolveStageZh(voidStageMeta.ja || "ヴォイドレスタニア", zhDict.spot, zhDict.stage) || "虛空雷斯塔尼亞";
+    blocks.field000_void = {
+      ...blocks.field000_m00,
+      name_en: voidStageMeta.en || "Void Lestania",
+      name_jp: voidStageMeta.ja || "ヴォイドレスタニア",
+      name_zh: voidZh,
+      continent: "雷斯塔尼亞",
+      stage_ids: { st0100: 4697 },
+      serverOnly: "revival",
+    };
+    stageToBlock["4697"] = { block: "field000_void", stageKey: "st0100", stageNo: "100" };
+    const lestaniaList = blocksByContinent.get("雷斯塔尼亞");
+    if (lestaniaList) {
+      const voidEntry = {
+        id: "field000_void",
+        name_jp: blocks.field000_void.name_jp,
+        name_en: blocks.field000_void.name_en,
+        name_zh: voidZh,
+        img_file: blocks.field000_void.img_file,
+        serverOnly: "revival",
+        stages: [{ sid: "4697", stageKey: "st0100", stageNo: "100" }],
+      };
+      const idx = lestaniaList.findIndex((b) => b.id === "field000_m00");
+      if (idx >= 0) lestaniaList.splice(idx + 1, 0, voidEntry);
+      else lestaniaList.unshift(voidEntry);
+    }
+  }
+
   const connections = {};
   for (const [id, rows] of Object.entries(rawConnections)) {
     if (!Object.hasOwn(blocks, id) || !Array.isArray(rows)) continue;
@@ -1028,13 +1059,16 @@ async function main() {
     ["craftRaw", () => fetchJson(`${REVIVAL_BASE}CraftingRecipes.json`, fetchOpts("revival-craft.json"))],
     ["gradeRaw", () => fetchJson(`${REVIVAL_BASE}CraftingRecipesGradeUp.json`, fetchOpts("revival-gradeup.json"))],
 
-    // Revival spawns & sources
+    // Revival spawns & sources (collab channel retired upstream; fetch BR/Custom gather & shops)
     ["revSpawnNormal", () => fetchJson(`${REVIVAL_BASE}EnemySpawn.json`, fetchOpts("revival-spawn-normal.json"))],
     ["revSpawnBr", () => fetchJson(`${REVIVAL_BASE}EnemySpawnBR.json`, fetchOpts("revival-spawn-br.json"))],
-    ["revSpawnCollab", () => fetchJson(`${REVIVAL_BASE}EnemySpawnCollab.json`, fetchOpts("revival-spawn-collab.json"))],
     ["revSpawnCustom", () => fetchJson(`${REVIVAL_BASE}EnemySpawnCustom.json`, fetchOpts("revival-spawn-custom.json"))],
     ["revGatherCsv", () => fetchText(`${REVIVAL_BASE}GatheringItem.csv`, fetchOpts("revival-gather.csv"))],
+    ["revGatherBr", () => fetchText(`${REVIVAL_BASE}GatheringItemBR.csv`, fetchOpts("revival-gather-br.csv", { optional: true }))],
+    ["revGatherCustom", () => fetchText(`${REVIVAL_BASE}GatheringItemCustom.csv`, fetchOpts("revival-gather-custom.csv", { optional: true }))],
     ["revShops", () => fetchJson(`${REVIVAL_BASE}Shop.json`, fetchOpts("revival-shops.json"))],
+    ["revShopsBr", () => fetchJson(`${REVIVAL_BASE}ShopBR.json`, fetchOpts("revival-shops-br.json", { optional: true }))],
+    ["revShopsCustom", () => fetchJson(`${REVIVAL_BASE}ShopCustom.json`, fetchOpts("revival-shops-custom.json", { optional: true }))],
     ["revSpecShops", () => fetchJson(`${REVIVAL_BASE}SpecialShops.json`, fetchOpts("revival-specshops.json"))],
 
     // Rising spawns & sources (FIXED URL: no duplicate Normal%20Channels/)
@@ -1163,12 +1197,6 @@ async function main() {
       source: `${REVIVAL_BASE}EnemySpawnBR.json`,
       ...parseSpawn(data.revSpawnBr, ensureMonster, ensureStage, ensureItem),
     },
-    collab: {
-      slug: "collab",
-      label: "联动",
-      source: `${REVIVAL_BASE}EnemySpawnCollab.json`,
-      ...parseSpawn(data.revSpawnCollab, ensureMonster, ensureStage, ensureItem),
-    },
     custom: {
       slug: "custom",
       label: "自定义",
@@ -1216,7 +1244,7 @@ async function main() {
   const serversOut = {
     revival: {
       label: "DDON Revival",
-      declaredIn: "live.ddon.org/datas/EnemySpawn{,BR,Collab,Custom}.json",
+      declaredIn: "live.ddon.org/datas/EnemySpawn{,BR,Custom}.json",
       source: `${REVIVAL_BASE}EnemySpawn.json`,
       variants: revVariants,
       defaultVariant: "normal",
@@ -1278,6 +1306,8 @@ async function main() {
   mapMeta.shops = shops;
 
   const revGather = parseGatherCsv(data.revGatherCsv);
+  const revGatherBr = data.revGatherBr ? parseGatherCsv(data.revGatherBr) : { sources: new Map(), gather: {} };
+  const revGatherCustom = data.revGatherCustom ? parseGatherCsv(data.revGatherCustom) : { sources: new Map(), gather: {} };
   const risGatherNormal = parseGatherCsv(data.risGatherNormal);
   const risGatherCh4 = parseGatherCsv(data.risGatherCh4);
   const legGather = parseLegacyGatherJson(data.legGather);
@@ -1306,10 +1336,16 @@ async function main() {
     };
   };
 
+  const revGatherMaps = [["normal", revGather.sources]];
+  if (revGatherBr.sources.size > 0) revGatherMaps.push(["br", revGatherBr.sources]);
+  if (revGatherCustom.sources.size > 0) revGatherMaps.push(["custom", revGatherCustom.sources]);
+  const revShopMaps = [["normal", parseShopsJson(data.revShops, shopOwner)]];
+  if (data.revShopsBr) revShopMaps.push(["br", parseShopsJson(data.revShopsBr, shopOwner)]);
+  if (data.revShopsCustom) revShopMaps.push(["custom", parseShopsJson(data.revShopsCustom, shopOwner)]);
   const revSources = assembleServerSources("DDON Revival", "native", [
     collectDropsForServer(serversOut.revival),
-    revGather.sources,
-    parseShopsJson(data.revShops, shopOwner),
+    mergeVariantMaps(revGatherMaps),
+    mergeVariantMaps(revShopMaps),
     parseSpecialShopsJson(data.revSpecShops),
   ]);
 
@@ -1448,7 +1484,7 @@ async function main() {
   const itemSourcesPayload = {
     capturedAt,
     schemaVersion: 2,
-    note: "三服各自独立的掉落、采集、普通商店与特殊兑换来源（Revival 含 4 玩法变体；Rising 含普通频道与 Channel 4 独立表；Legacy 使用 legacyddon.com 实时接口）。合成与强化由前端合并 craft.json 展示。",
+    note: "三服各自独立的掉落、采集、普通商店与特殊兑换来源（Revival 含 3 玩法变体：普通 / Boss Rush / 自定义；Rising 含普通频道与 Channel 4 独立表；Legacy 使用 legacyddon.com 实时接口）。合成与强化由前端合并 craft.json 展示。",
     kinds: [
       { k: "drop", label: "掉落" },
       { k: "gather", label: "采集" },
@@ -1464,16 +1500,18 @@ async function main() {
     },
   };
 
+  const revMapGather = { normal: revGather.gather };
+  if (Object.keys(revGatherBr.gather).length > 0) revMapGather.br = revGatherBr.gather;
+  if (Object.keys(revGatherCustom.gather).length > 0) revMapGather.custom = revGatherCustom.gather;
   const mapSpawns = {
     servers: {
       revival: {
         variants: {
           normal: packMapSpawns(data.revSpawnNormal, revVariants.normal.spots),
           br: packMapSpawns(data.revSpawnBr, revVariants.br.spots),
-          collab: packMapSpawns(data.revSpawnCollab, revVariants.collab.spots),
           custom: packMapSpawns(data.revSpawnCustom, revVariants.custom.spots),
         },
-        gather: { normal: revGather.gather },
+        gather: revMapGather,
       },
       rising: {
         variants: {
