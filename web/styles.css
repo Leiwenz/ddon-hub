@@ -832,6 +832,7 @@ td.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color
 }
 @media (max-width: 720px) {
   .ddonEquipLayout { grid-template-columns: 1fr; }
+  .ddonDollWrap { align-items: center; }
   .ddonDollPane { justify-content: center; }
 }
 
@@ -935,7 +936,31 @@ td.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color
 .ddonOrbLbl { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .ddonOrbRow b { font-variant-numeric: tabular-nums; color: var(--fg); flex: none; }
 
-/* Center Paper-Doll (Left 8 + Center Character Frame + Right 8 Track) */
+/* Center Paper-Doll (Top Lantern above Sub + Left 8 + Center Frame + Right 8 ending in Job Emblem) */
+.ddonDollWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dollTopRow {
+  display: grid;
+  grid-template-columns: 60px minmax(148px, 186px) 60px;
+  gap: 6px;
+  align-items: center;
+}
+.dollTopHint {
+  grid-column: 1 / 3;
+  height: 60px;
+  padding: 0 10px;
+  background: #171a21;
+  border: 1px solid #2b303c;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dollTopLantern { grid-column: 3; }
 .ddonDollPane {
   display: grid;
   grid-template-columns: 60px minmax(148px, 186px) 60px;
@@ -987,6 +1012,42 @@ td.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color
   opacity: .42;
   pointer-events: none;
 }
+.dollSlot.emblemSlot {
+  background: radial-gradient(circle at 50% 42%, #4a1920 0%, #241016 70%, #140c10 100%);
+  border-color: #824046;
+}
+.dollSlot.emblemSlot:hover {
+  border-color: #e47a7a;
+  box-shadow: 0 0 10px rgba(224, 112, 112, .35);
+}
+.dollSlot.emblemSlot.hasNote {
+  border-color: #e2b85c;
+  box-shadow: inset 0 0 10px rgba(226, 184, 92, .25);
+}
+.emblemShield {
+  width: 34px;
+  height: 36px;
+  border-radius: 6px 6px 14px 14px;
+  background: linear-gradient(180deg, rgba(196, 56, 66, .42), rgba(102, 22, 32, .68));
+  border: 1px solid rgba(244, 199, 99, .65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+.dollStarBar.emblemBar { color: #f6d58b; letter-spacing: 0; font-size: 10px; }
+.inspectEmblemBadge {
+  width: 48px;
+  height: 48px;
+  border-radius: 9px 9px 18px 18px;
+  background: radial-gradient(circle at 50% 40%, #6b222a, #241016);
+  border: 1px solid #d4af63;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.inspectEmblemBadge .jobIcon, .inspectEmblemBadge .jobIcon img { width: 26px; height: 26px; }
 .dollSlotLabel { font-size: 11px; color: var(--dim); line-height: 1.1; }
 .dollSlotPlus { font-size: 14px; color: var(--accent); line-height: 1.1; margin-top: 2px; }
 .dollSlotSub { font-size: 10px; color: var(--dim); opacity: .7; margin-top: 2px; }

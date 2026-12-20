@@ -36,11 +36,11 @@ const GEAR_SLOTS = [
   { key: "jewelry2", slot: "jewelry", label: "首饰 2", short: "首飾2", group: "right", irCount: false },
   { key: "jewelry3", slot: "jewelry", label: "首饰 3", short: "首飾3", group: "right", irCount: false },
   { key: "jewelry4", slot: "jewelry", label: "首饰 4", short: "首飾4", group: "right", irCount: false },
-  { key: "accessory", slot: "accessory", label: "饰品 / 提灯", short: "提燈", group: "right", irCount: false },
+  { key: "accessory", slot: "accessory", label: "提灯", short: "提燈", group: "top", irCount: false },
 ];
 
 const LEFT_SLOT_KEYS = ["main", "head", "body", "arms", "legs", "underwear", "legwear", "mantle"];
-const RIGHT_SLOT_TRACK = ["sub", null, null, "jewelry1", "jewelry2", "jewelry3", "jewelry4", "accessory"];
+const RIGHT_SLOT_TRACK = ["sub", null, null, "jewelry1", "jewelry2", "jewelry3", "jewelry4", "emblem"];
 const SLOT_BY_KEY = new Map(GEAR_SLOTS.map((s) => [s.key, s]));
 
 const PHYS_LABELS = { Slash: "斬", Strike: "打", Pierce: "突", Blunt: "打", Shot: "射" };
@@ -144,6 +144,7 @@ function encodeBuild(state) {
     s: state.skills.filter(Boolean),
     a: state.abilities.slice(0, 10),
   };
+  if (state.emblemNote?.trim()) compact.e = state.emblemNote.trim().slice(0, 120);
   for (const [k, v] of Object.entries(state.gear)) {
     if (!v?.id) continue;
     const crests = (v.crests || []).map((x) => x || "");
@@ -180,6 +181,7 @@ function decodeBuild(raw) {
       gear,
       skills: Array.isArray(obj.s) ? obj.s.slice(0, 4).map(String) : [],
       abilities: Array.isArray(obj.a) ? obj.a.slice(0, 10).map(String) : [],
+      emblemNote: typeof obj.e === "string" ? obj.e.slice(0, 120) : "",
     };
   } catch {
     return null;
@@ -263,6 +265,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     gear: {},
     skills: [],
     abilities: [],
+    emblemNote: "",
   };
   let mainTab = "equip"; // "equip" | "resist" | "skills" | "sources"
   let selectedSlot = "main";
@@ -746,6 +749,15 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       if (!slotKey) {
         return `<div class="dollSlot spacerSlot" aria-hidden="true"><span></span></div>`;
       }
+      if (slotKey === "emblem") {
+        const isSelected = selectedSlot === "emblem";
+        const hasNote = Boolean(state.emblemNote?.trim());
+        return `
+          <button type="button" class="dollSlot emblemSlot${isSelected ? " active" : ""}${hasNote ? " hasNote" : ""}" data-doll-slot="emblem" title="職階徽章（繼承龍力槽）：点击查看或记录徽章词条">
+            <span class="emblemShield">${jobIconHtml(state.job)}</span>
+            <span class="dollStarBar emblemBar"><span>徽章</span>${hasNote ? "<small>●</small>" : ""}</span>
+          </button>`;
+      }
       const def = SLOT_BY_KEY.get(slotKey);
       const disabled = slotKey === "sub" && !hasSub;
       const isSelected = selectedSlot === slotKey;
@@ -783,6 +795,33 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     };
 
     const renderInspectCard = () => {
+      if (selectedSlot === "emblem") {
+        const jobName = jobLabels[state.job] || state.job;
+        return `
+          <div class="ddonInspect">
+            <div class="inspectTop">
+              <div class="inspectEmblemBadge">${jobIconHtml(state.job)}</div>
+              <div style="flex:1;min-width:0">
+                <div class="inspectTopMeta">
+                  <span class="cardSub">職階徽章（Job Emblem）</span>
+                  <span class="tag accent">繼承龍力</span>
+                </div>
+                <div class="inspectTitle">${esc(jobName)} · 職階徽章</div>
+              </div>
+            </div>
+            <div class="inspectIrBar">
+              <b>職階專屬槽位</b>
+              <span>首飾 4 下方 · 隨當前職業自動切換</span>
+            </div>
+            <div class="inspectEmptyBody">
+              <p class="cardSub" style="margin:0 0 10px;line-height:1.55">
+                對應遊戲內首飾 4 下方的紅盾職階徽章格（與副武器上方的提燈分屬不同槽位），用於記錄本套配裝的職階徽章強化與繼承龍力效果，並隨分享連結一併保存。
+              </p>
+              <label class="cardSub" style="display:block;margin-bottom:5px">徽章 / 繼承龍力詞條備註（可選，會寫入分享連結）：</label>
+              <textarea id="bEmblemNote" rows="3" maxlength="120" placeholder="例如：火龍/白龍/黃金龍/對黑龍繼承詞條、覺醒職階徽章備註…" style="width:100%;box-sizing:border-box;background:#14171f;border:1px solid #353c4a;border-radius:7px;color:var(--fg);padding:7px 9px;font-size:12.5px;resize:vertical">${esc(state.emblemNote || "")}</textarea>
+            </div>
+          </div>`;
+      }
       const def = SLOT_BY_KEY.get(selectedSlot) || SLOT_BY_KEY.get("main");
       const eq = resolveSlot(def.key);
       if (!eq) {
@@ -1074,33 +1113,44 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
             </div>
           </section>
 
-          <!-- Center: Paper-Doll Equipment Slots (exact in-game Left 8 + Center + Right 8 alignment) -->
-          <section class="ddonDollPane">
-            <div class="dollCol leftCol">
-              ${LEFT_SLOT_KEYS.map(renderDollSlot).join("")}
-            </div>
-            <div class="dollCenter">
-              <div class="dollCanvas">
-                <div class="dollJobEmblem">${jobIconHtml(state.job)}</div>
-                <div class="dollJobName">${esc(jobLabels[state.job] || state.job)}</div>
-                <div class="dollSummaryPills">
-                  <span>已裝備 <b>${totalGearCount} / ${totalGearSlots}</b></span>
-                  <span>紋章 <b>${totalCrestsEquipped}</b> 枚</span>
-                  <span style="${totals.totalCost > state.costCap ? "color:var(--err)" : ""}">Cost <b>${totals.totalCost} / ${state.costCap}</b></span>
-                </div>
-                <div class="dollQuickActions">
-                  <button type="button" data-goto-tab="skills">⚡ 技能·能力</button>
-                  <button type="button" data-goto-tab="sources">🧪 獲取與配方</button>
-                </div>
-                <div class="dollHint">单击空槽选装备 · 单击已装格在右侧改星/嵌紋章 · 双击更换</div>
+          <!-- Center: Paper-Doll Equipment Slots (Top Lantern above Sub + Left 8 + Center + Right 8 ending in Emblem) -->
+          <section class="ddonDollWrap">
+            <div class="dollTopRow">
+              <div class="dollTopHint">
+                <span class="ddonJobBadge">${jobIconHtml(state.job)} ${esc(jobLabels[state.job] || state.job)}</span>
+                <span class="ddonIrReadout">IR. <b>${totals.avgIr || "—"}</b></span>
               </div>
-              <div class="dollWeightBar" title="${totals.crestWeightDown ? `原始重量 ${totals.weight} - 紋章減重 ${totals.crestWeightDown}` : "装备净重量"}">
-                <span class="dollWeightTier">⚖ ${weightTierLabel(totals.netWeight)}</span>
-                <b class="dollWeightNum">${totals.netWeight}</b>
+              <div class="dollTopLantern">
+                ${renderDollSlot("accessory")}
               </div>
             </div>
-            <div class="dollCol rightCol">
-              ${RIGHT_SLOT_TRACK.map(renderDollSlot).join("")}
+            <div class="ddonDollPane">
+              <div class="dollCol leftCol">
+                ${LEFT_SLOT_KEYS.map(renderDollSlot).join("")}
+              </div>
+              <div class="dollCenter">
+                <div class="dollCanvas">
+                  <div class="dollJobEmblem">${jobIconHtml(state.job)}</div>
+                  <div class="dollJobName">${esc(jobLabels[state.job] || state.job)}</div>
+                  <div class="dollSummaryPills">
+                    <span>已裝備 <b>${totalGearCount} / ${totalGearSlots}</b></span>
+                    <span>紋章 <b>${totalCrestsEquipped}</b> 枚</span>
+                    <span style="${totals.totalCost > state.costCap ? "color:var(--err)" : ""}">Cost <b>${totals.totalCost} / ${state.costCap}</b></span>
+                  </div>
+                  <div class="dollQuickActions">
+                    <button type="button" data-goto-tab="skills">⚡ 技能·能力</button>
+                    <button type="button" data-goto-tab="sources">🧪 獲取與配方</button>
+                  </div>
+                  <div class="dollHint">单击空槽选装备 · 单击已装格在右侧改星/嵌紋章 · 双击更换</div>
+                </div>
+                <div class="dollWeightBar" title="${totals.crestWeightDown ? `原始重量 ${totals.weight} - 紋章減重 ${totals.crestWeightDown}` : "装备净重量"}">
+                  <span class="dollWeightTier">⚖ ${weightTierLabel(totals.netWeight)}</span>
+                  <b class="dollWeightNum">${totals.netWeight}</b>
+                </div>
+              </div>
+              <div class="dollCol rightCol">
+                ${RIGHT_SLOT_TRACK.map(renderDollSlot).join("")}
+              </div>
             </div>
           </section>
 
@@ -1397,6 +1447,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       state.gear = {};
       state.skills = [];
       state.abilities = [];
+      state.emblemNote = "";
       currentBuildName = "";
       toast("已清空当前配装");
       render();
@@ -1502,6 +1553,14 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           state.costCap = Math.max(20, Math.min(99, Math.round(val)));
           render();
         }
+      }
+    });
+
+    bodyEl?.addEventListener("input", (ev) => {
+      if (ev.target.id === "bEmblemNote") {
+        state.emblemNote = ev.target.value.slice(0, 120);
+        const embBtn = bodyEl.querySelector('[data-doll-slot="emblem"]');
+        if (embBtn) embBtn.classList.toggle("hasNote", Boolean(state.emblemNote.trim()));
       }
     });
   }
