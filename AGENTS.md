@@ -68,6 +68,7 @@
    - Rising URL 禁止重复拼接 `Normal%20Channels/`；Legacy 切勿退回旧 Arrowgene 底表。
    - 掉率统一归一化到 `0..1`（含 Legacy 任务/警戒怪 `Rate` 钳制上限 1），前端按 `<=1` 比例乘 100 格式化；`item-sources.json` 的掉落条目按变体独立隔离，所有变体标签 `v` 严格按服务器声明顺序（`normal` 最前，严禁字母排序把 `br`/`channel4`/`caution` 排到前面）。`buildCraftData` 中若强化步前后物品具有不同日文原名（如改色转换 `21707 -> 21709`），保留配方但不计入 `starBase`/`starOf`。
    - `build/web-check.js` 额外断言：三服全部掉落率处于 `[0, 1]`、掉落来源按变体独立且无幽灵掉落、变体列表符合声明顺序。
+   - 上游 `ddon-reference` 的 `weapon_type` 枚举有 9 组职业/槽位错位（1,721 款武器）；`scripts/lib/catalogues.mjs` 必须按 `jobs + slot`（`JOB_SLOT_WEAPON_CAT`）规范化武器 `cat`，并由 `build/web-check.js` 全量校验防回归（含 `10366` 龍之魔弓 → `magic_bow` 与盾之贤者大盾/法棒基准断言）。
    - Worker 严禁把 `null`/空数组误报为 `0 人在线`。
 
 ## 常用验收命令

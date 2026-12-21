@@ -27,6 +27,28 @@ const WEAPON_KEYS = {
   magick_bow: "magic_bow", alchemic_bow: "alchemic_bow",
   magick_gauntlet: "gauntlet", spirit_lance: "lance", magick_sword: "magic_sword",
 };
+// Upstream ddon-reference weapon_type enum is mis-mapped for 9 job/slot pairs (1,721 weapons).
+const JOB_SLOT_WEAPON_CAT = {
+  "fighter:main": "sword",
+  "fighter:sub": "shield",
+  "seeker:main": "dagger",
+  "hunter:main": "bow",
+  "priest:main": "staff",
+  "shield_sage:main": "greatshield",
+  "shield_sage:sub": "rod",
+  "sorcerer:main": "archistaff",
+  "warrior:main": "greatsword",
+  "element_archer:main": "magic_bow",
+  "alchemist:main": "gauntlet",
+  "spirit_lancer:main": "lance",
+  "high_scepter:main": "magic_sword",
+};
+function weaponCategoryFor(kind, jobs, slot, fallback) {
+  if (kind === "weapon" && Array.isArray(jobs) && jobs.length === 1) {
+    return JOB_SLOT_WEAPON_CAT[`${jobs[0]}:${slot}`] || fallback;
+  }
+  return fallback;
+}
 const PARAM_NAMES = {
   BLOW_POWER_SLASHING: "吹飞力（斩击）", BLOW_POWER_BBLUNT: "吹飞力（打击）",
   BLOW_POWER_S: "吹飞力（斩击）", BLOW_POWER_B: "吹飞力（打击）",
@@ -109,8 +131,9 @@ export function buildEquipment(entries, legacy, craft, capturedAt, assetTree, jo
     }
     const icon = [item.icon.icon_id, item.icon.color_id];
     const sameIcon = base?.icon.iconNo === icon[0] && base?.icon.iconColNo === icon[1];
+    const jobs = item.jobs.map(keyOf);
     const row = {
-      kind, slot, cat: WEAPON_KEYS[cat] || cat, jobs: item.jobs.map(keyOf),
+      kind, slot, cat: weaponCategoryFor(kind, jobs, slot, WEAPON_KEYS[cat] || cat), jobs,
       genders: item.genders || [], sell: item.sell_price, bazaar: item.can_bazaar,
       ele: sameIcon ? info.elementType ?? null : null,
       phys: kind === "weapon" && sameIcon ? (info.physicalType === "Blunt" ? "Strike" : info.physicalType) : undefined,
@@ -130,10 +153,12 @@ export function buildEquipment(entries, legacy, craft, capturedAt, assetTree, jo
     const slot = peer?.slot || LEGACY_SLOTS[info.slot] || (record.type === "Jewelry" ? "jewelry" : null);
     if (!slot) throw new Error(`Unknown Legacy equipment slot for item ${id}`);
     const icon = base?.icon || record.icon;
+    const legacyKind = record.type === "Weapon" ? "weapon" : "armor";
+    const legacyJobs = peer?.jobs || (record.type === "Jewelry" ? Object.keys(jobLabels) : []);
     rows.set(id, {
-      kind: record.type === "Weapon" ? "weapon" : "armor", slot,
-      cat: peer?.cat || WEAPON_KEYS[keyOf(info.category)] || keyOf(info.category) || slot,
-      jobs: peer?.jobs || (record.type === "Jewelry" ? Object.keys(jobLabels) : []),
+      kind: legacyKind, slot,
+      cat: weaponCategoryFor(legacyKind, legacyJobs, slot, peer?.cat || WEAPON_KEYS[keyOf(info.category)] || keyOf(info.category) || slot),
+      jobs: legacyJobs,
       genders: peer?.genders || (info.sex === "Both" || record.type === "Jewelry" ? ["Male", "Female"] : [info.sex].filter(Boolean)),
       sell: record.price, bazaar: null, ele: info.elementType ?? null,
       phys: record.type === "Weapon" ? (info.physicalType === "Blunt" ? "Strike" : info.physicalType) : undefined,

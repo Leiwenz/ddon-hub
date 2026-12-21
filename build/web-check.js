@@ -245,12 +245,38 @@ function checkCatalogues(meta, equipment, quests, craft, mapMeta, legacyQuestPac
   let weapons = 0
   let armors = 0
   let icons = 0
+  let eaMagicBow = 0
+  let sageGreatshield = 0
+  let sageRod = 0
+  const WEAPON_CAT_BY_JOB_SLOT = {
+    'fighter:main': 'sword',
+    'fighter:sub': 'shield',
+    'seeker:main': 'dagger',
+    'hunter:main': 'bow',
+    'priest:main': 'staff',
+    'shield_sage:main': 'greatshield',
+    'shield_sage:sub': 'rod',
+    'sorcerer:main': 'archistaff',
+    'warrior:main': 'greatsword',
+    'element_archer:main': 'magic_bow',
+    'alchemist:main': 'gauntlet',
+    'spirit_lancer:main': 'lance',
+    'high_scepter:main': 'magic_sword',
+  }
   for (const item of equipment.items) {
     assert(/^[1-9]\d*$/.test(item.id) && !groups.has(item.id), `Invalid equipment group ${item.id}`)
     groups.add(item.id)
     if (item.kind === 'weapon') {
       weapons++
       assert(['main', 'sub'].includes(item.slot), `Invalid weapon slot for ${item.id}`)
+      if (item.jobs?.length === 1) {
+        const expectedCat = WEAPON_CAT_BY_JOB_SLOT[`${item.jobs[0]}:${item.slot}`]
+        assert(expectedCat, `Unmapped weapon job:slot ${item.jobs[0]}:${item.slot} for ${item.id}`)
+        assert.equal(item.cat, expectedCat, `Wrong weapon category for ${item.id} (${item.jobs[0]}:${item.slot}): got ${item.cat}, expected ${expectedCat}`)
+        if (item.jobs[0] === 'element_archer' && item.cat === 'magic_bow') eaMagicBow++
+        if (item.jobs[0] === 'shield_sage' && item.slot === 'main' && item.cat === 'greatshield') sageGreatshield++
+        if (item.jobs[0] === 'shield_sage' && item.slot === 'sub' && item.cat === 'rod') sageRod++
+      }
     } else {
       assert(item.kind === 'armor', `Invalid equipment kind for ${item.id}`)
       armors++
@@ -280,6 +306,11 @@ function checkCatalogues(meta, equipment, quests, craft, mapMeta, legacyQuestPac
     }
   }
   assert(weapons >= 1000 && armors >= 1500, 'Equipment catalogue incomplete')
+  const dragonBow = equipment.items.find((item) => item.id === '10366')
+  assert(dragonBow && dragonBow.cat === 'magic_bow' && dragonBow.slot === 'main' && dragonBow.jobs.includes('element_archer'),
+    'Benchmark weapon 10366 (龍之魔弓) must be element_archer main magic_bow')
+  assert(eaMagicBow >= 150 && sageGreatshield >= 100 && sageRod >= 100,
+    `Weapon category benchmark count failed: eaMagicBow=${eaMagicBow}, sageGreatshield=${sageGreatshield}, sageRod=${sageRod}`)
   assert(icons >= equipment.items.length * 0.95 && equipment.source.icons, 'Equipment large icon coverage below 95%')
   assert(equipment.items.some((item) => item.tiers.length === 5), 'Missing complete equipment growth chains')
   assert(quests.capturedAt && quests.source.includes('pacampbell/ddon-reference'), 'Missing quest provenance')
