@@ -16,6 +16,10 @@ import {
 
 let activeMap = null;
 
+export function isMapBlockAvailable(block, serverKey) {
+  return Boolean(block && (!block.serverOnly || block.serverOnly === serverKey));
+}
+
 export function destroyActiveMap() {
   if (activeMap) {
     try {
@@ -180,29 +184,50 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
       ? qVar
       : srvInfo.defaultVariant || (variantEntries[0] ? variantEntries[0][0] : "normal");
 
+  const availableBlock = (bid) => Object.hasOwn(blocks, bid) && isMapBlockAvailable(blocks[bid], serverKey);
+  const stageBlock = (sid) => stageToBlock[sid]?.block;
+  const requestedStageUnavailable = qStage && !availableBlock(stageBlock(qStage));
+  const requestedBlockUnavailable = qBlock && !availableBlock(qBlock);
+  if (requestedStageUnavailable || requestedBlockUnavailable) {
+    const target = blocks[requestedStageUnavailable ? stageBlock(qStage) : qBlock];
+    const title = requestedStageUnavailable
+      ? stageDisplayName(meta, qStage).label
+      : target?.name_zh || target?.name_jp || target?.name_en || qBlock;
+    const owner = target?.serverOnly;
+    const ownerLabel = owner && meta.servers?.[owner]?.label;
+    const fallbackHref = buildHash(`/s/${serverKey}/map`, { variant: initVariant });
+    const ownerLink = ownerLabel ? buildHash(
+      `/s/${owner}/map`, requestedStageUnavailable ? { stage: qStage } : { block: qBlock }
+    ) : "";
+    root.innerHTML = `
+      <div class="wrap">
+        <div class="card" id="mapUnavailable">
+          <b>无法打开「${esc(title)}」</b>
+          <p class="cardSub">${ownerLabel ? `此地图仅在 ${esc(ownerLabel)} 开放。` : "本服没有此区域的可用地图。"}</p>
+          <div class="chipRow">
+            ${ownerLink ? `<a class="mapBtn" href="${esc(ownerLink)}">前往 ${esc(ownerLabel)} 查看此地图</a>` : ""}
+            <a class="chip" href="${esc(fallbackHref)}">打开本服互动地图</a>
+          </div>
+        </div>
+      </div>`;
+    return;
+  }
+
   const initDrops = pack.server?.variants?.[initVariant]?.drops || pack.server?.drops || {};
   const initSpawns = pack.mapSpawns?.[initVariant]?.spawns || [];
   const spawnStage = qEnemy && !qStage
     ? initSpawns.find(([mid, sid, lv, tid]) =>
         mid === qEnemy &&
-        stageToBlock[sid] &&
+        availableBlock(stageBlock(sid)) &&
         (qLv === null || lv === qLv) &&
         (!qDropTables.size || qDropTables.has(String(tid))) &&
         (!qDropItem || tableHasItem(tid, initDrops, qDropItem))
       )?.[1] ||
-      initSpawns.find(([mid, sid]) => mid === qEnemy && stageToBlock[sid])?.[1]
+      initSpawns.find(([mid, sid]) => mid === qEnemy && availableBlock(stageBlock(sid)))?.[1]
     : "";
   const targetStage = qStage || spawnStage || "";
-  let initBlock = Object.hasOwn(blocks, qBlock) ? qBlock : "";
-  if (!initBlock && targetStage && Object.hasOwn(stageToBlock, targetStage) && blocks[stageToBlock[targetStage].block]) {
-    initBlock = stageToBlock[targetStage].block;
-  }
-  if (initBlock && blocks[initBlock]?.serverOnly && blocks[initBlock].serverOnly !== serverKey) {
-    initBlock = "";
-  }
-  if (!initBlock) {
-    initBlock = blocks.field000_m00 ? "field000_m00" : Object.keys(blocks)[0];
-  }
+  const initBlock = qBlock || stageBlock(targetStage) ||
+    (availableBlock("field000_m00") ? "field000_m00" : Object.keys(blocks).find(availableBlock));
 
   function defaultStageFilterForBlock(bid, preferredSid = "") {
     const blk = blocks[bid];
@@ -426,7 +451,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
       if (state.continentFilter !== "all" && grp.continent !== state.continentFilter) continue;
       const matchedBlocks = [];
       for (const b of grp.blocks || []) {
-        if (b.serverOnly && b.serverOnly !== serverKey) continue;
+        if (!isMapBlockAvailable(b, serverKey)) continue;
         const stages = b.stages || [];
         const stageNames = stages.map((st) => {
           const sd = stageDisplayName(meta, st.sid);
@@ -504,7 +529,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
       .slice(0, 14)
       .map((it) => {
         const info = itemDisplay(meta, craft, it[0]);
-        const qty = it[1] !== it[2] ? `×${it[1]}-${it[2]}` : "";
+        const qty = it[1] !== it[2] ? ` ×${it[1]}-${it[2]}` : it[2] > 1 ? ` ×${it[2]}` : "";
         const isHl = Boolean(state.highlightDropItem && String(it[0]) === String(state.highlightDropItem));
         const href = buildHash(`/s/${serverKey}/materials`, {
           q: info.label,
@@ -589,7 +614,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
         const targetBlock = sid && stageToBlock[String(sid)]?.block;
         marker.bindPopup(
           `<div><b>入口：${esc(stName)}</b><div class="cardSub">坐标 (${gx}, ${gy}) · ${esc(toMap)}</div>${
-            targetBlock && blocks[targetBlock] && (targetBlock !== state.blockId || (sid && String(sid) !== state.stageFilter))
+            availableBlock(targetBlock) && (targetBlock !== state.blockId || (sid && String(sid) !== state.stageFilter))
               ? `<button type="button" class="mapBtn" data-jump-block="${esc(targetBlock)}" data-jump-stage="${esc(sid || "")}" style="margin-top:6px">进入该区域地图 →</button>`
               : ""
           }</div>`

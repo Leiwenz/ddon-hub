@@ -199,16 +199,19 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     const allIds = new Set([...Object.keys(srvItems), ...exactDropsByItem.keys()]);
 
     for (const r of craftList) {
-      if (!craftByItem.has(r.id)) craftByItem.set(r.id, []);
-      craftByItem.get(r.id).push(r);
-      allIds.add(r.id);
+      const id = String(r.id);
+      if (!craftByItem.has(id)) craftByItem.set(id, []);
+      const recipes = craftByItem.get(id);
+      const recipe = recipes.push(r);
+      allIds.add(id);
+      const quantities = new Map();
       for (const [mid, qty] of r.m || []) {
         const mk = String(mid);
-        if (!usedInCraftByItem.has(mk)) usedInCraftByItem.set(mk, []);
-        const arr = usedInCraftByItem.get(mk);
-        if (!arr.some((x) => x.id === String(r.id))) {
-          arr.push({ id: String(r.id), c: Number(r.c), qty, cost: r.cost, n: r.n || 1 });
-        }
+        quantities.set(mk, (quantities.get(mk) || 0) + Number(qty));
+      }
+      for (const [mid, qty] of quantities) {
+        if (!usedInCraftByItem.has(mid)) usedInCraftByItem.set(mid, []);
+        usedInCraftByItem.get(mid).push({ id, c: Number(r.c), qty, recipe });
       }
     }
     for (const r of craft.gradeup || []) {
@@ -289,7 +292,10 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         shopEntries: rec.shop,
         exchangeEntries: rec.exchange,
         craftEntries: rec.craft,
-        usedInCraft: usedInCraftByItem.get(iid) || [],
+        usedInCraft: (usedInCraftByItem.get(iid) || []).map((use) => ({
+          ...use,
+          alternate: craftByItem.get(use.id).length > 1,
+        })),
         gradeEntries: rec.gradeup,
         craftRefTag,
         gradeRefTag,
@@ -363,6 +369,21 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
   const tbody = root.querySelector("#matTbody");
   const metaEl = root.querySelector("#matMeta");
   const moreEl = root.querySelector("#matMoreRow");
+  const sourcePages = new Map();
+
+  function sourcePageLabel({ label, shown, offset, items }) {
+    return `显示更多${label}（已显示 ${shown + offset} / ${items.length + offset}）`;
+  }
+
+  function pagedSources(items, render, { key, label, step = 40, offset = 0, listClass = "itemSourceList" }) {
+    const shown = Math.min(step, items.length);
+    const list = `<div class="${listClass}">${items.slice(0, shown).map(render).join("")}</div>`;
+    if (shown === items.length) return list;
+
+    const page = { items, render, step, shown, offset, label };
+    sourcePages.set(key, page);
+    return `<div>${list}<button type="button" data-mat-page="${esc(key)}" style="margin-top:6px">${sourcePageLabel(page)}</button></div>`;
+  }
 
   function renderDetailHtml(entry) {
     const want = state.kind;
@@ -389,95 +410,87 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
           </span>`;
       };
 
-      const monBlocks = entry.dropEntries
-        .slice(0, 40)
-        .map((d) => {
-          const md = monsterDisplayName(meta, d.m);
-          const vtag = formatVariantTags(d.vs);
-          const targetVar = pickVariant(d.vs);
-          const enemyHref = buildHash(`/s/${serverKey}/enemies`, {
-            open: d.m,
-            item: entry.id,
-            variant: state.variant !== "all" ? state.variant : targetVar,
-          });
-          const headLocs = d.locs.slice(0, 8).map((loc) => renderLocChip(d.m, loc)).join("");
-          const extraLocs = d.locs.length > 8
-            ? `<details class="dropMoreLocs"><summary>展开其余 ${d.locs.length - 8} 处掉落副本/等级</summary><div class="itemSourceList" style="margin-top:5px">${d.locs.slice(8, 60).map((loc) => renderLocChip(d.m, loc)).join("")}</div></details>`
-            : "";
-          return `
-            <div class="dropMonBlock">
-              <div class="dropMonHead">
-                <a href="${esc(enemyHref)}"><b>${esc(md.label)}</b></a>
-                <span class="cardSub">${esc(md.ja || md.en || "")} · ${esc(d.m)}</span>
-                <span class="tag accent">最高 ${esc(chanceText(d.c))}</span>
-                <span class="tag">${d.locs.length} 组掉落分布</span>
-                ${vtag ? `<span class="tag">${esc(vtag)}</span>` : ""}
-              </div>
-              <div class="itemSourceList">${headLocs}</div>
-              ${extraLocs}
-            </div>`;
-        })
-        .join("");
+      const monBlocks = pagedSources(entry.dropEntries, (d) => {
+        const md = monsterDisplayName(meta, d.m);
+        const vtag = formatVariantTags(d.vs);
+        const targetVar = pickVariant(d.vs);
+        const enemyHref = buildHash(`/s/${serverKey}/enemies`, {
+          open: d.m,
+          item: entry.id,
+          variant: state.variant !== "all" ? state.variant : targetVar,
+        });
+        const headLocs = d.locs.slice(0, 8).map((loc) => renderLocChip(d.m, loc)).join("");
+        const extraLocs = d.locs.length > 8
+          ? `<details class="dropMoreLocs"><summary>展开其余 ${d.locs.length - 8} 组掉落副本/等级</summary>
+              ${pagedSources(d.locs.slice(8), (loc) => renderLocChip(d.m, loc), {
+                key: `location:${d.m}`, label: "掉落位置", step: 52, offset: 8,
+              })}
+            </details>`
+          : "";
+        return `
+          <div class="dropMonBlock">
+            <div class="dropMonHead">
+              <a href="${esc(enemyHref)}"><b>${esc(md.label)}</b></a>
+              <span class="cardSub">${esc(md.ja || md.en || "")} · ${esc(d.m)}</span>
+              <span class="tag accent">最高 ${esc(chanceText(d.c))}</span>
+              <span class="tag">${d.locs.length} 组掉落分布</span>
+              ${vtag ? `<span class="tag">${esc(vtag)}</span>` : ""}
+            </div>
+            <div class="itemSourceList">${headLocs}</div>
+            ${extraLocs}
+          </div>`;
+      }, { key: "drop", label: "怪物", listClass: "dropMonList" });
       sections.push(
-        `<div class="itemSourceGroup"><span class="itemSourceKind">掉落 (${entry.dropEntries.length})</span><div class="dropMonList">${monBlocks}</div></div>`
+        `<div class="itemSourceGroup"><span class="itemSourceKind">掉落 (${entry.dropEntries.length})</span>${monBlocks}</div>`
       );
     }
 
     if ((want === "all" || want === "gather") && entry.gatherEntries.length > 0) {
-      const chips = entry.gatherEntries
-        .slice(0, 50)
-        .map((g) => {
-          const sd = stageDisplayName(meta, g.s);
-          const qty = g.q ? (g.q[0] === g.q[1] ? `×${g.q[0]}` : `×${g.q[0]}-${g.q[1]}`) : "";
-          const vtag = formatVariantTags(g.v);
-          const mapHref = buildHash(`/s/${serverKey}/map`, {
-            stage: g.s,
-            gatherItem: entry.id,
-            variant: pickVariant(g.v),
-          });
-          return `
-            <span class="chip">
-              <span>${esc(sd.label)} ${qty ? `<b>${esc(qty)}</b>` : ""} (${g.n || 1}组)</span>
-              ${vtag ? `<span class="cardSub">${esc(vtag)}</span>` : ""}
-              <a class="mapBtn" href="${esc(mapHref)}" style="padding:1px 6px;font-size:11px">📍 地图</a>
-            </span>`;
-        })
-        .join("");
+      const chips = pagedSources(entry.gatherEntries, (g) => {
+        const sd = stageDisplayName(meta, g.s);
+        const qty = g.q ? (g.q[0] === g.q[1] ? `×${g.q[0]}` : `×${g.q[0]}-${g.q[1]}`) : "";
+        const vtag = formatVariantTags(g.v);
+        const mapHref = buildHash(`/s/${serverKey}/map`, {
+          stage: g.s,
+          gatherItem: entry.id,
+          variant: pickVariant(g.v),
+        });
+        return `
+          <span class="chip">
+            <span>${esc(sd.label)} ${qty ? `<b>${esc(qty)}</b>` : ""} (${g.n || 1}组)</span>
+            ${vtag ? `<span class="cardSub">${esc(vtag)}</span>` : ""}
+            <a class="mapBtn" href="${esc(mapHref)}" style="padding:1px 6px;font-size:11px">📍 地图</a>
+          </span>`;
+      }, { key: "gather", label: "采集点", step: 50 });
       sections.push(
-        `<div class="itemSourceGroup"><span class="itemSourceKind">采集 (${entry.gatherEntries.length})</span><span class="itemSourceList">${chips}</span></div>`
+        `<div class="itemSourceGroup"><span class="itemSourceKind">采集 (${entry.gatherEntries.length})</span>${chips}</div>`
       );
     }
 
     if ((want === "all" || want === "shop") && entry.shopEntries.length > 0) {
-      const chips = entry.shopEntries
-        .slice(0, 40)
-        .map((sh) => {
-          const owners = [...new Set((sh.o || []).map((o) => o.npc).filter(Boolean))];
-          const where = owners.length
-            ? owners.join(" / ") + (sh.on && sh.on > owners.length ? ` 等 ${sh.on} 处` : "")
-            : `商店 #${sh.id}`;
-          const vtag = formatVariantTags(sh.v);
-          return `<span class="chip" data-shop-id="${esc(sh.id)}">${esc(where)}：<b>${esc(String(sh.p ?? "?"))} ${esc(walletLabel(sh.w))}</b> · 库存 ${sh.st == null ? "不限" : esc(sh.st)}${vtag ? ` (${esc(vtag)})` : ""}</span>`;
-        })
-        .join("");
+      const chips = pagedSources(entry.shopEntries, (sh) => {
+        const owners = [...new Set((sh.o || []).map((o) => o.npc).filter(Boolean))];
+        const where = owners.length
+          ? owners.join(" / ") + (sh.on && sh.on > owners.length ? ` 等 ${sh.on} 处` : "")
+          : `商店 #${sh.id}`;
+        const vtag = formatVariantTags(sh.v);
+        return `<span class="chip" data-shop-id="${esc(sh.id)}">${esc(where)}：<b>${esc(String(sh.p ?? "?"))} ${esc(walletLabel(sh.w))}</b> · 库存 ${sh.st == null ? "不限" : esc(sh.st)}${vtag ? ` (${esc(vtag)})` : ""}</span>`;
+      }, { key: "shop", label: "商店" });
       sections.push(
-        `<div class="itemSourceGroup"><span class="itemSourceKind">商店 (${entry.shopEntries.length})</span><span class="itemSourceList">${chips}</span></div>`
+        `<div class="itemSourceGroup"><span class="itemSourceKind">商店 (${entry.shopEntries.length})</span>${chips}</div>`
       );
     }
 
     if ((want === "all" || want === "exchange") && entry.exchangeEntries.length > 0) {
-      const chips = entry.exchangeEntries
-        .slice(0, 40)
-        .map((ex) => {
-          const cost = (ex.cost || [])
-            .map((c) => `${itemDisplay(meta, craft, c.id).label}×${c.n}`)
-            .join(" + ");
-          const vtag = formatVariantTags(ex.v);
-          return `<span class="chip">【${esc(ex.t || "")}】${esc(ex.r || "")}${cost ? ` ← ${esc(cost)}` : ""}${vtag ? ` (${esc(vtag)})` : ""}</span>`;
-        })
-        .join("");
+      const chips = pagedSources(entry.exchangeEntries, (ex) => {
+        const cost = (ex.cost || [])
+          .map((c) => `${itemDisplay(meta, craft, c.id).label}×${c.n}`)
+          .join(" + ");
+        const vtag = formatVariantTags(ex.v);
+        return `<span class="chip">【${esc(ex.t || "")}】${esc(ex.r || "")}${cost ? ` ← ${esc(cost)}` : ""}${vtag ? ` (${esc(vtag)})` : ""}</span>`;
+      }, { key: "exchange", label: "兑换记录" });
       sections.push(
-        `<div class="itemSourceGroup"><span class="itemSourceKind">兑换 (${entry.exchangeEntries.length})</span><span class="itemSourceList">${chips}</span></div>`
+        `<div class="itemSourceGroup"><span class="itemSourceKind">兑换 (${entry.exchangeEntries.length})</span>${chips}</div>`
       );
     }
 
@@ -499,17 +512,18 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     }
 
     if (entry.usedInCraft && entry.usedInCraft.length > 0) {
-      const sortedUses = [...entry.usedInCraft].sort((a, b) => Number(a.c) - Number(b.c) || Number(a.id) - Number(b.id));
-      const shownUses = sortedUses.slice(0, 40);
-      const chips = shownUses
-        .map((u) => {
-          const pd = itemDisplay(meta, craft, u.id);
-          return `<a class="chip" href="${esc(buildHash(`/s/${serverKey}/craft`, { q: pd.label, open: u.id }))}">${esc(pd.label)}（需×${esc(u.qty)}）</a>`;
-        })
-        .join("");
-      const moreNote = sortedUses.length > shownUses.length ? `<span class="cardSub">仅展示前 ${shownUses.length} / ${sortedUses.length} 项</span>` : "";
+      const sortedUses = [...entry.usedInCraft].sort((a, b) => a.c - b.c || Number(a.id) - Number(b.id) || a.recipe - b.recipe);
+      const chips = pagedSources(sortedUses, (use) => {
+        const product = itemDisplay(meta, craft, use.id);
+        const category = craft.categoryNames?.[use.c];
+        const alternative = use.alternate ? ` · ${category ? category + " " : ""}配方 ${use.recipe}` : "";
+        const href = buildHash(`/s/${serverKey}/craft`, {
+          q: product.label, open: use.id, recipe: use.alternate ? use.recipe : undefined,
+        });
+        return `<a class="chip" href="${esc(href)}">${esc(product.label + alternative)}（需×${esc(use.qty)}）</a>`;
+      }, { key: "used", label: "配方" });
       sections.push(
-        `<div class="itemSourceGroup"><span class="itemSourceKind">用途：可合成 (${sortedUses.length})</span><span class="itemSourceList">${chips}${moreNote}</span></div>`
+        `<div class="itemSourceGroup"><span class="itemSourceKind">用途：可合成 (${sortedUses.length})${esc(entry.craftRefTag)}</span>${chips}</div>`
       );
     }
 
@@ -541,6 +555,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
   }
 
   function renderRows() {
+    sourcePages.clear();
     const q = foldText(state.q.trim(), meta.charMap);
     const want = state.kind;
 
@@ -653,6 +668,22 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
   });
 
   tbody.addEventListener("click", (ev) => {
+    const more = ev.target.closest("button[data-mat-page]");
+    if (more) {
+      const key = more.dataset.matPage;
+      const page = sourcePages.get(key);
+      if (!page) return;
+      const end = Math.min(page.shown + page.step, page.items.length);
+      more.previousElementSibling.insertAdjacentHTML("beforeend", page.items.slice(page.shown, end).map(page.render).join(""));
+      page.shown = end;
+      if (end === page.items.length) {
+        sourcePages.delete(key);
+        more.remove();
+      } else {
+        more.textContent = sourcePageLabel(page);
+      }
+      return;
+    }
     if (ev.target.closest("a, button, input, select, summary")) return;
     const row = ev.target.closest("tr[data-item-row]");
     if (row) {

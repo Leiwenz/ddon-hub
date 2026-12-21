@@ -29,22 +29,32 @@ const CONDITIONS = {
   AreaRank: "区域等级", ArisenTactics: "覺者戰術", Message: "提示",
 };
 
+const questKindLabel = (type) => QUEST_KINDS[type] || type;
+
+export function nativeQuestSearchText(row, charMap) {
+  return foldText([...Object.values(row), questKindLabel(row.quest_type ?? row.type)].join(" "), charMap);
+}
+
 export function questHash(serverKey, quest) {
   return buildHash(`/s/${serverKey}/quests`, { open: quest.id, group: quest.group });
 }
 
-function rewardName(meta, craft, reward) {
-  if (!reward.id) return reward.name || "—";
-  const { label } = itemDisplay(meta, craft, reward.id);
-  return label === reward.id ? reward.name || reward.id : label;
+function rewardDisplay(meta, craft, equipment, reward) {
+  const id = reward.id;
+  if (!id) return { label: reward.name || "—", aliases: [] };
+  const item = itemDisplay(meta, craft, id);
+  const gear = equipment?.byId.get(id);
+  const names = gear ? equipmentDisplay(meta, gear, id) : {};
+  const label = names.label || (item.label === id ? reward.name || id : item.label);
+  return { gear, label, aliases: [item.zh, item.ja, item.en, names.zh, names.ja, names.en] };
 }
 
-export function questSearchText(meta, craft, quest) {
+export function questSearchText(meta, craft, quest, equipment) {
   const rewards = quest.variants.flatMap((variant) =>
     variant.rewards.flatMap(({ pools }) => pools.flatMap((pool) =>
       pool.flatMap((reward) => {
-        const names = reward.id ? itemDisplay(meta, craft, reward.id) : {};
-        return [reward.id, reward.name, names.zh, names.ja, names.en];
+        const { label, aliases } = rewardDisplay(meta, craft, equipment, reward);
+        return [reward.id, reward.name, ...aliases, reward.id ? label : ""];
       }))));
   const npc = quest.npc;
   const stage = npc.stageId ? stageDisplayName(meta, npc.stageId) : {};
@@ -207,7 +217,7 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
 
     function renderBoards() {
       const q = foldText(boardForm.elements.q.value.trim(), meta.charMap);
-      const matches = boards.filter((row) => !q || foldText(Object.values(row).join(" "), meta.charMap).includes(q));
+      const matches = boards.filter((row) => !q || nativeQuestSearchText(row, meta.charMap).includes(q));
       boardStatus.textContent = `${matches.length} / ${boards.length} 条布告栏生成配置`;
       boardGrid.innerHTML = matches.slice(0, boardShown).map((row) => {
         const levels = row.max_level == null ? (row.min_level == null ? "—" : `≥${row.min_level}`)
@@ -215,7 +225,7 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
         return `<article class="serverQuestCard">
           <header>${primaryText(row.boardZh, row.board_id)}</header>
           <div class="serverQuestArea">${primaryText(row.areaZh, row.area)}</div>
-          <div class="chipRow"><span class="tag">${esc(QUEST_KINDS[row.type] || row.type)}</span>
+          <div class="chipRow"><span class="tag">${esc(questKindLabel(row.type))}</span>
             ${row.allow_area_orders ? '<span class="tag">区域指令</span>' : ""}
             ${row.allow_normal_quests ? '<span class="tag">普通布告栏</span>' : ""}</div>
           <div class="serverQuestRewards">
@@ -300,7 +310,7 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
       return `<article class="serverQuestCard">
         <header>${primaryText(row.nameZh, row.quest_name)}</header>
         <div class="serverQuestArea">${primaryText(row.areaZh, row.area_name)}</div>
-        <div class="chipRow"><span class="tag">${esc(QUEST_KINDS[row.quest_type] || row.quest_type)}</span>
+        <div class="chipRow"><span class="tag">${esc(questKindLabel(row.quest_type))}</span>
           <span class="tag">Lv. ${esc(row.level ?? "—")}</span><span class="tag">#${esc(row.quest_id)}</span></div>
         <div class="serverQuestTarget">${primaryText(row.targetZh, row.target_name)} <span>×${esc(row.count)}</span></div>
         <div class="serverQuestRewards">${[["XP", row.reward_xp], [walletLabel(1), row.reward_g], [walletLabel(2), row.reward_r], ["AP", row.reward_ap]]
@@ -324,7 +334,7 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
     const query = foldText(form.elements.q.value.trim(), meta.charMap);
     const season = form.elements.season?.value;
     const matches = rows.filter((row) => (!season || row.season?.split(".")[0] === season) &&
-      (!query || foldText(Object.values(row).join(" "), meta.charMap).includes(query)));
+      (!query || nativeQuestSearchText(row, meta.charMap).includes(query)));
     const expiry = legacy && rows.reduce((first, row) => row.distribution_end &&
       (!first || row.distribution_end < first) ? row.distribution_end : first, "");
     const timing = legacy ? ` · ${sourceLabel} ${formatDate(sourceTime)}${expiry ? ` · 最早到期 ${formatDate(expiry)}` : ""}` : "";
@@ -373,7 +383,7 @@ export async function renderQuestsView(root, meta, serverKey, query) {
   if (!root.isConnected) return;
   const { typeLabels, groupLabels, areaLabels, quests } = data;
   const types = { native: NATIVE_TABS[serverKey], ...typeLabels, all: "全部" };
-  const entries = quests.map((quest) => ({ quest, hay: questSearchText(meta, craft, quest) }));
+  const entries = quests.map((quest) => ({ quest, hay: questSearchText(meta, craft, quest, equipment) }));
   const keyOf = ({ quest }) => `${quest.type}:${quest.group}:${quest.id}`;
   const questById = new Map();
   for (const quest of quests) {
@@ -425,8 +435,7 @@ export async function renderQuestsView(root, meta, serverKey, query) {
   }
 
   function rewardHtml(reward) {
-    const gear = reward.id && equipment.byId.get(reward.id);
-    const label = gear ? equipmentDisplay(meta, gear, reward.id).label : rewardName(meta, craft, reward);
+    const { gear, label } = rewardDisplay(meta, craft, equipment, reward);
     const href = gear ? equipmentHash(serverKey, gear, reward.id)
       : reward.id ? buildHash(`/s/${serverKey}/materials`, { q: label, open: reward.id }) : "";
     const content = `${esc(label)}${reward.amount != null ? ` <b>×${esc(reward.amount)}</b>` : ""}`;

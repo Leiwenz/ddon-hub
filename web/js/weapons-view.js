@@ -227,6 +227,7 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
           return `<li><div class="chipRow" style="margin:0">${matChips || "无材料"}${metaParts ? `<small style="margin-left:6px">${esc(metaParts)}</small>` : ""}</div></li>`;
         }).join("")}</ul>`
       : "";
+    const requestedUpgrade = item.tiers.some((tier) => tier.id === requestedId) && upgrades.has(requestedId);
     const recipe = (text, id, tab) => id
       ? `<a class="chip" href="${esc(buildHash(`/s/${serverKey}/craft`, { open: id, tab }))}">${text}</a>` : "";
     const showLegacy = serverKey === "legacy" && item.tiers.some((tier) => tier.legacy);
@@ -264,7 +265,7 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
       ${!groups && !craftHtml ? '<p class="cardSub">本服未收录商店、兑换、掉落、采集或制作来源。</p>' : ""}
       <div class="chipRow">
         ${recipe(serverKey === "rising" ? "制作 · Revival 参考" : "制作配方", madeId, "craft")}
-        ${recipe(serverKey === "revival" ? "强化配方" : "强化 · Revival 参考", upgradeId, "gradeup")}
+        ${recipe(serverKey === "revival" ? "强化配方" : "强化 · Revival 参考", requestedUpgrade ? requestedId : upgradeId, "gradeup")}
       </div>
     </div>`;
   }
@@ -282,12 +283,11 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
       if (item.craftOnly) tagNames.push("Revival 专属");
       const jobs = item.jobs.length === Object.keys(jobLabels).length ? "全职业" : item.jobs.map((job) => jobLabels[job]).join(" / ");
       if (item.craftOnly) {
-        const rc = (craftByProduct.get(item.id) || [])[0];
         return `<td><div class="iconLabel"><span>
             <button type="button" class="catalogueToggle" data-catalogue-toggle aria-expanded="${open}">${esc(names.label)}</button>
             ${names.sub ? `<small>${esc(names.sub)}</small>` : ""}</span></div></td>
           <td><b>${esc(catLabels[item.cat])}</b><small>${esc(jobs || "职业未注明")}</small>${jobBadges(item)}</td>
-          <td><span class="tag">${item.isVoid ? "遗物成长" : "自定义"}</span></td><td>Lv.${esc(rc?.r ?? 1)}</td>
+          <td><span class="tag">${item.isVoid ? "遗物成长" : "自定义"}</span></td><td><span title="未收录装备需求等级">—</span></td>
           <td><div>—</div><div>—</div></td>
           <td>${item.isVoid ? "遗物菜单" : "—"}</td>
           <td><div class="chipRow">${tagNames.map((label) => `<span class="tag">${label}</span>`).join("") || "—"}</div></td>`;

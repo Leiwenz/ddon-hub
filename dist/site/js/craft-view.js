@@ -25,6 +25,7 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
     cat: "all",
     q: query.get("q") || "",
     open: query.get("open") || "",
+    recipe: Number(query.get("recipe")) || 0,
     limit: 260,
   };
 
@@ -71,9 +72,15 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
   const input = root.querySelector("#crQuery");
   input.value = state.q || state.open;
 
+  const itemSearchParts = (id) => {
+    const { label, jaLabel, en } = getItem(id);
+    return [id, label, jaLabel, en];
+  };
+
   function clearRecipeTarget() {
     if (state.open) input.value = state.q;
     state.open = "";
+    state.recipe = 0;
   }
 
   function renderCategories(list) {
@@ -116,15 +123,17 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
 
     const q = foldText(state.q.trim(), meta.charMap);
     const filtered = [];
+    let recipeNumber = 0;
     for (const r of list) {
+      if (state.open) {
+        if (state.tab === "craft" ? String(r.id) !== state.open : String(r.f) !== state.open && String(r.t) !== state.open) continue;
+        // The material detail numbers alternate recipes in source order for each product.
+        if (state.tab === "craft" && state.recipe > 0 && ++recipeNumber !== state.recipe) continue;
+      }
       if (state.cat !== "all" && String(r.c) !== state.cat) continue;
-      if (state.open && (state.tab === "craft" ? r.id !== state.open : r.f !== state.open && r.t !== state.open)) continue;
       if (q) {
-        const parts =
-          state.tab === "craft"
-            ? [r.id, getItem(r.id).label, getItem(r.id).jaLabel, getItem(r.id).en]
-            : [r.f, r.t, getItem(r.f).label, getItem(r.t).label, getItem(r.t).jaLabel, getItem(r.t).en];
-        for (const [mid] of r.m || []) parts.push(getItem(mid).label);
+        const parts = state.tab === "craft" ? itemSearchParts(r.id) : [...itemSearchParts(r.f), ...itemSearchParts(r.t)];
+        for (const [mid] of r.m || []) parts.push(...itemSearchParts(mid));
         if (!foldText(parts.join(" "), meta.charMap).includes(q)) continue;
       }
       filtered.push(r);
@@ -209,6 +218,7 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
 
   input.addEventListener("input", (ev) => {
     state.open = "";
+    state.recipe = 0;
     state.q = ev.target.value;
     state.limit = 260;
     renderTable();

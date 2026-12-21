@@ -280,8 +280,9 @@ function normalizeCustomGear(raw, isWeapon = true) {
 }
 
 function packCustomGear(c) {
-  const out = { n: c.name, q: c.q, cr: c.crest };
-  for (const k of ["ir", "lv", "w", "atk", "matk", "def", "mdef", "blow", "ko", "crit", "end", "hp", "st"]) {
+  // Missing IR and weight use nonzero defaults, so explicit zeroes must be stored.
+  const out = { n: c.name, q: c.q, cr: c.crest, ir: c.ir, w: c.w };
+  for (const k of ["lv", "atk", "matk", "def", "mdef", "blow", "ko", "crit", "end", "hp", "st"]) {
     if (c[k]) out[k] = c[k];
   }
   if (c.phys) out.ph = c.phys;
@@ -295,21 +296,45 @@ function starText(q) {
   return starLabel(q);
 }
 
+function readSavedBuilds() {
+  const raw = localStorage.getItem(STORAGE_KEY);
+  const list = raw === null ? [] : JSON.parse(raw);
+  if (!Array.isArray(list)) throw new Error("Invalid saved builds");
+  return list.filter((b) => b && typeof b.name === "string" && b.name && b.data);
+}
+
 function loadSavedBuilds() {
   try {
-    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
-    return Array.isArray(parsed) ? parsed.filter((b) => b && typeof b === "object" && b.name && b.data) : [];
+    return readSavedBuilds();
   } catch {
     return [];
   }
 }
 
-function saveSavedBuilds(list) {
-  try {
+// Compare the record the user chose with the latest version, not the position
+// in a previously rendered list. In secure contexts, serialize writers across tabs.
+function sameSavedBuild(a, b) {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+export async function writeSavedBuild(expected, replacement) {
+  const update = () => {
+    const list = readSavedBuilds();
+    const name = expected?.name ?? replacement?.name;
+    if (!name) return "stale";
+    const index = list.findIndex((b) => b.name === name);
+    if (!sameSavedBuild(list[index], expected)) return "stale";
+    if (replacement && replacement.name !== name && list.some((b) => b.name === replacement.name)) {
+      return "duplicate";
+    }
+    if (!replacement) list.splice(index, 1);
+    else if (index >= 0) list[index] = replacement;
+    else list.unshift(replacement);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
-  } catch {
-    // ignore storage quota errors
-  }
+    return "ok";
+  };
+  const locks = globalThis.navigator?.locks;
+  return locks?.request ? locks.request(STORAGE_KEY, update) : update();
 }
 
 function loadPublishedMap() {
@@ -383,7 +408,7 @@ function normalizeEmblem(raw, legacyNote = "") {
   return out;
 }
 
-function encodeBuild(state) {
+export function encodeBuild(state) {
   const packedSkills = Array.from({ length: 8 }, (_, i) => String(state.skills[i] || ""));
   while (packedSkills.length && !packedSkills[packedSkills.length - 1]) packedSkills.pop();
   const compact = {
@@ -440,7 +465,7 @@ function encodeBuild(state) {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-function decodeBuild(raw) {
+export function decodeBuild(raw) {
   if (!raw) return null;
   try {
     const pad = raw.length % 4 === 0 ? "" : "=".repeat(4 - (raw.length % 4));
@@ -541,7 +566,7 @@ function b64UrlToBytes(str) {
   return Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
 }
 
-function packBuildV2(state) {
+export function packBuildV2(state) {
   const jobIdx = Math.max(0, JOB_ORDER.indexOf(state.job));
   const costCap = Number.isFinite(Number(state.costCap)) ? Math.max(20, Math.min(99, Math.round(Number(state.costCap)))) : 63;
   const name = state.name?.trim() ? state.name.trim().slice(0, 40) : "";
@@ -571,11 +596,10 @@ function packBuildV2(state) {
     let entry;
     if (isCustom) {
       const c = normalizeCustomGear(v.custom, def.key === "main" || def.key === "sub");
-      const customTuple = trimArrayEnd([
-        c.name, c.q, c.crest, c.ir, c.lv, c.w,
+      const customTuple = [c.name, c.q, c.crest, c.ir, c.lv, c.w, ...trimArrayEnd([
         c.atk, c.matk, c.def, c.mdef, c.blow, c.ko, c.crit, c.end, c.hp, c.st,
         c.phys, c.ele, c.iconId,
-      ]);
+      ])];
       entry = [slotIdx, "~", customTuple];
     } else {
       const idVal = numOrStr(v.id);
@@ -612,7 +636,7 @@ function packBuildV2(state) {
   return out;
 }
 
-function unpackBuildV2(arr) {
+export function unpackBuildV2(arr) {
   if (!Array.isArray(arr) || arr[0] !== 2) return null;
   const job = JOB_ORDER[Number(arr[1])] || "high_scepter";
   const costCap = Number.isFinite(Number(arr[2])) ? Math.max(20, Math.min(99, Number(arr[2]))) : 63;
@@ -900,7 +924,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   if (typeof state.name !== "string") state.name = "";
   let mainTab = "equip"; // "equip" | "resist" | "skills" | "sources" | "gallery"
   let selectedSlot = "main";
-  let savedBuilds = loadSavedBuilds();
+  let activeLocalBuild = null;
   let publishedMap = loadPublishedMap();
   let activeModal = null;
   const jobDrafts = new Map();
@@ -913,6 +937,43 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   let galleryQuery = "";
   let gallerySort = "time"; // "time" | "ir"
   let galleryMineOnly = false;
+
+  function savedOptions(list) {
+    return '<option value="">读取本地方案 (' + list.length + ')…</option>' + list.map((b) =>
+      `<option value="${esc(b.name)}" ${b.name === activeLocalBuild?.name && sameSavedBuild(b, activeLocalBuild) ? "selected" : ""}>${esc(b.name)} (${esc(jobLabels[b.data.job] || b.data.job)})</option>`
+    ).join("");
+  }
+
+  function refreshSavedBuildControls() {
+    const select = root.querySelector("#bLoadSel");
+    const deleteButton = root.querySelector("#bDelSavedBtn");
+    if (!select || !deleteButton) return;
+    const list = loadSavedBuilds();
+    select.innerHTML = savedOptions(list);
+    deleteButton.hidden = !list.length;
+  }
+
+  function showStorageError(action, error) {
+    const reason = error?.name === "QuotaExceededError" ? "浏览器本地存储空间不足" : "无法读写浏览器本地存储";
+    toast(`${action}方案失败：${reason}，当前配装仍保留`, true);
+  }
+
+  async function persistSavedBuild(action, expected, replacement) {
+    try {
+      const status = await writeSavedBuild(expected, replacement);
+      if (status === "ok") return true;
+      if (!root.isConnected) return false;
+      if (status === "duplicate") {
+        toast(`已存在同名方案「${replacement.name}」，请换一个名字`, true);
+      } else {
+        toast(`无法${action}：方案已在另一标签页改动，请重新读取或另存为新方案`, true);
+      }
+    } catch (error) {
+      if (root.isConnected) showStorageError(action, error);
+    }
+    refreshSavedBuildControls();
+    return false;
+  }
 
   const pubKey = (srv, id) => `${srv}:${id}`;
   const getPublishedToken = (srv, id) => publishedMap[pubKey(srv, id)]?.editToken || "";
@@ -3596,9 +3657,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
 
     const equippedSkills = state.skills.slice(0, 8).filter(Boolean).length;
     const sourceItemCount = totals.usedGearList.length + totals.usedCrestCounts.size;
-    const savedOptionsHtml = savedBuilds.length
-      ? savedBuilds.map((b, i) => `<option value="${i}" ${state.name && b.name === state.name ? "selected" : ""}>${esc(b.name)} (${esc(jobLabels[b.data.job] || b.data.job)})</option>`).join("")
-      : `<option value="">暂无已保存方案</option>`;
+    const savedBuilds = loadSavedBuilds();
 
     root.innerHTML = `
       <div class="wrap">
@@ -3610,11 +3669,10 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
           <button type="button" id="bPublishBtn">☁️ 发布到广场</button>
           <button type="button" id="bSaveBtn">💾 保存方案</button>
           <select id="bLoadSel" style="padding:4px 8px;font-size:12px;max-width:210px">
-            <option value="">读取本地方案 (${savedBuilds.length})…</option>
-            ${savedOptionsHtml}
+            ${savedOptions(savedBuilds)}
           </select>
           <button type="button" id="bRenameBtn" style="padding:4px 8px;font-size:12px" title="修改当前方案名称">✏️ 改名</button>
-          ${savedBuilds.length ? `<button type="button" id="bDelSavedBtn" style="padding:4px 8px;font-size:12px">删方案</button>` : ""}
+          <button type="button" id="bDelSavedBtn" style="padding:4px 8px;font-size:12px" ${savedBuilds.length ? "" : "hidden"}>删方案</button>
           <button type="button" id="bResetBtn" style="padding:4px 9px;font-size:12px">清空</button>
         </div>
 
@@ -3726,30 +3784,27 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         btn.disabled = false;
       }
     });
-    function renameCurrentBuild() {
+    async function renameCurrentBuild() {
       const prevName = state.name || "";
       const defName = prevName || `${jobLabels[state.job] || state.job} IR${totals.avgIr || 0}`;
       const raw = window.prompt("修改当前方案名称：", defName);
       if (raw === null) return;
       const nextName = raw.trim().slice(0, 40);
-      if (!nextName) return;
-      const savedIdx = prevName ? savedBuilds.findIndex((b) => b.name === prevName) : -1;
-      if (savedIdx >= 0) {
-        const conflictIdx = savedBuilds.findIndex((b, i) => i !== savedIdx && b.name === nextName);
-        if (conflictIdx >= 0) {
-          toast(`已存在同名方案「${nextName}」，请换一个名字`, true);
-          return;
-        }
-        savedBuilds[savedIdx] = {
-          ...savedBuilds[savedIdx],
+      if (!nextName || nextName === prevName) return;
+      if (activeLocalBuild && activeLocalBuild.name === prevName) {
+        const current = activeLocalBuild;
+        const renamed = {
+          ...current,
           name: nextName,
           updatedAt: Date.now(),
-          data: { ...(savedBuilds[savedIdx].data || {}), name: nextName },
+          data: { ...current.data, name: nextName },
         };
-        saveSavedBuilds(savedBuilds);
+        if (!await persistSavedBuild("重命名", current, renamed) || !root.isConnected) return;
+        activeLocalBuild = renamed;
         state.name = nextName;
         toast(`已重命名为「${nextName}」`);
       } else {
+        activeLocalBuild = null;
         state.name = nextName;
         toast(`已设置方案名「${nextName}」（点击「保存方案」即可存至本地）`);
       }
@@ -3757,44 +3812,77 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     }
 
     root.querySelector("#bRenameBtn")?.addEventListener("click", renameCurrentBuild);
-    root.querySelector("#bSaveBtn")?.addEventListener("click", () => {
+    root.querySelector("#bSaveBtn")?.addEventListener("click", async () => {
+      let list;
+      try {
+        list = readSavedBuilds();
+      } catch (error) {
+        showStorageError("保存", error);
+        return;
+      }
       const defName = state.name || `${jobLabels[state.job] || state.job} IR${totals.avgIr || 0}`;
       const name = window.prompt("给当前配装方案起个名字：", defName);
       if (!name || !name.trim()) return;
       const trimmed = name.trim().slice(0, 40);
+      const current = activeLocalBuild?.name === trimmed ? activeLocalBuild : list.find((b) => b.name === trimmed);
+      if (current && current !== activeLocalBuild && !window.confirm(`用当前配装覆盖「${trimmed}」？`)) return;
+      const snap = decodeBuild(encodeBuild({ ...state, name: trimmed }));
+      const entry = { name: trimmed, updatedAt: Date.now(), data: snap };
+      if (!await persistSavedBuild("保存", current, entry) || !root.isConnected) return;
+      activeLocalBuild = entry;
       state.name = trimmed;
-      const snap = decodeBuild(encodeBuild(state));
-      const idx = savedBuilds.findIndex((b) => b.name === trimmed);
-      if (idx >= 0) savedBuilds[idx] = { name: trimmed, updatedAt: Date.now(), data: snap };
-      else savedBuilds.unshift({ name: trimmed, updatedAt: Date.now(), data: snap });
-      saveSavedBuilds(savedBuilds);
       toast(`已保存方案「${trimmed}」`);
       render();
     });
     root.querySelector("#bLoadSel")?.addEventListener("change", (ev) => {
-      const idx = Number(ev.target.value);
-      if (!Number.isInteger(idx) || !savedBuilds[idx]) return;
-      const loaded = decodeBuild(encodeBuild(savedBuilds[idx].data));
+      const name = ev.target.value;
+      if (!name) return;
+      let entry;
+      try {
+        entry = readSavedBuilds().find((b) => b.name === name);
+      } catch (error) {
+        showStorageError("读取", error);
+        return;
+      }
+      if (!entry) {
+        toast(`方案「${name}」已不存在，请重新选择`, true);
+        refreshSavedBuildControls();
+        return;
+      }
+      const loaded = decodeBuild(encodeBuild(entry.data));
       if (!loaded) return;
       Object.assign(state, loaded);
-      state.name = savedBuilds[idx].name;
+      state.name = entry.name;
+      activeLocalBuild = entry;
       activePublished = null;
       jobDrafts.clear();
-      toast(`已读取方案「${savedBuilds[idx].name}」`);
+      toast(`已读取方案「${entry.name}」`);
       render();
     });
-    root.querySelector("#bDelSavedBtn")?.addEventListener("click", () => {
-      const sel = root.querySelector("#bLoadSel");
-      const curIdx = state.name ? savedBuilds.findIndex((b) => b.name === state.name) : -1;
-      const names = savedBuilds.map((b, i) => `${i + 1}. ${b.name}${i === curIdx ? "（当前）" : ""}`).join("\n");
-      const raw = window.prompt(`输入要删除的方案编号（1~${savedBuilds.length}）：\n${names}`, curIdx >= 0 ? String(curIdx + 1) : "");
+    root.querySelector("#bDelSavedBtn")?.addEventListener("click", async () => {
+      let list;
+      try {
+        list = readSavedBuilds();
+      } catch (error) {
+        showStorageError("删除", error);
+        return;
+      }
+      if (!list.length) {
+        refreshSavedBuildControls();
+        return;
+      }
+      const curIdx = activeLocalBuild ? list.findIndex((b) => b.name === activeLocalBuild.name) : -1;
+      const names = list.map((b, i) => `${i + 1}. ${b.name}${i === curIdx ? "（当前）" : ""}`).join("\n");
+      const raw = window.prompt(`输入要删除的方案编号（1~${list.length}）：\n${names}`, curIdx >= 0 ? String(curIdx + 1) : "");
       const idx = Number(raw) - 1;
-      if (!Number.isInteger(idx) || !savedBuilds[idx]) return;
-      const [removed] = savedBuilds.splice(idx, 1);
-      if (state.name === removed.name) state.name = "";
-      saveSavedBuilds(savedBuilds);
+      if (!Number.isInteger(idx) || !list[idx]) return;
+      const removed = list[idx];
+      if (!await persistSavedBuild("删除", removed, null) || !root.isConnected) return;
+      if (activeLocalBuild?.name === removed.name) {
+        activeLocalBuild = null;
+        if (state.name === removed.name) state.name = "";
+      }
       toast(`已删除方案「${removed.name}」`);
-      if (sel) sel.value = "";
       render();
     });
     root.querySelector("#bResetBtn")?.addEventListener("click", () => {
@@ -3803,6 +3891,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       state.abilities = [];
       state.emblem = emptyEmblemState();
       state.name = "";
+      activeLocalBuild = null;
       jobDrafts.delete(state.job);
       toast("已清空当前配装");
       render();
@@ -4074,4 +4163,15 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   }
 
   render();
+
+  const onStorage = (ev) => {
+    if (ev.key === STORAGE_KEY || ev.key === null) refreshSavedBuildControls();
+  };
+  window.addEventListener("storage", onStorage);
+  const routeObserver = new MutationObserver(() => {
+    if (root.isConnected) return;
+    window.removeEventListener("storage", onStorage);
+    routeObserver.disconnect();
+  });
+  if (root.parentNode) routeObserver.observe(root.parentNode, { childList: true });
 }

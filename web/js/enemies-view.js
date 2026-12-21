@@ -41,6 +41,10 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
     state.variant = hasVariants ? "all" : Object.keys(variants)[0] || "normal";
   }
 
+  const mapHref = () => buildHash("/s/" + serverKey + "/map", {
+    variant: state.variant === "all" ? "" : state.variant,
+  });
+
   // Build per-monster index grouped strictly by (variant, stageId, exactLv, dropTableContent)
   function buildEnemyIndex() {
     const fallback = { label: "普通", spots: pack.server?.spots || [], drops: pack.server?.drops || {} };
@@ -70,7 +74,6 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
         const mid = sp[0];
         const sid = String(sp[1]);
         const lv = Number(sp[2] || 0);
-        const repop = Number(sp[4] || 1);
         const tids = (sp[6] || []).map(String).filter((tid) => drops[tid]);
         const dropSig = tids.map(getTableSig).sort().join(";");
 
@@ -80,7 +83,6 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
           entry = {
             id: mid,
             disp,
-            lvs: new Set(),
             stages: new Set(),
             spotCount: 0,
             groups: new Map(), // "vkey|sid|lv|dropSig" -> group
@@ -90,7 +92,6 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
         }
         entry.spotCount += 1;
         entry.stages.add(sid);
-        if (lv > 0) entry.lvs.add(lv);
 
         const gkey = `${vkey}|${sid}|${lv}|${dropSig}`;
         let grp = entry.groups.get(gkey);
@@ -100,14 +101,14 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
             vlabel,
             sid,
             lv,
-            count: 0,
+            spotCount: 0,
             tids: new Set(),
             itemIds: new Set(),
             tables: new Map(),
           };
           entry.groups.set(gkey, grp);
         }
-        grp.count += repop > 0 ? repop : 1;
+        grp.spotCount += 1;
         for (const tid of tids) {
           const table = drops[tid];
           if (!table) continue;
@@ -126,7 +127,6 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
 
     const list = [];
     for (const e of byMon.values()) {
-      const lvArr = [...e.lvs].sort((a, b) => a - b);
       const dropLabels = [];
       for (const iid of e.dropIds) {
         const it = itemDisplay(meta, craft, iid);
@@ -142,7 +142,7 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
           (variantRank.get(a.vkey) ?? 99) - (variantRank.get(b.vkey) ?? 99) ||
           a.lv - b.lv ||
           String(a.sid).localeCompare(String(b.sid)) ||
-          b.count - a.count
+          b.spotCount - a.spotCount
       );
       // Mark groups that share (vkey, sid, lv) with another distinct drop table.
       const baseCounts = new Map();
@@ -164,7 +164,6 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
       }
       list.push({
         ...e,
-        lvArr,
         groupsList,
         searchText: foldText(
           `${e.id} ${e.disp.zh} ${e.disp.ja} ${e.disp.en} ${dropLabels.join(" ")} ${stLabels.join(" ")}`,
@@ -184,7 +183,7 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
         <div style="font-size:17px;font-weight:700">${esc(srvInfo.label)} · 敌人图鉴</div>
         <span class="tag accent">按精确等级 & 频道区分 · 点地点直跳互动地图</span>
         <span class="spacer"></span>
-        <a class="mapBtn" href="${esc(buildHash(`/s/${serverKey}/map`, { variant: state.variant === "all" ? "" : state.variant }))}">🗺️ 打开本服互动地图</a>
+        <a class="mapBtn" id="enMapLink" href="${esc(mapHref())}">🗺️ 打开本服互动地图</a>
       </div>
 
       ${
@@ -235,6 +234,7 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
   const metaEl = root.querySelector("#enMeta");
   const moreEl = root.querySelector("#enMoreRow");
   const itemFilterHost = root.querySelector("#enItemFilterHost");
+  const mapLink = root.querySelector("#enMapLink");
 
   function renderItemFilterBar() {
     if (!state.item) {
@@ -260,21 +260,22 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
     const minLv = state.lvMin !== "" ? Number(state.lvMin) : null;
     const maxLv = state.lvMax !== "" ? Number(state.lvMax) : null;
 
-    const filtered = index.filter((e) => {
-      if (state.deepLink && e.id === deepLinkOpen) return true;
-      if (state.item && !e.dropIds.has(state.item)) return false;
-      if (q && !e.searchText.includes(q)) return false;
-      if (minLv !== null || maxLv !== null) {
-        const hitLv = e.lvArr.some(
-          (lv) => (minLv === null || lv >= minLv) && (maxLv === null || lv <= maxLv)
-        );
-        if (!hitLv) return false;
-      }
-      return true;
-    });
-    if (state.deepLink && deepLinkOpen) {
-      const target = filtered.findIndex((entry) => entry.id === deepLinkOpen);
-      if (target > 0) filtered.unshift(...filtered.splice(target, 1));
+    const hasLevelFilter = minLv !== null || maxLv !== null;
+    const hasGroupFilter = hasLevelFilter || Boolean(state.item);
+    const matchesGroup = (g) =>
+      (!state.item || g.itemIds.has(state.item)) &&
+      (!hasLevelFilter || (g.lv > 0 && (minLv === null || g.lv >= minLv) && (maxLv === null || g.lv <= maxLv)));
+
+    const filtered = [];
+    for (const e of index) {
+      const linked = state.deepLink && e.id === deepLinkOpen;
+      if (!linked && q && !e.searchText.includes(q)) continue;
+      if (state.item && !e.dropIds.has(state.item)) continue;
+      const matchedGroups = hasGroupFilter ? e.groupsList.filter(matchesGroup) : e.groupsList;
+      if (!matchedGroups.length) continue;
+      const row = { e, matchedGroups };
+      if (linked) filtered.unshift(row);
+      else filtered.push(row);
     }
 
     const shown = filtered.slice(0, state.limit);
@@ -287,20 +288,14 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
     }
 
     let html = "";
-    for (const e of shown) {
+    for (const { e, matchedGroups } of shown) {
       const open = state.open === e.id;
-      const matchedGroups = e.groupsList.filter(
-        (g) =>
-          (minLv === null || g.lv >= minLv) &&
-          (maxLv === null || g.lv <= maxLv) &&
-          (!state.item || g.itemIds.has(state.item))
-      );
       const levels = [...new Set(matchedGroups.map((g) => g.lv).filter((lv) => lv > 0))].sort((a, b) => a - b);
       const lvChips = levels.length <= 5
         ? levels.map((lv) => `Lv${lv}`).join(", ")
         : `Lv${levels[0]}～Lv${levels.at(-1)} (${levels.length}个等级)`;
-      const stageCount = state.item ? new Set(matchedGroups.map((g) => g.sid)).size : e.stages.size;
-      const spotTotal = state.item ? matchedGroups.reduce((s, g) => s + g.count, 0) : e.spotCount;
+      const stageCount = hasGroupFilter ? new Set(matchedGroups.map((g) => g.sid)).size : e.stages.size;
+      const spotTotal = hasGroupFilter ? matchedGroups.reduce((s, g) => s + g.spotCount, 0) : e.spotCount;
       html += `
         <tr class="${open ? "on" : ""}" data-enemy-row="${esc(e.id)}">
           <td><b>${esc(e.disp.label)}</b></td>
@@ -332,7 +327,7 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
             }
             const dropChips = dropEntries.map(({ iid, it, isTarget }) => {
               const info = itemDisplay(meta, craft, iid);
-              const qty = it[1] !== it[2] ? ` ×${it[1]}-${it[2]}` : "";
+              const qty = it[1] !== it[2] ? ` ×${it[1]}-${it[2]}` : it[2] > 1 ? ` ×${it[2]}` : "";
               const matHref = buildHash(`/s/${serverKey}/materials`, {
                 q: info.label,
                 open: iid,
@@ -361,7 +356,7 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
                     <span class="tag accent">Lv${g.lv}</span>
                     ${hasVariants ? `<span class="tag">${esc(g.vlabel)}</span>` : ""}
                     ${g.hasSiblingDropTables ? `<span class="tag warn">掉落表 ${g.dropGroupNo}/${g.dropGroupTotal}</span>` : ""}
-                    <span class="tag">${g.count} 处刷点</span>
+                    <span class="tag">${g.spotCount} 处刷点</span>
                   </div>
                 </div>
                 <div class="chipRow" style="margin-top:0">${dropChips.length ? dropChips.join("") : `<span class="cardSub">无掉落</span>`}</div>
@@ -408,6 +403,7 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
     if (!btn) return;
     state.deepLink = false;
     state.variant = btn.getAttribute("data-var");
+    mapLink.href = mapHref();
     root.querySelectorAll("#enVariants .pill").forEach((b) => {
       b.classList.toggle("on", b.getAttribute("data-var") === state.variant);
     });

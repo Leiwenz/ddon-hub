@@ -34,6 +34,76 @@ function parsePct(value) {
   return m ? Number(m[0]) : -Infinity;
 }
 
+const DETAIL_STATS = [
+  ["dps", "スキル倍率DPS", "%"], ["mult", "合計スキル倍率", "%"], ["cast", "技時間", "s"],
+];
+
+function pickDetail(candidates, row, requireStats = false) {
+  if (candidates.length === 1 && !requireStats) return candidates[0];
+  let best;
+  let bestScore = 1;
+  for (const detail of candidates) {
+    const score = DETAIL_STATS.filter(([field, label, unit]) => {
+      const text = (detail.cells?.find((cell) => cell.label === label)?.value || "")
+        .normalize("NFKC").replace(/,/g, "").replace(/\.{2,}/g, " ");
+      const tokens = text.matchAll(new RegExp(`(?<![\\d.])(-?\\d+(?:\\.\\d+)?)\\s*${unit}`, "g"));
+      return [...tokens].some(([, value]) => Number(value) === parsePct(row[field]));
+    }).length;
+    if (score === bestScore) best = undefined;
+    if (score > bestScore) {
+      best = detail;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+const skillName = (name) => (name || "").normalize("NFKC").trim().replace(/\s*New$/, "").trim();
+const hasAnnotation = (name, base) => Boolean(base && name.startsWith(base) &&
+  /^(?:\([^()]+\)|[近中遠]距離|\s)+$/.test(name.slice(base.length).trim()));
+
+export function skillDetailFor(job, row) {
+  const details = job.details || [];
+  const exact = details.filter((detail) => detail.ja === row.ja);
+  if (exact.length) return pickDetail(exact, row);
+
+  const name = skillName(row.ja);
+  const sameName = details.filter((detail) => name && skillName(detail.ja) === name);
+  if (sameName.length) return pickDetail(sameName, row);
+
+  // A prefix is only a reference when followed by an annotation, not part of a different skill name.
+  // Keep special forms (技/剛) and combos distinct; don't prefer a coincidental Chinese name.
+  const annotated = details.filter((detail) => hasAnnotation(name, skillName(detail.ja)));
+  if (annotated.length) {
+    const longest = Math.max(...annotated.map((detail) => skillName(detail.ja).length));
+    return pickDetail(annotated.filter((detail) => skillName(detail.ja).length === longest), row);
+  }
+  // Some detailed tables omit +紅蓮 or split one skill into two subsections with the same
+  // translation. Only use those records when the stats distinguish one matching table.
+  return pickDetail(details.filter((detail) => {
+    const base = skillName(detail.ja);
+    return base && (name === `${base}+紅蓮` || (
+      row.zh && detail.zh === row.zh && hasAnnotation(base, name)
+    ));
+  }), row, true);
+}
+
+function skillRows(job) {
+  const counts = new Map();
+  const seen = new Map();
+  for (const row of job.summaryRows || []) counts.set(row.ja, (counts.get(row.ja) || 0) + 1);
+  return (job.summaryRows || []).map((row, id) => {
+    const legacyKey = `${job.noteJob || job.zh}::${row.ja}`;
+    if (counts.get(row.ja) === 1) return { row, id, legacyKey, noteKey: legacyKey };
+    // Actual duplicate measurements get separate keys. The signature is independent of
+    // translation, filtering and sorting; the ordinal only distinguishes identical source rows.
+    const signature = JSON.stringify([job.key, row.ja, row.mult, row.cast, row.dps, row.note]);
+    const ordinal = seen.get(signature) || 0;
+    seen.set(signature, ordinal + 1);
+    return { row, id, legacyKey, noteKey: `@row:${signature}:${ordinal}` };
+  });
+}
+
 export async function renderSkillsView(root, meta, serverKey, query, navigate) {
   const srvInfo = meta.servers?.[serverKey];
   if (!srvInfo) {
@@ -44,6 +114,7 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate) {
   const skillsData = await loadSkills();
   if (!root.isConnected) return;
   const jobs = skillsData.jobs || [];
+  const rowsByJob = new Map(jobs.map((job) => [job.key, skillRows(job)]));
   let notes = loadNotes();
 
   const requested = foldText(query.get("job"), meta.charMap);
@@ -54,7 +125,7 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate) {
     q: "",
     sortKey: "default",
     sortDir: -1,
-    selectedJa: null,
+    selectedId: null,
   };
 
   root.innerHTML = `
@@ -110,10 +181,13 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate) {
     return jobs.find((j) => j.key === state.job) || jobs[0];
   }
 
-  function noteFor(job, row) {
-    const key = `${job.noteJob || job.zh}::${row.ja}`;
-    if (Object.prototype.hasOwnProperty.call(notes, key)) return notes[key];
-    return row.zhNote || row.note || "";
+  function noteFor({ row, noteKey, legacyKey }) {
+    const original = row.zhNote || row.note || "";
+    if (Object.hasOwn(notes, noteKey)) {
+      // An empty per-row override clears an inherited note only for this row.
+      return noteKey !== legacyKey && notes[noteKey] === "" ? original : notes[noteKey];
+    }
+    return Object.hasOwn(notes, legacyKey) ? notes[legacyKey] : original;
   }
 
   function renderJobs() {
@@ -129,23 +203,23 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate) {
     const job = currentJobObj();
     if (!job) return;
     const q = foldText(state.q.trim(), meta.charMap);
-    let rows = (job.summaryRows || []).slice();
+    let rows = rowsByJob.get(job.key).slice();
     if (q) {
-      rows = rows.filter((r) => {
-        const n = noteFor(job, r);
-        return foldText(`${job.zh} ${job.ja} ${r.ja} ${r.zh} ${n}`, meta.charMap).includes(q);
+      rows = rows.filter((entry) => {
+        const { row } = entry;
+        return foldText(`${job.zh} ${job.ja} ${row.ja} ${row.zh} ${noteFor(entry)}`, meta.charMap).includes(q);
       });
     }
     if (state.sortKey !== "default") {
       rows.sort((a, b) => {
-        const av = parsePct(a[state.sortKey]);
-        const bv = parsePct(b[state.sortKey]);
+        const av = parsePct(a.row[state.sortKey]);
+        const bv = parsePct(b.row[state.sortKey]);
         return (av - bv) * state.sortDir;
       });
     }
 
     metaEl.textContent = `${job.zh} (${job.ja}) · 筛出 ${rows.length} / 共 ${job.summaryRows?.length || 0} 个技能（点击任意行展开详表，点击备注列可直接编辑保存）`;
-    const customCount = Object.keys(notes).length;
+    const customCount = Object.values(notes).filter(Boolean).length;
     noteStatsEl.textContent = `你的本地自定义备注：${customCount} 条（仅保存在当前浏览器 localStorage）`;
 
     if (rows.length === 0) {
@@ -154,23 +228,22 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate) {
     }
 
     let html = "";
-    for (const r of rows) {
-      const open = state.selectedJa === r.ja;
-      const nText = noteFor(job, r);
+    for (const entry of rows) {
+      const { row: r, id } = entry;
+      const open = state.selectedId === id;
+      const nText = noteFor(entry);
       html += `
-        <tr class="${open ? "on" : ""}" data-skill-ja="${esc(r.ja)}">
+        <tr class="${open ? "on" : ""}" data-skill-row="${id}" data-skill-ja="${esc(r.ja)}">
           <td>${esc(r.ja)}</td>
           <td><b>${esc(r.zh)}</b></td>
           <td class="num">${esc(r.mult || "—")}</td>
           <td class="num">${esc(r.cast || "—")}</td>
           <td class="num"><b>${esc(r.dps || "—")}</b></td>
-          <td data-edit-note="${esc(r.ja)}" title="点击编辑备注">${nText ? esc(nText) : `<span class="cardSub">点击添加…</span>`}</td>
+          <td data-edit-note="${id}" title="点击编辑备注">${nText ? esc(nText) : `<span class="cardSub">点击添加…</span>`}</td>
         </tr>
       `;
       if (open) {
-        const det = (job.details || []).find(
-          (d) => d.zh === r.zh || d.ja === r.ja || r.ja.startsWith(d.ja)
-        );
+        const det = skillDetailFor(job, r);
         const sections = [];
         if (det) {
           for (const group of [det.cells || [], det.attributes || [], det.detail || []]) {
@@ -188,6 +261,7 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate) {
                 <div class="detailHeadBar">
                   <b>${esc(r.zh)}</b> <span class="cardSub">${esc(r.ja)}</span>
                 </div>
+                ${det && det.ja !== r.ja ? `<div class="cardSub">关联详表：${esc(det.zh || det.ja)}（${esc(det.ja)}）</div>` : ""}
                 <div class="chipRow" style="margin-top:0">${sections.length ? sections.join("") : `<span class="cardSub">该技能暂无额外详表数据</span>`}</div>
               </div>
             </td>
@@ -202,7 +276,7 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate) {
     const btn = ev.target.closest("[data-job]");
     if (!btn) return;
     state.job = btn.getAttribute("data-job");
-    state.selectedJa = null;
+    state.selectedId = null;
     renderJobs();
     renderRows();
   });
@@ -231,32 +305,31 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate) {
   tbody.addEventListener("click", (ev) => {
     const noteCell = ev.target.closest("[data-edit-note]");
     if (noteCell) {
-      const ja = noteCell.getAttribute("data-edit-note");
       const job = currentJobObj();
-      const row = (job.summaryRows || []).find((x) => x.ja === ja);
-      if (!row) return;
-      const cur = noteFor(job, row);
-      const next = window.prompt(`修改「${row.zh}」备注（留空清除自定义备注）：`, cur);
+      const entry = rowsByJob.get(job?.key)?.[Number(noteCell.getAttribute("data-edit-note"))];
+      if (!entry) return;
+      const { row, noteKey, legacyKey } = entry;
+      const next = window.prompt(`修改「${row.zh}」备注（留空清除自定义备注）：`, noteFor(entry));
       if (next === null) return;
-      const key = `${job.noteJob || job.zh}::${ja}`;
-      if (next.trim() === "") delete notes[key];
-      else notes[key] = next.trim();
+      const value = next.trim();
+      if (value || (noteKey !== legacyKey && Object.hasOwn(notes, legacyKey))) notes[noteKey] = value;
+      else delete notes[noteKey];
       saveNotes(notes);
       toast("备注已保存");
       renderRows();
       return;
     }
-    const rowEl = ev.target.closest("tr[data-skill-ja]");
+    const rowEl = ev.target.closest("tr[data-skill-row]");
     if (rowEl) {
-      const ja = rowEl.getAttribute("data-skill-ja");
-      state.selectedJa = state.selectedJa === ja ? null : ja;
+      const id = Number(rowEl.getAttribute("data-skill-row"));
+      state.selectedId = state.selectedId === id ? null : id;
       renderAnchored(rowEl, renderRows);
       return;
     }
     const detail = ev.target.closest(".detailBox");
     if (detail) {
       const anchor = detail.closest("tr").previousElementSibling;
-      state.selectedJa = null;
+      state.selectedId = null;
       renderAnchored(anchor, renderRows);
     }
   });

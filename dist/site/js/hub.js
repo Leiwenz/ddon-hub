@@ -14,6 +14,7 @@ import {
   monsterDisplayName,
   stageDisplayName,
 } from "./store.js";
+import { isMapBlockAvailable } from "./map-view.js";
 import { questHash, questSearchText } from "./quests-view.js";
 
 const SERVER_ORDER = ["revival", "rising", "legacy"];
@@ -28,6 +29,7 @@ export async function renderHub(root, meta, serverKey, navigate) {
   const [pack, craft, mapMeta] = await Promise.all([loadServerPack(serverKey), loadCraft(), loadMapMeta()]);
   if (!root.isConnected) return;
   const stageToBlock = mapMeta.stageToBlock || {};
+  const hasServerMap = (sid) => isMapBlockAvailable(mapMeta.blocks?.[stageToBlock[sid]?.block], serverKey);
   const srcStats = pack.itemSources?.stats || {};
   const variants = srvInfo.variants ? Object.entries(srvInfo.variants) : [];
   const totalSpots = variants.length
@@ -43,7 +45,7 @@ export async function renderHub(root, meta, serverKey, navigate) {
     const byStage = new Map();
     for (const sp of vd?.spots || []) {
       const sid = String(sp[1]);
-      if (!stageToBlock[sid]) continue;
+      if (!hasServerMap(sid)) continue;
       const lv = Number(sp[2] || 0);
       let st = byStage.get(sid);
       if (!st) {
@@ -193,9 +195,9 @@ export async function renderHub(root, meta, serverKey, navigate) {
         ${channelGuides
           .map((g) => {
             const visible = g.stages.slice(0, g.maxVisible);
-            const rest = g.stages.slice(g.maxVisible, 40);
+            const rest = g.stages.slice(g.maxVisible);
             const extraHtml = rest.length
-              ? `<details class="dropMoreLocs" style="margin-top:4px"><summary>展开其余 ${g.stages.length - visible.length} 处副本/区域</summary><div class="chipRow">${rest.map((st) => renderGuideStageBtn(g.vkey, st)).join("")}</div></details>`
+              ? `<details class="dropMoreLocs" style="margin-top:4px"><summary>展开其余 ${rest.length} 处副本/区域</summary><div class="chipRow">${rest.map((st) => renderGuideStageBtn(g.vkey, st)).join("")}</div></details>`
               : "";
             return `
               <section class="channelGuideCard">
@@ -421,10 +423,12 @@ export async function renderHub(root, meta, serverKey, navigate) {
       hay: foldText(`${id} ${it.zh} ${it.ja} ${it.en} ${isVoid ? "遗物 relic" : ""}`, meta.charMap),
     });
   }
-  const placeIdx = Object.entries(meta.stages).map(([stage, { zh, ja, en }]) => ({
-    label: `📍 ${zh || ja || en || stage}`, href: buildHash(`/s/${serverKey}/map`, { stage }),
-    hay: foldText([stage, zh, ja, en].join(" "), meta.charMap),
-  }));
+  const placeIdx = Object.entries(meta.stages)
+    .filter(([stage]) => hasServerMap(stage))
+    .map(([stage, { zh, ja, en }]) => ({
+      label: `📍 ${zh || ja || en || stage}`, href: buildHash(`/s/${serverKey}/map`, { stage }),
+      hay: foldText([stage, zh, ja, en].join(" "), meta.charMap),
+    }));
   const jobIdx = Object.entries(meta.terms?.jobs || {}).map(([job, zh]) => ({
     label: `📖 ${zh}`, href: buildHash(`/s/${serverKey}/skills`, { job }),
     hay: foldText(`${zh} ${job.replace(/_/g, " ")}`, meta.charMap),
@@ -493,7 +497,7 @@ export async function renderHub(root, meta, serverKey, navigate) {
           customQuests,
           quests.quests.map((quest) => ({
             label: `📜 ${quest.nameZh || quest.name} · ${quest.groupLabel}`, href: questHash(serverKey, quest),
-            ids: new Set([quest.id]), hay: questSearchText(meta, craft, quest),
+            ids: new Set([quest.id]), hay: questSearchText(meta, craft, quest, equipment),
           })),
         ];
       }).catch((error) => {
