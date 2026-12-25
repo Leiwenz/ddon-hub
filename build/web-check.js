@@ -418,8 +418,10 @@ function main() {
   const jsDir = path.join(root, 'web', 'js')
   const modules = fs.readdirSync(jsDir).filter((name) => name.endsWith('.js')).sort()
   const builtModules = fs.readdirSync(path.join(site, 'js')).filter((name) => name.endsWith('.js')).sort()
-  assert(modules.length === 13 && ['app.js', 'weapons-view.js', 'armors-view.js', 'quests-view.js', 'builder-view.js'].every((name) =>
-    modules.includes(name)), 'Expected 13 frontend modules including builder-view.js')
+  for (const name of ['app', 'home', 'store', 'status', 'hub', 'map-view', 'enemies-view', 'materials-view',
+    'craft-view', 'skills-view', 'weapons-view', 'armors-view', 'quests-view', 'builder-view']) {
+    assert(modules.includes(name + '.js'), 'Missing frontend module: ' + name)
+  }
   assert.deepEqual(builtModules, modules, 'Missing or stale frontend modules')
   for (const name of builtModules) {
     const file = `js/${name}`
@@ -463,11 +465,13 @@ function main() {
   for (const prefix of [String.raw`images\/icons\/`, String.raw`images\/icon-job_`]) {
     assert(worker.includes(prefix), `Worker asset allowlist is missing ${prefix}`)
   }
-  checkSyntax(workerFile)
+  const workers = fs.readdirSync(path.join(root, 'worker'))
+    .filter((name) => /\.m?js$/.test(name)).map((name) => 'worker/' + name)
+  for (const file of workers) checkSyntax(path.join(root, file))
   const scan = [
     'scripts/sync-data.mjs', 'scripts/lib/sources.mjs', 'scripts/lib/catalogues.mjs', 'scripts/lib/translations.mjs',
     'build/make-web.js', 'build/web-check.js',
-    'worker/index.js', ...modules.map((name) => `web/js/${name}`),
+    ...workers, ...modules.map((name) => `web/js/${name}`),
   ]
   const coordinateOutput = /(?:\b[xy][ \t]*[:：]|\bXY\b|坐标|\b(?:coords?|toPx|toLatLng)\b|\.xy\b)/iu
   for (const file of scan) {

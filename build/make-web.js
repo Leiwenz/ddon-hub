@@ -119,7 +119,10 @@ function main() {
     throw new Error('Build output must resolve inside the project dist directory')
   }
   fs.rmSync(OUT_DIR, { recursive: true, force: true })
-  fs.cpSync(path.join(ROOT, 'web'), OUT_DIR, { recursive: true })
+  fs.cpSync(path.join(ROOT, 'web'), OUT_DIR, {
+    recursive: true,
+    filter: (file) => path.basename(file) !== 'package.json',
+  })
   fs.mkdirSync(dataDir, { recursive: true })
   fs.mkdirSync(path.join(OUT_DIR, 'assets'), { recursive: true })
   writePng('favicon')

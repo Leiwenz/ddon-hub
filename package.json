@@ -8,7 +8,8 @@
     "sync:news": "node build/fetch-news.js",
     "sync": "node scripts/sync-data.mjs && node build/fetch-news.js",
     "build": "node build/make-web.js",
-    "check": "node build/web-check.js",
+    "test": "node --test",
+    "check": "node build/web-check.js && npm test",
     "update": "npm run sync && npm run build && npm run check"
   }
 }

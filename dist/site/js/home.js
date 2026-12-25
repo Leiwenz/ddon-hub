@@ -1,3 +1,4 @@
+import { normalizeStatus, STATUS_URLS } from "./status.js";
 import { esc } from "./store.js";
 
 const SERVER_CARDS = [
@@ -5,8 +6,6 @@ const SERVER_CARDS = [
     id: "revival",
     label: "DDON Revival",
     subtitle: "live.ddon.org · 最大私服",
-    url: "/api/revival",
-    type: "proxy",
     links: (links) => [
       ["官网", links.revival],
       ["排行榜", links.revivalLeaderboard],
@@ -18,9 +17,6 @@ const SERVER_CARDS = [
     id: "rising",
     label: "DDO Rising",
     subtitle: "dogmarising.netlify.app · 新私服",
-    url: "/api/rising",
-    fallbackUrl: "https://dogmarising.netlify.app/.netlify/functions/status",
-    type: "single",
     links: (links) => [
       ["官网", links.rising],
       ["Live News", links.risingNews],
@@ -33,9 +29,6 @@ const SERVER_CARDS = [
     id: "legacy",
     label: "LegacyDDON",
     subtitle: "legacyddon.com · 现代化重制",
-    url: "/api/legacy",
-    fallbackUrl: "https://legacyddon.com/rpc/status",
-    type: "worlds",
     links: (links) => [
       ["官网", links.legacy],
       ["公告", links.legacyNews],
@@ -47,67 +40,33 @@ const SERVER_CARDS = [
   },
 ];
 
-function legacyRows(payload) {
-  if (!Array.isArray(payload)) return [];
-  return payload.filter((r) => Number.isFinite(onlineCount(r?.LoginNum))).map((r) => ({
-    name: String(r.Name || "World"),
-    brief: String(r.Brief || "").trim(),
-    players: onlineCount(r.LoginNum),
-    capacity: Number(r.MaxLoginNum) || 0,
-    traffic: String(r.TrafficName || "").trim(),
-    address: String(r.Addr || ""),
-    port: Number(r.Port) || 0,
-  }));
-}
-
-function onlineCount(raw) {
-  const count = typeof raw === "number" || (typeof raw === "string" && raw.trim()) ? Number(raw) : NaN;
-  return count >= 0 && Number.isFinite(count) ? count : NaN;
-}
-
 async function fetchStatus(card) {
-  const fetchOne = async (u) => {
-    const res = await fetch(u, { cache: "no-store" });
+  async function fetchOne(url, proxy) {
+    const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(10000) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.json();
-  };
-  let payload;
+    return normalizeStatus(card.id, await res.json(), proxy);
+  }
+  let status;
   try {
-    payload = await fetchOne(card.url);
+    status = await fetchOne(`/api/${card.id}`, true);
   } catch (err) {
-    if (!card.fallbackUrl) throw err;
-    payload = await fetchOne(card.fallbackUrl);
+    // Revival disallows direct browser requests.
+    if (card.id === "revival") throw err;
+    status = await fetchOne(STATUS_URLS[card.id], false);
   }
 
-  if (card.type === "proxy") {
-    if (!payload || payload.ok !== true) throw new Error(payload?.error || "代理返回失败");
-    const online = onlineCount(payload.online);
-    if (!Number.isFinite(online)) throw new Error("缺少有效 online 字段");
-    return {
-      online,
-      chips: (payload.channels || []).map((c) => `CH${c.channel} <b>${c.players}</b>`),
-      note: "",
-    };
+  const { online, channels, worlds, updated } = status;
+  if (channels) {
+    return { online, chips: channels.map(c => `CH${c.channel} <b>${c.players}</b>`) };
   }
-  if (card.type === "worlds") {
-    const rows =
-      payload?.ok === true && Array.isArray(payload.worlds) ? payload.worlds : legacyRows(payload);
-    if (!rows.length) throw new Error("上游没有可用世界");
-    const total = rows.reduce((s, r) => s + r.players, 0);
-    const chips = rows.map(
-      (r) => `${esc(r.name + String(r.brief || "").replace(/^World\s*/i, " "))} <b>${r.players}/${r.capacity}</b>`
+  if (worlds) {
+    const chips = worlds.map(r =>
+      `${esc(r.name + r.brief.replace(/^World\s*/i, " "))} <b>${r.players}/${r.capacity ?? "—"}</b>`
     );
-    const first = rows[0];
-    const note = first?.address ? `${first.address}${first.port ? `:${first.port}` : ""}` : "";
-    return { online: total, chips, note };
+    const { address, port } = worlds[0];
+    return { online, chips, note: address && port ? `${address}:${port}` : address };
   }
-  const online = onlineCount(payload?.online);
-  if (!Number.isFinite(online)) throw new Error("缺少 online 字段");
-  return {
-    online,
-    chips: [],
-    note: payload?.updated ? `更新于 ${payload.updated}` : "",
-  };
+  return { online, note: updated ? `更新于 ${updated}` : "" };
 }
 
 export function renderHome(root, meta, navigate) {
@@ -199,7 +158,7 @@ export function renderHome(root, meta, navigate) {
       <div class="card" id="homeNews">${renderNewsHtml(meta.news)}</div>
 
       <div class="foot">
-        <div class="footRow"><span>三服数据</span><span>同步于 ${esc(meta.capturedAt || "")}，每日由 GitHub Actions 自动更新校验。</span></div>
+        <div class="footRow"><span>三服数据</span><span>同步于 ${esc(meta.capturedAt || "")}，GitHub Actions 每 4 小时尝试同步并校验。</span></div>
         <div class="footRow"><span>技能表</span><span>来自 <a href="${esc(links.wiki || "#")}" target="_blank" rel="noreferrer">DDON-DPS研究所 Wiki*</a>（抓取于 ${esc(meta.skillsCapturedAt || "")}）。</span></div>
         <div class="footRow"><span>开源与社区</span><span><a href="https://github.com/Leiwenz/ddon-hub" target="_blank" rel="noreferrer">GitHub · Leiwenz/ddon-hub ↗</a> · <button type="button" class="qqCopyBtn" data-copy-qq style="padding:1px 8px;font-size:11.5px">Q群：671957073</button> · <a href="${esc(links.mods || "#")}" target="_blank" rel="noreferrer">Nexus Mods ↗</a></span></div>
       </div>
@@ -214,7 +173,9 @@ export function renderHome(root, meta, navigate) {
     });
   });
 
+  let refreshVersion = 0;
   const refreshAll = () => {
+    const version = ++refreshVersion;
     for (const card of SERVER_CARDS) {
       const tagEl = root.querySelector(`#status-tag-${card.id}`);
       const bodyEl = root.querySelector(`#status-body-${card.id}`);
@@ -224,7 +185,7 @@ export function renderHome(root, meta, navigate) {
       }
       fetchStatus(card)
         .then((res) => {
-          if (!root.isConnected) return;
+          if (!root.isConnected || version !== refreshVersion) return;
           if (tagEl) {
             tagEl.className = "tag ok";
             tagEl.textContent = "实时";
@@ -238,7 +199,7 @@ export function renderHome(root, meta, navigate) {
           }
         })
         .catch((err) => {
-          if (!root.isConnected) return;
+          if (!root.isConnected || version !== refreshVersion) return;
           if (tagEl) {
             tagEl.className = "tag err";
             tagEl.textContent = "取不到";
