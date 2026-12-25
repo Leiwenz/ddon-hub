@@ -7,10 +7,15 @@ const RAW_ASSET_BASE =
 // Cache the whole operation (download, parsing and indexing). A failed request
 // leaves no entry, so navigation or the retry button can try again.
 const requests = new Map();
+// Invalidate the in-memory data snapshot without interfering with pending callers.
+export function clearDataCache() {
+  requests.clear();
+}
+
 function cached(key, load) {
   if (!requests.has(key)) {
     const promise = load().catch(error => {
-      requests.delete(key);
+      if (requests.get(key) === promise) requests.delete(key);
       throw error;
     });
     requests.set(key, promise);

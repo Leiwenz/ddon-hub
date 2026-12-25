@@ -1,4 +1,5 @@
 import { recipeIndex } from "./recipes.js";
+import { createGallery } from "./builder-gallery.js";
 import {
   buildHash,
   equipIconHtml,
@@ -57,15 +58,7 @@ function starText(q) {
   return starLabel(q);
 }
 
-function formatPubTime(ts) {
-  const n = Number(ts);
-  if (!Number.isFinite(n) || n <= 0) return "";
-  const d = new Date(n);
-  const pad = (x) => String(x).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-export async function renderBuilderView(root, meta, serverKey, query, navigate) {
+export async function renderBuilderView(root, meta, serverKey, query, navigate, routeSignal) {
   const srvInfo = meta.servers?.[serverKey];
   if (!srvInfo) {
     navigate("#/");
@@ -182,10 +175,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   let galleryItems = null; // null = not loaded yet
   let galleryLoading = false;
   let galleryError = "";
-  let galleryJobFilter = "all";
-  let galleryQuery = "";
-  let gallerySort = "time"; // "time" | "ir"
-  let galleryMineOnly = false;
+  let updateGallery = null;
 
   function savedOptions(list) {
     return '<option value="">读取本地方案 (' + list.length + ')…</option>' + list.map((b) =>
@@ -226,6 +216,11 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
 
   const pubKey = (srv, id) => `${srv}:${id}`;
   const getPublishedToken = (srv, id) => publishedMap[pubKey(srv, id)]?.editToken || "";
+  const gallery = createGallery({
+    serverKey, serverLabel: srvInfo.label, charMap: meta.charMap, jobLabels,
+    owns: id => Boolean(getPublishedToken(serverKey, id)),
+  });
+
   // Preserve access to a newly issued key even if the browser refuses a write.
   const unsavedKeys = new Set();
   async function setPublishedEntry(id, entry) {
@@ -249,18 +244,22 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   }
 
   async function fetchGalleryList(force = false) {
-    if (galleryLoading) return;
+    if (galleryLoading) {
+      if (!updateGallery) render();
+      return;
+    }
     if (!force && galleryItems !== null) return;
     galleryLoading = true;
     galleryError = "";
-    render();
+    if (updateGallery) updateGallery(galleryItems, true, "");
+    else render();
     try {
       const res = await fetch(`/api/gallery?server=${encodeURIComponent(serverKey)}`, {
         cache: "no-store",
         signal: AbortSignal.timeout(8000),
       });
       const payload = await res.json().catch(() => null);
-      if (!root.isConnected) return;
+      if (routeSignal?.aborted || !root.isConnected) return;
       if (res.status === 503 || payload?.configured === false) {
         galleryError = "线上配装广场暂未绑定云端 KV（BUILDS）。";
         galleryItems = [];
@@ -271,12 +270,18 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         galleryItems = Array.isArray(payload.items) ? payload.items : [];
       }
     } catch (err) {
-      if (!root.isConnected) return;
+      if (routeSignal?.aborted || !root.isConnected) return;
       galleryError = `网络错误：${err?.message || err}`;
       galleryItems = [];
     } finally {
       galleryLoading = false;
-      if (root.isConnected) render();
+      if (!routeSignal?.aborted && root.isConnected) {
+        const total = root.querySelector("#bGalTotal");
+        if (total) {
+          total.textContent = String(galleryItems.length);
+          updateGallery?.(galleryItems, false, galleryError);
+        }
+      }
     }
   }
 
@@ -2392,92 +2397,6 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         </div>`;
     };
 
-    const renderGalleryTab = () => {
-      const items = Array.isArray(galleryItems) ? galleryItems : [];
-      const term = foldText(galleryQuery.trim(), meta.charMap);
-      const filtered = items
-        .filter((it) => {
-          if (galleryJobFilter !== "all" && it.j !== galleryJobFilter) return false;
-          if (galleryMineOnly && !getPublishedToken(serverKey, it.id)) return false;
-          if (term) {
-            const hay = foldText(`${it.n || ""} ${it.a || ""} ${it.m || ""} ${it.d || ""} ${jobLabels[it.j] || it.j}`, meta.charMap);
-            if (!hay.includes(term)) return false;
-          }
-          return true;
-        })
-        .sort((a, b) => gallerySort === "ir"
-          ? (Number(b.ir || 0) - Number(a.ir || 0))
-          : gallerySort === "views"
-            ? (Number(b.v || 0) - Number(a.v || 0) || Number(b.u || 0) - Number(a.u || 0))
-            : (Number(b.u || 0) - Number(a.u || 0)));
-
-      const cardsHtml = filtered.map((it) => {
-        const isMine = Boolean(getPublishedToken(serverKey, it.id));
-        const href = buildHash(`/s/${serverKey}/builder`, { pub: it.id });
-        return `
-          <div class="ddonGalleryCard${isMine ? " mine" : ""}">
-            <div class="ddonGalleryHead">
-              <span class="ddonJobBadge">${jobIconHtml(it.j)} ${esc(jobLabels[it.j] || it.j)}</span>
-              <span class="ddonIrReadout" style="font-size:12px">IR. <b>${Number(it.ir || 0) || "—"}</b></span>
-              ${isMine ? `<span class="tag ok" style="font-size:10.5px">我的发布</span>` : ""}
-              <span class="spacer"></span>
-              <span class="cardSub" style="font-size:11px">${esc(formatPubTime(it.u || it.t))}</span>
-            </div>
-            <div class="ddonGalleryTitle">${esc(it.n || "未命名方案")}</div>
-            <div class="ddonGalleryMeta">
-              <span>作者：<b>${esc(it.a || "匿名")}</b></span>
-              ${it.m ? `<span>主武：${esc(it.m)}</span>` : ""}
-            </div>
-            <div class="ddonGalleryStats">
-              <span class="tag">${Number(it.g || 0)} 件装备</span>
-              <span class="tag">${Number(it.sk || 0)} 技能</span>
-              <span class="tag">${Number(it.ab || 0)} 能力</span>
-              <span class="tag" title="累计查看次数">👁️ ${Number(it.v || 0)}</span>
-            </div>
-            ${it.d ? `<div class="ddonGalleryNote">${esc(it.d)}</div>` : ""}
-            <div class="ddonGalleryActions">
-              <a class="chip" href="${esc(href)}" data-gal-load="${esc(it.id)}">👀 载入查看</a>
-              <button type="button" class="chip" data-gal-copy="${esc(it.id)}">🔗 复制链接</button>
-              ${isMine ? `<button type="button" class="chip" data-gal-key="${esc(it.id)}">🔑 密钥</button>` : ""}
-              ${isMine ? `<button type="button" class="chip" data-gal-del="${esc(it.id)}" data-gal-name="${esc(it.n || it.id)}" style="color:var(--err)">🗑️ 下架</button>` : ""}
-            </div>
-          </div>`;
-      }).join("");
-
-      return `
-        <div class="ddonSubPane">
-          <div class="ddonGalleryBar">
-            <select id="bGalJob" aria-label="筛选职业">
-              <option value="all" ${galleryJobFilter === "all" ? "selected" : ""}>全部职业</option>
-              ${JOB_ORDER.map((jk) => `<option value="${esc(jk)}" ${galleryJobFilter === jk ? "selected" : ""}>${esc(jobLabels[jk] || jk)}</option>`).join("")}
-            </select>
-            <input class="searchInput" id="bGalQ" value="${esc(galleryQuery)}" placeholder="搜索方案标题 / 作者 / 主武 / 玩法说明" style="max-width:260px">
-            <select id="bGalSort" aria-label="排序方式">
-              <option value="time" ${gallerySort === "time" ? "selected" : ""}>最新更新</option>
-              <option value="views" ${gallerySort === "views" ? "selected" : ""}>浏览最多</option>
-              <option value="ir" ${gallerySort === "ir" ? "selected" : ""}>平均 IR 降序</option>
-            </select>
-            <label class="cardSub" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">
-              <input type="checkbox" id="bGalMine" ${galleryMineOnly ? "checked" : ""}>
-              仅看我的发布
-            </label>
-            <span class="spacer"></span>
-            <button type="button" id="bGalRefresh">🔄 刷新</button>
-            <button type="button" class="primary" id="bGalPublish">☁️ 发布当前配装</button>
-          </div>
-          <div class="cardSub" style="margin:6px 0 10px">
-            ${esc(srvInfo.label)} 配装广场 · 共 <b>${filtered.length}</b>${filtered.length !== items.length ? ` / ${items.length}` : ""} 套线上方案（每套方案受原作者密钥保护，他人仅可查看或另存副本）
-          </div>
-          ${galleryLoading
-            ? `<div class="empty">正在加载线上配装广场…</div>`
-            : galleryError
-              ? `<div class="empty">${esc(galleryError)}</div>`
-              : filtered.length
-                ? `<div class="ddonGalleryGrid">${cardsHtml}</div>`
-                : `<div class="empty">暂无符合条件的线上配装。点击右上「☁️ 发布当前配装」成为第一个分享者！</div>`}
-        </div>`;
-    };
-
     const activePubToken = activePublished ? getPublishedToken(activePublished.server, activePublished.id) : "";
     const pubBannerHtml = activePublished
       ? activePubToken
@@ -2534,7 +2453,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
             <button type="button" class="ddonTab ${mainTab === "resist" ? "on" : ""}" data-mtab="resist">抗性和特性</button>
             <button type="button" class="ddonTab ${mainTab === "skills" ? "on" : ""}" data-mtab="skills">技能·能力 <small>${equippedSkills}/8 技 · ${state.abilities.length}/10 · ${totals.totalCost}/${state.costCap}</small></button>
             <button type="button" class="ddonTab ${mainTab === "sources" ? "on" : ""}" data-mtab="sources">獲取與配方 <small>${sourceItemCount}</small></button>
-            <button type="button" class="ddonTab ${mainTab === "gallery" ? "on" : ""}" data-mtab="gallery">🌐 配裝廣場${Array.isArray(galleryItems) ? ` <small>${galleryItems.length}</small>` : ""}</button>
+            <button type="button" class="ddonTab ${mainTab === "gallery" ? "on" : ""}" data-mtab="gallery">🌐 配裝廣場 <small id="bGalTotal">${galleryItems?.length ?? ""}</small></button>
           </div>
 
           <div class="ddonSheetBody" id="bSheetBody">
@@ -2546,11 +2465,14 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
                   ? renderSkillsTab()
                   : mainTab === "sources"
                     ? renderSourcesTab()
-                    : renderGalleryTab()}
+                    : gallery.html()}
           </div>
         </div>
       </div>
     `;
+
+    updateGallery = mainTab === "gallery" ? gallery.bind(root) : null;
+    updateGallery?.(galleryItems, galleryLoading, galleryError);
 
     // Bind top toolbar & tabs
     root.querySelector("#bJobs")?.addEventListener("click", (ev) => {
@@ -2941,21 +2863,6 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         render();
         return;
       }
-      if (ev.target.id === "bGalJob") {
-        galleryJobFilter = ev.target.value;
-        render();
-        return;
-      }
-      if (ev.target.id === "bGalSort") {
-        gallerySort = ev.target.value;
-        render();
-        return;
-      }
-      if (ev.target.id === "bGalMine") {
-        galleryMineOnly = Boolean(ev.target.checked);
-        render();
-        return;
-      }
       if (ev.target.id === "bCostCap") {
         const val = Number(ev.target.value);
         if (Number.isFinite(val)) {
@@ -2966,17 +2873,6 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
     });
 
     bodyEl?.addEventListener("input", (ev) => {
-      if (ev.target.id === "bGalQ") {
-        galleryQuery = ev.target.value;
-        const prevPos = ev.target.selectionStart;
-        render();
-        const inp = root.querySelector("#bGalQ");
-        if (inp) {
-          inp.focus({ preventScroll: true });
-          try { inp.setSelectionRange(prevPos, prevPos); } catch {}
-        }
-        return;
-      }
       const emStatInp = ev.target.closest("[data-em-stat]");
       if (emStatInp) {
         updateEmblemStat(emStatInp);

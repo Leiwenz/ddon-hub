@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { recipeIndex, recipeSearch, recipeSource } from "../web/js/recipes.js";
-import { foldText, itemDisplay } from "../web/js/store.js";
+import { clearDataCache, foldText, itemDisplay } from "../web/js/store.js";
 import { renderCraftView } from "../web/js/craft-view.js";
 
 const read = name => JSON.parse(readFileSync(new URL("../dist/site/data/" + name + ".json", import.meta.url)));
@@ -65,6 +65,7 @@ test("indexed text agrees with the old full scan for all recipe outputs, tiers a
 });
 
 test("a link to an alternate recipe shows only the selected source-order entry and clears on input", async t => {
+  t.after(clearDataCache);
   const a = { id: "100", c: 15, m: [["200", 1]] };
   const b = { id: "100", c: 15, m: [["300", 2]] };
   const fixture = { craft: [a], legacyCraft: [a, b], gradeup: [], categoryNames: { 15: "材料" } };

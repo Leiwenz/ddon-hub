@@ -84,6 +84,12 @@
 - `src/news-parser.mjs` 供公告快照、Worker 和任务活动共用。保留原始活动时间、脚本独立 ID 与失败来源的快照时间。翻译优先使用本次工作台归档中的批次、补充 CSV、字形映射和术语，只有辅助文件缺少或不合法时才单独请求 Raw。工作台归档本身不可用时沿用仓库快照。
 - `npm run check` 在静态校验后运行 `npm test`。`web/package.json` 与 `worker/package.json` 仅声明 ES Modules，构建时不发布这些声明。网页图标直接来自 `src/assets/app-256.png`。保留 `dist/site/` 的 Git 跟踪，禁止提交 `.wrangler/` 状态、临时包和日志。
 
+## 2026-12-26 掉落、配装与广场
+
+- `web/js/material-drops.js` 按物品、怪物、频道、场景、等级、概率及数量上下限分组。保留零值，只有相同组合可以合并表号。详情地图同时传 `dropItem` 和 `dropTable`。最高概率只用于怪物摘要。测试逐条回查三服原表。
+- `web/js/crest-effects.js` 为同步脚本与配装器共用的纹章特攻、积蓄定义。没有已核实装备映射的三类按原纹章键汇总，保持魔族和惡魔独立，不新增首饰随机词条。分享格式和存档不变。
+- `web/js/builder-gallery.js` 负责广场筛选、排序和每批 40 张卡片的渲染。中文输入时保留控件，过期路由不更新计数。使用模拟数据源的测试在结束后清理模块缓存，默认隔离和单进程测试均需相互独立。
+
 ## 常用验收命令
 ```powershell
 npm run update   # 拉取三服最新数据 + 公告 -> 构建 dist/site -> 全量校验

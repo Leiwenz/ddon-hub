@@ -1,3 +1,4 @@
+import { CREST_EFFECT_LABELS, INFLICT_CRESTS, SLAYER_CRESTS } from "./crest-effects.js";
 import { equipmentDisplay, foldText } from "./store.js";
 
 // Slot and job order are part of the v2 share format. Keep existing indices stable.
@@ -125,49 +126,6 @@ const CREST_TO_STAT = {
   SPIRIT_UP_ELEMENT: "healing",
   HP_UP_ELEMENT: "maxHp",
   ST_UP_ELEMENT: "maxSt",
-};
-
-const CREST_SLAYER_MAP = {
-  VsEm00_DEMIHUMAN_UP_ELEMENT: "DEMIHUMAN_SLAYER",
-  VsEm01_BEAST_UP_ELEMENT: "BEAST_SLAYER",
-  VsEm02_KIZIN_UP_ELEMENT: "OGRE_SLAYER",
-  VsEm03_ZOMBIE_UP_ELEMENT: "UNDEAD_SLAYER",
-  VsEm04_SKELETON_UP_ELEMENT: "SKELETON_SLAYER",
-  VsEm05_WINGED_UP_ELEMENT: "WINGED_SLAYER",
-  VsEm06_GIANT_UP_ELEMENT: "GIANT_SLAYER",
-  VsEm08_GHOST_UP_ELEMENT: "SPIRIT_SLAYER",
-  VsEm09_CURSE_UP_ELEMENT: "DEMON_SLAYER",
-  VsEm10_ART_EVIL_UP_ELEMENT: "GOLEM_SLAYER",
-  VsEm11_HUMAN_UP_ELEMENT: "HUMAN_SLAYER",
-  VsEm12_ALCHEMY_UP_ELEMENT: "ALCHEMY_SLAYER",
-  VsEm13_DRAGON_UP_ELEMENT: "DRAGON_SLAYER",
-  VsEm15_EROSION_UP_ELEMENT: "CORRUPTED_SLAYER",
-  VsEm16_ARMORED_UP_ELEMENT: "WARREADY_SLAYER",
-};
-
-const CREST_INFLICT_MAP = {
-  PoisonSav_UP_ELEMENT: "INFLICT_POISON",
-  SlowSav_UP_ELEMENT: "INFLICT_TORPOR",
-  SleepSav_UP_ELEMENT: "INFLICT_SLEEP",
-  WaterSav_UP_ELEMENT: "INFLICT_DRENCHING",
-  OilSav_UP_ELEMENT: "INFLICT_TARRING",
-  SealSav_UP_ELEMENT: "INFLICT_SKILL_STIFLING",
-  StoneSav_UP_ELEMENT: "INFLICT_PETRIFICATION",
-  GoldSav_UP_ELEMENT: "INFLICT_GOLDEN",
-  SpredSav_UP_ELEMENT: "INFLICT_CATCHING_FIRE",
-  FreezeSav_UP_ELEMENT: "INFLICT_FROZEN_SOLID",
-  ShockSav_UP_ELEMENT: "INFLICT_SHOCK",
-  CrossSav_UP_ELEMENT: "INFLICT_HOLY_DRAIN",
-  BlindSav_UP_ELEMENT: "INFLICT_BLIND",
-  FallFireSav_UP_ELEMENT: "INFLICT_FIRE_RES_DOWN",
-  FallIceSav_UP_ELEMENT: "INFLICT_ICE_RES_DOWN",
-  FallThunderSav_UP_ELEMENT: "INFLICT_THUNDER_RES_DOWN",
-  FallSaintSav_UP_ELEMENT: "INFLICT_HOLY_RES_DOWN",
-  FallBlindSav_UP_ELEMENT: "INFLICT_DARK_RES_DOWN",
-  FallAttackSav_UP_ELEMENT: "INFLICT_PHYS_ATK_DOWN",
-  FallDefSav_UP_ELEMENT: "INFLICT_PHYS_DEF_DOWN",
-  FallMagicSav_UP_ELEMENT: "INFLICT_MAG_ATK_DOWN",
-  FallMagicDefSav_UP_ELEMENT: "INFLICT_MAG_DEF_DOWN",
 };
 
 const CREST_ELEM_DEF_MAP = {
@@ -346,7 +304,7 @@ function catalogueFor(meta, equipment, builder) {
   });
 
   lastCatalogue = {
-    meta, equipment, builder, jobLabels, paramLabels, crestParamLabels,
+    meta, equipment, builder, jobLabels, paramLabels: { ...CREST_EFFECT_LABELS, ...paramLabels }, crestParamLabels,
     equipBySlot, jobsWithSub, rollOptions, rollOptionByKey, crestIndex, abilityIndex,
   };
   return lastCatalogue;
@@ -569,11 +527,11 @@ export function createBuildModel(state, meta, serverKey, equipment, builder) {
           } else if (CREST_AILMENT_DEF_MAP[ck]) {
             const ak = CREST_AILMENT_DEF_MAP[ck];
             ailmentResists.set(ak, (ailmentResists.get(ak) || 0) + cv);
-          } else if (CREST_SLAYER_MAP[ck]) {
-            const sk = CREST_SLAYER_MAP[ck];
+          } else if (Object.hasOwn(SLAYER_CRESTS, ck)) {
+            const sk = SLAYER_CRESTS[ck].stat || ck;
             slayers.set(sk, (slayers.get(sk) || 0) + cv);
-          } else if (CREST_INFLICT_MAP[ck]) {
-            const ik = CREST_INFLICT_MAP[ck];
+          } else if (Object.hasOwn(INFLICT_CRESTS, ck)) {
+            const ik = INFLICT_CRESTS[ck].stat || ck;
             inflicts.set(ik, (inflicts.get(ik) || 0) + cv);
           } else {
             const lbl = crestParamLabels[ck] || ck;

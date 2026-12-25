@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { resolveRoute, sections } from "../web/js/routes.js";
-import { loadBuilder, loadEnemyPositions, loadEquipment, loadServerPack } from "../web/js/store.js";
+import { clearDataCache, loadBuilder, loadEnemyPositions, loadEquipment, loadServerPack } from "../web/js/store.js";
 import { loadLeaflet } from "../web/js/map-view.js";
 
 const data = name => readFileSync(new URL("../dist/site/" + name, import.meta.url), "utf8");
@@ -47,6 +47,7 @@ test("homepage has only its small snapshot and no eager views, Leaflet or dictio
 });
 
 test("concurrent downloads and derived indexes are shared, rejected loads are retryable", async t => {
+  t.after(clearDataCache);
   const fetch = t.mock.method(globalThis, "fetch", async url => {
     if (url.includes("equipment")) return Response.json({ items: [{ id: "10", tiers: [{ id: "11" }] }] });
     if (url.includes("builder")) return Response.json({ crests: [{ id: "c" }], abilities: [{ id: "a" }] });
@@ -68,7 +69,23 @@ test("concurrent downloads and derived indexes are shared, rejected loads are re
   assert.equal(fetch.mock.callCount(), 6);
 });
 
+test("an older rejected request cannot evict a replacement after cache invalidation", async t => {
+  t.after(clearDataCache);
+  let rejectOld;
+  const oldResponse = new Promise((_, reject) => { rejectOld = reject; });
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ items: [] }));
+  fetch.mock.mockImplementationOnce(() => oldResponse);
+  const first = loadEquipment();
+  clearDataCache();
+  const current = await loadEquipment();
+  rejectOld(new Error("stale request"));
+  await assert.rejects(first, /stale request/);
+  assert.equal(await loadEquipment(), current);
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
 test("map coordinates share one fallback and index by stage, group and position", async t => {
+  t.after(clearDataCache);
   let offline = false;
   const fetch = t.mock.method(globalThis, "fetch", async url => {
     if (offline) throw new Error("offline");

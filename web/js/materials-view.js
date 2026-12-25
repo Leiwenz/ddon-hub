@@ -1,3 +1,4 @@
+import { buildMaterialDrops } from "./material-drops.js";
 import { recipeIndex } from "./recipes.js";
 import {
   buildHash,
@@ -80,117 +81,13 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     return ordered.map((v) => variantLabel(v)).join("/");
   }
 
-  function normChance(raw) {
-    const num = Number(raw || 0);
-    if (!Number.isFinite(num) || num <= 0) return 0;
-    return num <= 1 ? num : Math.min(1, num / 100);
-  }
-
-  function buildExactDropMap() {
-    const srvVariants = pack.server?.variants || {};
-    const selectedVars =
-      state.variant === "all" && variantEntries.length > 0
-        ? variantOrder.filter((vk) => srvVariants[vk]).map((vk) => [vk, srvVariants[vk]])
-        : [[state.variant === "all" ? defaultVar : state.variant, srvVariants[state.variant] || pack.server]].filter(
-            ([, vd]) => vd && Array.isArray(vd.spots)
-          );
-
-    // itemId -> Map<mid, { m, c, vs: Set, stages: Set, locMap: Map<"vk|sid|lv", loc> }>
-    const byItem = new Map();
-    for (const [vkey, vd] of selectedVars) {
-      const drops = vd.drops || {};
-      const tableItems = new Map();
-      for (const [tid, tbl] of Object.entries(drops)) {
-        if (!tbl?.items?.length) continue;
-        tableItems.set(
-          String(tid),
-          tbl.items.map((it) => ({
-            iid: String(it[0]),
-            min: Number(it[1] || 1),
-            max: Number(it[2] || 1),
-            chance: normChance(it[3]),
-          }))
-        );
-      }
-
-      for (const sp of vd.spots || []) {
-        const mid = sp[0];
-        const sid = String(sp[1]);
-        const lv = Number(sp[2] || 0);
-        const repop = Number(sp[4] || 1);
-        const tids = sp[6] || [];
-        for (const tid of tids) {
-          const items = tableItems.get(String(tid));
-          if (!items) continue;
-          for (const it of items) {
-            let monMap = byItem.get(it.iid);
-            if (!monMap) {
-              monMap = new Map();
-              byItem.set(it.iid, monMap);
-            }
-            let mon = monMap.get(mid);
-            if (!mon) {
-              mon = { m: mid, c: 0, vs: new Set(), stages: new Set(), locMap: new Map() };
-              monMap.set(mid, mon);
-            }
-            if (it.chance > mon.c) mon.c = it.chance;
-            mon.vs.add(vkey);
-            mon.stages.add(sid);
-
-            const lkey = `${vkey}|${sid}|${lv}`;
-            let loc = mon.locMap.get(lkey);
-            if (!loc) {
-              loc = { vkey, sid, lv, c: it.chance, min: it.min, max: it.max, count: 0 };
-              mon.locMap.set(lkey, loc);
-            } else {
-              if (it.chance > loc.c) loc.c = it.chance;
-              if (it.min < loc.min) loc.min = it.min;
-              if (it.max > loc.max) loc.max = it.max;
-            }
-            loc.count += repop > 0 ? repop : 1;
-          }
-        }
-      }
-    }
-
-    const out = new Map();
-    for (const [iid, monMap] of byItem.entries()) {
-      const entries = [...monMap.values()]
-        .map((mon) => {
-          const vs = orderVariants([...mon.vs]);
-          const locs = [...mon.locMap.values()].sort(
-            (a, b) =>
-              (variantRank.get(a.vkey) ?? 99) - (variantRank.get(b.vkey) ?? 99) ||
-              b.c - a.c ||
-              a.lv - b.lv ||
-              String(a.sid).localeCompare(String(b.sid))
-          );
-          return {
-            m: mon.m,
-            c: mon.c,
-            n: mon.stages.size,
-            vs,
-            locs,
-          };
-        })
-        .sort(
-          (a, b) =>
-            Number(b.vs.includes(defaultVar)) - Number(a.vs.includes(defaultVar)) ||
-            b.c - a.c ||
-            b.locs.length - a.locs.length
-        );
-      out.set(iid, entries);
-    }
-    return out;
-  }
-
   const {
     products: craftByItem, uses: usedInCraftByItem, gradeTargets: gradeByItem, craftRefTag, gradeRefTag,
   } = recipeIndex(craft, serverKey);
 
   function buildItemsIndex() {
     const srvItems = pack.itemSources?.items || {};
-    const exactDropsByItem = buildExactDropMap();
+    const exactDropsByItem = buildMaterialDrops(pack.server, variantOrder, state.variant, defaultVar);
     const allIds = new Set([
       ...Object.keys(srvItems), ...exactDropsByItem.keys(), ...craftByItem.keys(), ...gradeByItem.keys(),
     ]);
@@ -364,13 +261,14 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     if ((want === "all" || want === "drop") && entry.dropEntries.length > 0) {
       const renderLocChip = (mid, loc) => {
         const sd = stageDisplayName(meta, loc.sid);
-        const qty = loc.min !== loc.max ? ` ×${loc.min}-${loc.max}` : loc.max > 1 ? ` ×${loc.max}` : "";
+        const qty = loc.min !== loc.max ? ` ×${loc.min}-${loc.max}` : loc.max !== 1 ? ` ×${loc.max}` : "";
         const mapHref = buildHash(`/s/${serverKey}/map`, {
           stage: loc.sid,
           enemy: mid,
           lv: loc.lv,
           variant: loc.vkey,
           dropItem: entry.id,
+          dropTable: [...loc.tids].join(","),
         });
         return `
           <span class="chip">
@@ -393,7 +291,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         });
         const headLocs = d.locs.slice(0, 8).map((loc) => renderLocChip(d.m, loc)).join("");
         const extraLocs = d.locs.length > 8
-          ? `<details class="dropMoreLocs"><summary>展开其余 ${d.locs.length - 8} 组掉落副本/等级</summary>
+          ? `<details class="dropMoreLocs"><summary>展开其余 ${d.locs.length - 8} 组掉落记录</summary>
               ${pagedSources(d.locs.slice(8), (loc) => renderLocChip(d.m, loc), {
                 key: `location:${d.m}`, label: "掉落位置", step: 52, offset: 8,
               })}
@@ -565,7 +463,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         const firstDrop = e.dropEntries[0];
         const firstLoc = firstDrop.locs[0];
         const locHint = firstLoc
-          ? `（${stageDisplayName(meta, firstLoc.sid).label} Lv${firstLoc.lv}${firstDrop.locs.length > 1 ? ` 等${firstDrop.locs.length}处` : ""}）`
+          ? `（${stageDisplayName(meta, firstLoc.sid).label} Lv${firstLoc.lv}${firstDrop.locs.length > 1 ? ` 等${firstDrop.locs.length}组` : ""}）`
           : "";
         preview = `掉落：${monsterDisplayName(meta, firstDrop.m).label}${locHint}`;
       } else if ((want === "all" || want === "gather") && e.gatherEntries[0]) {
