@@ -118,3 +118,74 @@ test("same-name skill rows expand and save independently, preserving existing no
   assert.equal(JSON.parse(raw)[legacyKey], "历史备注");
   assert.equal(writes, 3);
 });
+
+test("note editing and import do not claim success or overwrite data when storage is unavailable", async t => {
+  const storageKey = "ddon.notes.v1";
+  let raw = '{"other":"已有备注"}';
+  let blocked = true;
+  const messages = [];
+  const elements = new Map();
+  const host = selector => {
+    if (!elements.has(selector)) elements.set(selector, {
+      addEventListener(name, fn) { this[name] = fn; },
+    });
+    return elements.get(selector);
+  };
+  const root = { isConnected: true, querySelector: host, querySelectorAll: () => [] };
+  const globals = {
+    fetch: async () => Response.json(skills),
+    window: { prompt: () => "新备注" },
+    document: {
+      getElementById: () => ({ appendChild: el => messages.push(el) }),
+      createElement: () => ({ remove() {} }),
+    },
+    localStorage: {
+      getItem: key => key === storageKey ? raw : null,
+      setItem(key, value) {
+        if (blocked) throw new DOMException("full", "QuotaExceededError");
+        raw = value;
+      },
+    },
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => original ? Object.defineProperty(globalThis, name, original) : delete globalThis[name]);
+  }
+  t.mock.method(globalThis, "setTimeout", () => 0);
+  await renderSkillsView(root, { servers: { revival: { label: "Revival" } } }, "revival",
+    new URLSearchParams("job=hunter"), () => assert.fail("unexpected route"));
+  const tbody = host("#skTbody");
+  const click = () => tbody.click({ target: { closest: () => ({ getAttribute: () => "0" }) } });
+  const upload = () => host("#skImportFile").change({
+    target: { files: [{ text: async () => '{"upload":"导入值"}' }] },
+  });
+  await click();
+  assert.equal(messages.at(-1).className, "err");
+  assert.doesNotMatch(tbody.innerHTML, /新备注/);
+  await upload();
+  assert.equal(messages.at(-1).className, "err");
+  assert.equal(raw, '{"other":"已有备注"}');
+  blocked = false;
+  raw = "{bad";
+  await click();
+  await upload();
+  assert.equal(raw, "{bad");
+  assert.equal(messages.at(-1).className, "err");
+  raw = '{"other":"另一标签页的改动"}';
+  await click();
+  assert.equal(JSON.parse(raw).other, "另一标签页的改动");
+  assert.match(tbody.innerHTML, /新备注/);
+  await upload();
+  assert.equal(JSON.parse(raw).upload, "导入值");
+  assert.equal(JSON.parse(raw).other, "另一标签页的改动");
+  const updated = JSON.parse(raw);
+  const key = Object.keys(updated).find(k => updated[k] === "新备注");
+  assert.ok(key);
+  updated[key] = "其他标签页的新备注";
+  raw = JSON.stringify(updated);
+  await click();
+  assert.equal(messages.at(-1).className, "err");
+  assert.equal(JSON.parse(raw)[key], updated[key]);
+  assert.match(tbody.innerHTML, /其他标签页的新备注/);
+});

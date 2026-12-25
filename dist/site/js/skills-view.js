@@ -11,21 +11,9 @@ function parseNotes(raw) {
   return parsed;
 }
 
-function loadNotes() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? parseNotes(raw) : {};
-  } catch {
-    return {};
-  }
-}
-
-function saveNotes(notes) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(notes));
-  } catch {
-    // ignore quota errors
-  }
+function readNotes() {
+  const raw = localStorage.getItem(STORAGE_KEY);
+  return raw === null ? {} : parseNotes(raw);
 }
 
 function parsePct(value) {
@@ -104,7 +92,7 @@ function skillRows(job) {
   });
 }
 
-export async function renderSkillsView(root, meta, serverKey, query, navigate) {
+export async function renderSkillsView(root, meta, serverKey, query, navigate, signal) {
   const srvInfo = meta.servers?.[serverKey];
   if (!srvInfo) {
     navigate("#/");
@@ -115,7 +103,60 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate) {
   if (!root.isConnected) return;
   const jobs = skillsData.jobs || [];
   const rowsByJob = new Map(jobs.map((job) => [job.key, skillRows(job)]));
-  let notes = loadNotes();
+  let notes = {};
+  let readFailed = false;
+
+  function reloadNotes() {
+    try {
+      notes = readNotes();
+      readFailed = false;
+    } catch {
+      readFailed = true;
+    }
+  }
+  reloadNotes();
+
+  async function saveNotes(update, success) {
+    const commit = () => {
+      const current = readNotes();
+      const next = update(current);
+      if (!next) {
+        notes = current;
+        readFailed = false;
+        if (root.isConnected) {
+          toast("这条备注已在其他标签页更改，请核对后重试", true);
+          renderRows();
+        }
+        return;
+      }
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      notes = next;
+      readFailed = false;
+      if (root.isConnected) {
+        toast(success);
+        renderRows();
+      }
+    };
+    try {
+      const locks = window.navigator?.locks;
+      if (locks?.request) await locks.request(STORAGE_KEY, commit);
+      else commit();
+    } catch (err) {
+      if (!root.isConnected) return;
+      const reason = err?.name === "QuotaExceededError" ? "浏览器存储空间不足" : "本地备注无法读写";
+      toast(`${reason}，改动未保存`, true);
+    }
+  }
+
+  if (signal) {
+    const onStorage = event => {
+      if (event.key !== null && event.key !== STORAGE_KEY) return;
+      reloadNotes();
+      if (root.isConnected) renderRows();
+    };
+    window.addEventListener("storage", onStorage);
+    signal.addEventListener("abort", () => window.removeEventListener("storage", onStorage), { once: true });
+  }
 
   const requested = foldText(query.get("job"), meta.charMap);
   const defaultJob = jobs.find((job) => job.key === requested || foldText(job.zh, meta.charMap) === requested)
@@ -220,7 +261,7 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate) {
 
     metaEl.textContent = `${job.zh} (${job.ja}) · 筛出 ${rows.length} / 共 ${job.summaryRows?.length || 0} 个技能（点击任意行展开详表，点击备注列可直接编辑保存）`;
     const customCount = Object.values(notes).filter(Boolean).length;
-    noteStatsEl.textContent = `你的本地自定义备注：${customCount} 条（仅保存在当前浏览器 localStorage）`;
+    noteStatsEl.textContent = readFailed ? "浏览器无法读取本地备注，原数据未被覆盖" : `你的本地自定义备注：${customCount} 条（仅保存在当前浏览器 localStorage）`;
 
     if (rows.length === 0) {
       tbody.innerHTML = `<tr><td colspan="6" class="empty">没有匹配的技能</td></tr>`;
@@ -309,15 +350,17 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate) {
       const entry = rowsByJob.get(job?.key)?.[Number(noteCell.getAttribute("data-edit-note"))];
       if (!entry) return;
       const { row, noteKey, legacyKey } = entry;
+      const before = notes;
       const next = window.prompt(`修改「${row.zh}」备注（留空清除自定义备注）：`, noteFor(entry));
       if (next === null) return;
       const value = next.trim();
-      if (value || (noteKey !== legacyKey && Object.hasOwn(notes, legacyKey))) notes[noteKey] = value;
-      else delete notes[noteKey];
-      saveNotes(notes);
-      toast("备注已保存");
-      renderRows();
-      return;
+      return saveNotes(current => {
+        if (current[noteKey] !== before[noteKey] ||
+            (!Object.hasOwn(before, noteKey) && current[legacyKey] !== before[legacyKey])) return null;
+        if (value || (noteKey !== legacyKey && Object.hasOwn(current, legacyKey))) current[noteKey] = value;
+        else delete current[noteKey];
+        return current;
+      }, "备注已保存");
     }
     const rowEl = ev.target.closest("tr[data-skill-row]");
     if (rowEl) {
@@ -335,6 +378,11 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate) {
   });
 
   root.querySelector("#skExportBtn")?.addEventListener("click", () => {
+    reloadNotes();
+    if (readFailed) {
+      toast("本地备注无法读取，已取消导出", true);
+      return;
+    }
     const blob = new Blob([JSON.stringify(notes, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -348,10 +396,8 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate) {
     if (!file) return;
     try {
       const parsed = parseNotes(await file.text());
-      notes = { ...notes, ...parsed };
-      saveNotes(notes);
-      toast(`已导入 ${Object.keys(parsed).length} 条备注`);
-      renderRows();
+      if (!root.isConnected) return;
+      await saveNotes(current => ({ ...current, ...parsed }), `已导入${Object.keys(parsed).length} 条备注`);
     } catch (err) {
       toast(`导入失败：${err.message}`, true);
     }
