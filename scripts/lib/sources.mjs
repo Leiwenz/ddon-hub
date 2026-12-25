@@ -177,39 +177,64 @@ export async function fetchMapAssetTree(fetchOpts) {
   return { source, tree: listing.paths.map((path) => ({ path })) };
 }
 
+function textEntry(bytes) {
+  return bytes.toString("utf8").replace(/^\uFEFF/, "");
+}
+
+function decodeGmd(bytes) {
+  const csv = textEntry(bytes);
+  const header = csv.split("\n", 1)[0].trim();
+  if (!/^#?Index,Key,MsgJp,MsgEn,GmdPath,/.test(header) ||
+      !header.split(",").includes("ArcPath") || !header.split(",").includes("ReadIndex")) {
+    throw new Error("Invalid GMD CSV header");
+  }
+  return csv;
+}
+
+function readWorkbenchArchive(bytes) {
+  const batches = new Map();
+  let supplement, aliases, glossary;
+  for (const [filename, entry] of readTar(bytes)) {
+    const relative = filename.slice(filename.indexOf("/") + 1);
+    if (!relative.startsWith(WORKBENCH_DIR + "/")) continue;
+    const path = relative.slice(WORKBENCH_DIR.length + 1);
+    if (/^batch_[\w-]+\.json$/.test(path)) {
+      const rows = JSON.parse(textEntry(entry));
+      if (path.endsWith("_audit.json") && !Array.isArray(rows)) continue;
+      if (!Array.isArray(rows)) throw new Error("Invalid batch " + relative);
+      batches.set(path, rows);
+    } else if (path === "gmd_supplement.csv") {
+      try { supplement = decodeGmd(entry); } catch { /* retry via Raw below */ }
+    } else if (path === "fonts/simplified_alias_map.json") {
+      try { aliases = JSON.parse(textEntry(entry)); } catch { /* retry via Raw below */ }
+    } else if (path === "glossary.md") {
+      glossary = textEntry(entry);
+    }
+  }
+  if (!batches.size) throw new Error("Workbench archive contains no batches");
+  return {
+    supplement, aliases, glossary,
+    list: [...batches.keys()].sort().map(name => batches.get(name)),
+    serverArchives: batches.get("batch_e_server_archives.json") || [],
+  };
+}
+
 export async function fetchTranslations(fetchOpts) {
   const opts = (name, timeoutMs = 25000) => fetchOpts(name, { optional: true, timeoutMs, retries: 2 });
-  const fetchGmd = (url, options) => fetchSource(url, options, (bytes) => {
-    const csv = bytes.toString("utf8").replace(/^\uFEFF/, "");
-    if (!/^#?Index,Key,MsgJp,MsgEn,GmdPath,.*\bReadIndex\b/.test(csv)) {
-      throw new Error("Invalid GMD CSV header");
-    }
-    return csv;
-  });
-  const [english, chinese, supplement, archive, aliases, glossary] = await Promise.all([
-    fetchGmd(TRANSLATION_SOURCES.english, opts("gmd-en.csv", 45000)),
-    fetchGmd(TRANSLATION_SOURCES.chinese, opts("gmd-zh-hant.csv", 45000)),
-    fetchGmd(TRANSLATION_SOURCES.supplement, opts("gmd-supplement.csv")),
-    fetchSource(WORKBENCH_ARCHIVE, opts("workbench.tar.gz", 45000), (bytes) => {
-      const batches = new Map();
-      for (const [filename, entry] of readTar(bytes)) {
-        const relative = filename.slice(filename.indexOf("/") + 1);
-        if (!/^tools\/supplement_data\/batch_[\w-]+\.json$/.test(relative)) continue;
-        const rows = JSON.parse(entry.toString("utf8").replace(/^\uFEFF/, ""));
-        if (relative.endsWith("_audit.json") && !Array.isArray(rows)) continue;
-        if (!Array.isArray(rows)) throw new Error(`Invalid batch ${relative}`);
-        batches.set(relative, rows);
-      }
-      if (!batches.size) throw new Error("Workbench archive contains no batches");
-      const sortedNames = [...batches.keys()].sort();
-      return {
-        list: sortedNames.map((name) => batches.get(name)),
-        serverArchives: batches.get("tools/supplement_data/batch_e_server_archives.json") || [],
-      };
-    }),
-    fetchJson(`${WORKBENCH_BASE}fonts/simplified_alias_map.json`, opts("workbench-aliases.json")),
-    fetchText(TRANSLATION_SOURCES.glossary, opts("workbench-glossary.md")),
+  const [english, chinese, archive] = await Promise.all([
+    fetchSource(TRANSLATION_SOURCES.english, opts("gmd-en.csv", 45000), decodeGmd),
+    fetchSource(TRANSLATION_SOURCES.chinese, opts("gmd-zh-hant.csv", 45000), decodeGmd),
+    fetchSource(WORKBENCH_ARCHIVE, opts("workbench.tar.gz", 45000), readWorkbenchArchive),
   ]);
+  // Use one workbench revision for batches, supplemental CSV, aliases and glossary.
+  // Older archives may lack an auxiliary file. Fetch only the missing pieces.
+  const [supplement, aliases, glossary] = archive ? await Promise.all([
+    archive.supplement || fetchSource(TRANSLATION_SOURCES.supplement, opts("gmd-supplement.csv"), decodeGmd),
+    Array.isArray(archive.aliases?.aliases) ? archive.aliases :
+      fetchJson(WORKBENCH_BASE + "fonts/simplified_alias_map.json", opts("workbench-aliases.json")),
+    archive.glossary?.includes("11 職業") ? archive.glossary :
+      fetchText(TRANSLATION_SOURCES.glossary, opts("workbench-glossary.md")),
+  ]) : [];
   return {
     english, chinese, supplement, batches: archive?.list || [], serverArchives: archive?.serverArchives || [],
     aliases, glossary,
