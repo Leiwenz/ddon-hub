@@ -1,3 +1,4 @@
+import { recipeSearch, recipeSource } from "./recipes.js";
 import { buildHash, equipIconHtml, equipmentAttributeLink, esc, foldText, itemDisplay, loadCraft, loadEquipment } from "./store.js";
 
 export async function renderCraftView(root, meta, serverKey, query, navigate) {
@@ -11,9 +12,7 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
   if (!root.isConnected) return;
   const gearIcon = (id) => equipment.byId.has(String(id)) ? equipIconHtml(equipment.byId.get(String(id)), 24) : "";
   const catNames = craft.categoryNames || {};
-  const hasLegacyCraft =
-    serverKey === "legacy" && Array.isArray(craft.legacyCraft) && craft.legacyCraft.length > 0;
-  const activeCraft = hasLegacyCraft ? craft.legacyCraft : craft.craft || [];
+  const { rows: activeCraft, legacy: hasLegacyCraft } = recipeSource(craft, serverKey);
   const craftNote = hasLegacyCraft
     ? `当前显示 <b>LegacyDDON 原生合成配方</b>（${activeCraft.length} 条）；强化链以 Revival 数据作参考。`
     : serverKey === "revival"
@@ -72,10 +71,7 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
   const input = root.querySelector("#crQuery");
   input.value = state.q || state.open;
 
-  const itemSearchParts = (id) => {
-    const { label, jaLabel, en } = getItem(id);
-    return [id, label, jaLabel, en];
-  };
+  const searchText = recipeSearch(meta, craft);
 
   function clearRecipeTarget() {
     if (state.open) input.value = state.q;
@@ -83,7 +79,11 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
     state.recipe = 0;
   }
 
+  let renderedCategory;
   function renderCategories(list) {
+    const key = state.tab + "|" + state.cat;
+    if (key === renderedCategory) return;
+    renderedCategory = key;
     const counts = {};
     for (const r of list) {
       counts[r.c] = (counts[r.c] || 0) + 1;
@@ -131,11 +131,7 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
         if (state.tab === "craft" && state.recipe > 0 && ++recipeNumber !== state.recipe) continue;
       }
       if (state.cat !== "all" && String(r.c) !== state.cat) continue;
-      if (q) {
-        const parts = state.tab === "craft" ? itemSearchParts(r.id) : [...itemSearchParts(r.f), ...itemSearchParts(r.t)];
-        for (const [mid] of r.m || []) parts.push(...itemSearchParts(mid));
-        if (!foldText(parts.join(" "), meta.charMap).includes(q)) continue;
-      }
+      if (q && !searchText(r, state.tab).includes(q)) continue;
       filtered.push(r);
     }
 

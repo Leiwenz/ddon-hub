@@ -1,3 +1,4 @@
+import { CRAFT_WEAPON_MAP, recipeIndex } from "./recipes.js";
 import {
   bindCatalogueTable, buildHash, catalogueOption, cataloguePager, catalogueRange, chanceText, equipIconHtml, equipmentDisplay, equipmentSearchText, esc, jobIconHtml,
   foldText, inCatalogueRange, itemDisplay, loadCraft, loadEquipment, loadMapMeta, loadServerPack,
@@ -5,21 +6,6 @@ import {
 } from "./store.js";
 
 const SOURCE_LABELS = { drop: "掉落", shop: "商店", exchange: "兑换", gather: "采集" };
-const CRAFT_WEAPON_MAP = {
-  1: { cat: "sword", slot: "main", jobs: ["fighter"] },
-  2: { cat: "shield", slot: "sub", jobs: ["fighter"] },
-  3: { cat: "bow", slot: "main", jobs: ["hunter"] },
-  4: { cat: "staff", slot: "main", jobs: ["priest"] },
-  5: { cat: "greatshield", slot: "main", jobs: ["shield_sage"] },
-  6: { cat: "rod", slot: "sub", jobs: ["shield_sage"] },
-  7: { cat: "dagger", slot: "main", jobs: ["seeker"] },
-  8: { cat: "archistaff", slot: "main", jobs: ["sorcerer"] },
-  9: { cat: "magic_bow", slot: "main", jobs: ["element_archer"] },
-  10: { cat: "greatsword", slot: "main", jobs: ["warrior"] },
-  11: { cat: "gauntlet", slot: "main", jobs: ["alchemist"] },
-  12: { cat: "lance", slot: "main", jobs: ["spirit_lancer"] },
-  28: { cat: "magic_sword", slot: "main", jobs: ["high_scepter"] },
-};
 const ELEMENTS = { None: "无", Fire: "火", Ice: "冰", Thunder: "雷", Holy: "圣", Dark: "暗" };
 const PHYSICAL = { Slash: "斩击", Strike: "打击", Pierce: "突刺" };
 const LEGACY_STATS = { ir: "IR", atk: "物攻", matk: "魔攻", def: "物防", mdef: "魔防", w: "重量" };
@@ -49,15 +35,7 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
     if (ordered.includes(defaultVar)) return defaultVar;
     return ordered[0] || defaultVar || "";
   };
-  const activeCraft = serverKey === "legacy" && craft.legacyCraft?.length ? craft.legacyCraft : craft.craft;
-  const craftByProduct = new Map();
-  for (const row of activeCraft) {
-    const pid = String(row.id);
-    if (!craftByProduct.has(pid)) craftByProduct.set(pid, []);
-    craftByProduct.get(pid).push(row);
-  }
-  const products = new Set(craftByProduct.keys());
-  const upgrades = new Set(craft.gradeup.flatMap(({ f, t }) => [f, t]));
+  const { rows: activeCraft, products, upgrades, craftRefTag } = recipeIndex(craft, serverKey);
   const records = pack.itemSources.items;
   const entries = equipment.items.filter((item) => item.kind === kind).map((item) => {
     const ids = new Set([item.id, ...item.tiers.map((tier) => tier.id)]);
@@ -212,9 +190,9 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
       }
       return matches.length ? `<h4>${label}（${matches.length}）</h4><ul class="catalogueSources">${matches.map((source) => sourceHtml(source, dropSpots)).join("")}</ul>` : "";
     }).join("");
-    const craftRecipes = madeId ? craftByProduct.get(String(madeId)) || [] : [];
+    const craftRecipes = madeId ? products.get(String(madeId)) || [] : [];
     const craftHtml = craftRecipes.length
-      ? `<h4>制作室配方（${craftRecipes.length}）</h4><ul class="catalogueSources">${craftRecipes.map((rc) => {
+      ? `<h4>制作室配方（${craftRecipes.length}）${craftRefTag}</h4><ul class="catalogueSources">${craftRecipes.map((rc) => {
           const matChips = (rc.m || []).map(([mid, qty]) => {
             const md = itemDisplay(meta, craft, mid);
             return `<a class="chip" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: md.label, open: mid }))}">${esc(md.label)} <b>×${esc(qty)}</b></a>`;
@@ -264,7 +242,7 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
       ${groups}${craftHtml}
       ${!groups && !craftHtml ? '<p class="cardSub">本服未收录商店、兑换、掉落、采集或制作来源。</p>' : ""}
       <div class="chipRow">
-        ${recipe(serverKey === "rising" ? "制作 · Revival 参考" : "制作配方", madeId, "craft")}
+        ${recipe(craftRefTag ? "制作 · Revival 参考" : "制作配方", madeId, "craft")}
         ${recipe(serverKey === "revival" ? "强化配方" : "强化 · Revival 参考", requestedUpgrade ? requestedId : upgradeId, "gradeup")}
       </div>
     </div>`;
@@ -278,7 +256,7 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
     columns: 7, detailHtml, keyOf: ({ item }) => item.id, emptyLabel: "没有匹配的装备",
     rowHtml({ item, names, sources, madeId, upgradeId, top }, open) {
       const tagNames = [...new Set(sources.map((source) => SOURCE_LABELS[source.k]).filter(Boolean))];
-      if (madeId) tagNames.push(serverKey === "rising" ? "制作参考" : "制作");
+      if (madeId) tagNames.push(craftRefTag ? "制作参考" : "制作");
       if (upgradeId) tagNames.push(serverKey === "revival" ? "强化" : "强化参考");
       if (item.craftOnly) tagNames.push("Revival 专属");
       const jobs = item.jobs.length === Object.keys(jobLabels).length ? "全职业" : item.jobs.map((job) => jobLabels[job]).join(" / ");

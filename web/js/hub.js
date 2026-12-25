@@ -1,3 +1,4 @@
+import { CRAFT_WEAPON_MAP, recipeSource } from "./recipes.js";
 import {
   buildHash,
   equipmentDisplay,
@@ -35,10 +36,8 @@ export async function renderHub(root, meta, serverKey, navigate) {
     ? variants.reduce((s, [, v]) => s + (v.stats?.spots || 0), 0)
     : srvInfo.stats?.spots || 0;
 
-  const craftCount =
-    serverKey === "legacy" && Array.isArray(craft.legacyCraft) && craft.legacyCraft.length > 0
-      ? craft.legacyCraft.length
-      : craft.craft?.length || 0;
+  const { rows: activeCraft, craftRefTag } = recipeSource(craft, serverKey);
+  const craftCount = activeCraft.length;
 
   function stageStatsForVariant(vd) {
     const byStage = new Map();
@@ -252,7 +251,7 @@ export async function renderHub(root, meta, serverKey, navigate) {
       id: "craft",
       icon: "⚒️",
       title: "合成与强化",
-      badge: serverKey === "legacy" ? `${craftCount} 原生配方` : `${craftCount} 配方`,
+      badge: `${craftCount} 配方${craftRefTag}`,
       desc:
         serverKey === "legacy"
           ? "使用 LegacyDDON 原生合成配方，按 28 个中文装备与道具分类筛选，强化链以 Revival 数据作参考。"
@@ -301,7 +300,7 @@ export async function renderHub(root, meta, serverKey, navigate) {
       icon: "🧩",
       title: "角色配装器",
       badge: "14 槽 · 紋章 · 能力 Cost",
-      desc: "自由搭配 11 职业装备、星级、紋章镶嵌、4 槽自定义技能与 10 槽全职业能力 Cost，实时汇总面板与本服获取来源，支持链接分享。",
+      desc: "自由搭配 11 职业装备、星级、紋章镶嵌、主次面板共 8 槽自定义技能与 10 槽全职业能力 Cost，实时汇总面板与本服获取来源，支持链接分享。",
       foot: "开始配装 →",
       route: `/s/${serverKey}/builder`,
     },
@@ -402,11 +401,6 @@ export async function renderHub(root, meta, serverKey, navigate) {
       hay: foldText(`${iid} ${it.zh} ${it.ja} ${it.en}`, meta.charMap),
     };
   });
-  const WEAPON_CRAFT_CATS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 28]);
-  const activeCraft =
-    serverKey === "legacy" && Array.isArray(craft.legacyCraft) && craft.legacyCraft.length > 0
-      ? craft.legacyCraft
-      : craft.craft || [];
   const craftOnlySeen = new Set();
   const craftOnlyIdx = [];
   for (const r of activeCraft) {
@@ -483,11 +477,11 @@ export async function renderHub(root, meta, serverKey, navigate) {
               .filter(({ id }) => !equipment.byId.has(id))
               .map((r) => ({
                 label:
-                  serverKey === "revival" && WEAPON_CRAFT_CATS.has(r.c)
+                  serverKey === "revival" && Object.hasOwn(CRAFT_WEAPON_MAP, r.c)
                     ? `⚔️ ${r.label} · 制作`
                     : `⚒️ ${r.label} · 合成`,
                 href:
-                  serverKey === "revival" && WEAPON_CRAFT_CATS.has(r.c)
+                  serverKey === "revival" && Object.hasOwn(CRAFT_WEAPON_MAP, r.c)
                     ? buildHash(`/s/${serverKey}/weapons`, { q: r.label, open: r.id })
                     : buildHash(`/s/${serverKey}/craft`, { q: r.label, open: r.id }),
                 ids: new Set([r.id]),

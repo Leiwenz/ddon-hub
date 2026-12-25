@@ -1,3 +1,4 @@
+import { recipeIndex } from "./recipes.js";
 import {
   buildHash,
   chanceText,
@@ -183,42 +184,16 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     return out;
   }
 
+  const {
+    products: craftByItem, uses: usedInCraftByItem, gradeTargets: gradeByItem, craftRefTag, gradeRefTag,
+  } = recipeIndex(craft, serverKey);
+
   function buildItemsIndex() {
     const srvItems = pack.itemSources?.items || {};
     const exactDropsByItem = buildExactDropMap();
-    const craftList =
-      serverKey === "legacy" && Array.isArray(craft.legacyCraft) && craft.legacyCraft.length > 0
-        ? craft.legacyCraft
-        : craft.craft || [];
-    const craftRefTag = serverKey === "revival" || serverKey === "legacy" ? "" : " ［Revival 参考］";
-    const gradeRefTag = serverKey === "revival" ? "" : " ［Revival 参考］";
-
-    const craftByItem = new Map();
-    const usedInCraftByItem = new Map();
-    const gradeByItem = new Map();
-    const allIds = new Set([...Object.keys(srvItems), ...exactDropsByItem.keys()]);
-
-    for (const r of craftList) {
-      const id = String(r.id);
-      if (!craftByItem.has(id)) craftByItem.set(id, []);
-      const recipes = craftByItem.get(id);
-      const recipe = recipes.push(r);
-      allIds.add(id);
-      const quantities = new Map();
-      for (const [mid, qty] of r.m || []) {
-        const mk = String(mid);
-        quantities.set(mk, (quantities.get(mk) || 0) + Number(qty));
-      }
-      for (const [mid, qty] of quantities) {
-        if (!usedInCraftByItem.has(mid)) usedInCraftByItem.set(mid, []);
-        usedInCraftByItem.get(mid).push({ id, c: Number(r.c), qty, recipe });
-      }
-    }
-    for (const r of craft.gradeup || []) {
-      if (!gradeByItem.has(r.t)) gradeByItem.set(r.t, []);
-      gradeByItem.get(r.t).push(r);
-      allIds.add(r.t);
-    }
+    const allIds = new Set([
+      ...Object.keys(srvItems), ...exactDropsByItem.keys(), ...craftByItem.keys(), ...gradeByItem.keys(),
+    ]);
     if (deepLinkId) allIds.add(deepLinkId);
 
     const list = [];
@@ -292,10 +267,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         shopEntries: rec.shop,
         exchangeEntries: rec.exchange,
         craftEntries: rec.craft,
-        usedInCraft: (usedInCraftByItem.get(iid) || []).map((use) => ({
-          ...use,
-          alternate: craftByItem.get(use.id).length > 1,
-        })),
+        usedInCraft: usedInCraftByItem.get(iid) || [],
         gradeEntries: rec.gradeup,
         craftRefTag,
         gradeRefTag,
@@ -512,7 +484,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     }
 
     if (entry.usedInCraft && entry.usedInCraft.length > 0) {
-      const sortedUses = [...entry.usedInCraft].sort((a, b) => a.c - b.c || Number(a.id) - Number(b.id) || a.recipe - b.recipe);
+      const sortedUses = entry.usedInCraft;
       const chips = pagedSources(sortedUses, (use) => {
         const product = itemDisplay(meta, craft, use.id);
         const category = craft.categoryNames?.[use.c];

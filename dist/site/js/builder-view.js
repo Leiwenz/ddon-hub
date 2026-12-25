@@ -1,3 +1,4 @@
+import { recipeIndex } from "./recipes.js";
 import {
   buildHash,
   equipIconHtml,
@@ -79,9 +80,11 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
   ]);
   if (!root.isConnected) return;
 
-  const activeCraft = serverKey === "legacy" && craft.legacyCraft?.length ? craft.legacyCraft : craft.craft || [];
-  const craftSet = new Set(activeCraft.map((r) => String(r.id)));
-  const gradeSet = new Set((craft.gradeup || []).flatMap((r) => [String(r.f), String(r.t)]));
+  const { products, upgrades, craftRefTag, gradeRefTag } = recipeIndex(craft, serverKey);
+  const recipeHref = (id) => {
+    const tab = products.has(id) ? "craft" : upgrades.has(id) ? "gradeup" : "";
+    return tab ? buildHash(`/s/${serverKey}/craft`, { open: id, tab }) : "";
+  };
   const srvItemSources = pack.itemSources?.items || {};
 
   let decoded = null;
@@ -597,8 +600,8 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       else if (s.k === "shop") tags.add("商店");
       else if (s.k === "exchange") tags.add("兑换");
     }
-    if (craftSet.has(id)) tags.add("合成");
-    if (gradeSet.has(id)) tags.add("强化");
+    if (products.has(id)) tags.add("合成" + craftRefTag);
+    if (upgrades.has(id)) tags.add("强化" + gradeRefTag);
     return [...tags];
   }
 
@@ -1928,13 +1931,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
       const srcTags = isCustom ? [] : itemSourcesSummary(tier.id);
       const baseSrcTags = isCustom ? ["自訂裝備"] : (srcTags.length ? srcTags : itemSourcesSummary(item.id));
       const matHref = isCustom ? "" : buildHash(`/s/${serverKey}/materials`, { q: disp.label, open: tier.id });
-      const craftHref = isCustom
-        ? ""
-        : craftSet.has(tier.id)
-          ? buildHash(`/s/${serverKey}/craft`, { open: tier.id, tab: "craft" })
-          : gradeSet.has(tier.id)
-            ? buildHash(`/s/${serverKey}/craft`, { open: tier.id, tab: "gradeup" })
-            : "";
+      const craftHref = isCustom ? "" : recipeHref(tier.id);
 
       return `
         <div class="ddonInspect">
@@ -2358,11 +2355,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate) 
         const tags = itemSourcesSummary(tier.id);
         const baseTags = tags.length ? tags : itemSourcesSummary(item.id);
         const matHref = buildHash(`/s/${serverKey}/materials`, { q: disp.label, open: tier.id });
-        const craftHref = craftSet.has(tier.id)
-          ? buildHash(`/s/${serverKey}/craft`, { open: tier.id, tab: "craft" })
-          : gradeSet.has(tier.id)
-            ? buildHash(`/s/${serverKey}/craft`, { open: tier.id, tab: "gradeup" })
-            : "";
+        const craftHref = recipeHref(tier.id);
         sourceRows.push(`
           <div class="builderSourceRow">
             ${equipIconHtml(item, 24)}
