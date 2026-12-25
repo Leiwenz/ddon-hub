@@ -4,6 +4,7 @@ const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
+const { readSnapshot } = require('./snapshots.js')
 
 const root = path.join(__dirname, '..')
 const site = path.join(root, 'dist', 'site')
@@ -395,7 +396,7 @@ function checkCatalogues(meta, equipment, quests, craft, mapMeta, legacyQuestPac
   'Invalid Legacy board quest')
   const questBytes = readFile('data/quests.json').length
   assert(questBytes < 3.5 * 1024 * 1024 &&
-    fs.statSync(path.join(root, 'src', 'servers', 'quests.json')).size === questBytes, 'Invalid quest snapshot size')
+    readSnapshot('quests.json').equals(readFile('data/quests.json')), 'Invalid quest snapshot size')
   assert.deepEqual(meta.phase2Counts, { weapons, armors, quests: quests.quests.length }, 'Phase 2 counts')
   console.log(`  ok  equipment: ${weapons} weapons, ${armors} armors, ${tiers.size} tiers, ${jobs.length} jobs`)
   console.log(`  ok  quests: ${quests.quests.length} (${types.main} main, ${types.world} world, ${types.personal} personal), ${variants} variants, ${rewards} reward entries, ${localizedNpcs} localized NPCs`)
@@ -470,12 +471,12 @@ function main() {
   for (const prefix of [String.raw`images\/icons\/`, String.raw`images\/icon-job_`]) {
     assert(worker.includes(prefix), `Worker asset allowlist is missing ${prefix}`)
   }
-  const workers = fs.readdirSync(path.join(root, 'worker'))
-    .filter((name) => /\.m?js$/.test(name)).map((name) => 'worker/' + name)
+  const scriptsIn = dir => fs.readdirSync(path.join(root, dir))
+    .filter(name => /\.m?js$/.test(name)).map(name => dir + '/' + name)
+  const workers = scriptsIn('worker')
   for (const file of workers) checkSyntax(path.join(root, file))
   const scan = [
-    'scripts/sync-data.mjs', 'scripts/lib/coordinates.mjs', 'scripts/lib/sources.mjs', 'scripts/lib/catalogues.mjs', 'scripts/lib/translations.mjs',
-    'build/make-web.js', 'build/web-check.js', 'build/fetch-news.js', 'src/news-parser.mjs',
+    'scripts/sync-data.mjs', ...scriptsIn('scripts/lib'), ...scriptsIn('build'), 'src/news-parser.mjs',
     ...workers, ...modules.map((name) => `web/js/${name}`),
   ]
   const coordinateOutput = /(?:\b[xy][ \t]*[:：]|\bXY\b|坐标|\b(?:coords?|toPx|toLatLng)\b|\.xy\b)/iu

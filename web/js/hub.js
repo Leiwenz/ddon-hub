@@ -14,31 +14,49 @@ import {
   loadQuests,
   loadServerPack,
   monsterDisplayName,
+  snapshotIndex,
   stageDisplayName,
 } from "./store.js";
 
 const SERVER_ORDER = ["revival", "rising", "legacy"];
 
-export async function renderHub(root, meta, serverKey, navigate) {
-  const srvInfo = meta.servers?.[serverKey];
-  if (!srvInfo) {
-    navigate("#/");
-    return;
-  }
+const channels = {
+  revival: [
+    {
+      vkey: "br", title: "Boss Rush · 首領連戰地下城", accent: "warn", maxVisible: 12,
+      badge: "仅限 Boss Rush 频道",
+      desc: "终局连战地下城，仅可通过 Boss Rush 频道进入。以下副本自动同步自本服 EnemySpawnBR.json，点击直达对应副本地图查看 Boss 与掉落。",
+    },
+    {
+      vkey: "custom", title: "自定义频道专属改动（Custom）", accent: "accent", maxVisible: 10,
+      changes: " 处与普通频道不同",
+      desc: "包含服务器自定义刷怪、奖励迷宫等改动配置，仅在自定义频道生效。点击下方按钮直达对应改动副本。",
+    },
+  ],
+  rising: [
+    {
+      vkey: "channel4", title: "Channel 4 · 独立高难频道", accent: "warn", maxVisible: 12,
+      changes: " 个区域有独立改动",
+      desc: "DDO Rising 的独立高难改版频道，拥有独立的怪物等级、掉落表、采集点与商店配置。以下按高难副本优先列出部分核心区域。",
+    },
+  ],
+  legacy: [
+    {
+      vkey: "quest", title: "任务怪分布（Quest Spawns）", accent: "accent", maxVisible: 10,
+      extraLink: { label: "📜 任务图鉴", href: buildHash("/s/legacy/quests") },
+      desc: "仅在接取对应世界任务后出现的专属任务怪，带独立任务掉落表与实时坐标。也可前往「任务图鉴」按具体任务直跳点位。",
+    },
+    {
+      vkey: "caution", title: "警戒怪分布（Caution Spawns）", accent: "warn", maxVisible: 10,
+      desc: "各地图特定点位刷新的强力警戒怪，拥有独立掉落表与坐标。点击下方区域直接查看本服警戒怪点位。",
+    },
+  ],
+};
 
-  const [pack, craft, mapMeta] = await Promise.all([loadServerPack(serverKey), loadCraft(), loadMapMeta()]);
-  if (!root.isConnected) return;
+const hubIndex = snapshotIndex((meta, pack, craft, mapMeta, serverKey) => {
+  const { rows: activeCraft } = recipeSource(craft, serverKey);
   const stageToBlock = mapMeta.stageToBlock || {};
   const hasServerMap = (sid) => isMapBlockAvailable(mapMeta.blocks?.[stageToBlock[sid]?.block], serverKey);
-  const srcStats = pack.itemSources?.stats || {};
-  const variants = srvInfo.variants ? Object.entries(srvInfo.variants) : [];
-  const totalSpots = variants.length
-    ? variants.reduce((s, [, v]) => s + (v.stats?.spots || 0), 0)
-    : srvInfo.stats?.spots || 0;
-
-  const { rows: activeCraft, craftRefTag } = recipeSource(craft, serverKey);
-  const craftCount = activeCraft.length;
-
   function stageStatsForVariant(vd) {
     const byStage = new Map();
     for (const sp of vd?.spots || []) {
@@ -67,16 +85,7 @@ export async function renderHub(root, meta, serverKey, navigate) {
 
   function buildChannelGuides() {
     const srvVars = pack.server?.variants || {};
-    const normalMap = stageStatsForVariant(srvVars.normal);
-    const diffStages = (vkey) => {
-      const vMap = stageStatsForVariant(srvVars[vkey]);
-      const out = [];
-      for (const st of vMap.values()) {
-        const base = normalMap.get(st.sid);
-        if (!base || base.sig !== st.sig) out.push(st);
-      }
-      return out;
-    };
+    const normalMap = serverKey !== "legacy" && stageStatsForVariant(srvVars.normal);
     const isFieldStage = (sid) => /^field/i.test(stageToBlock[sid]?.block || "");
     const sortDungeonFirst = (list) =>
       list.sort(
@@ -87,99 +96,162 @@ export async function renderHub(root, meta, serverKey, navigate) {
       );
 
     const guides = [];
-    if (serverKey === "revival") {
-      const voidSt = normalMap.get("4697");
-      if (voidSt) {
-        guides.push({
-          vkey: "normal",
-          title: "虛空雷斯塔尼亞（Void Lestania）· Revival 專屬終局地圖",
-          badge: `${voidSt.spots} 刷怪点 · Lv.${voidSt.minLv}~${voidSt.maxLv}`,
-          accent: "warn",
-          desc: "Revival 原创终局平行世界地图（普通频道舞台 #4697），复用雷斯塔尼亚大陆坐标，包含 42 张专属虚空掉落表。掉落的虛空結晶 / 高濃度虛空結晶可在制作室直接合成 13 把虛空（遺物）武器。",
-          stages: [voidSt],
-          totalStages: 1,
-          maxVisible: 1,
-          extraLinks: [
-            { label: "💎 查虛空結晶掉落", href: buildHash("/s/revival/materials", { q: "虛空結晶" }) },
-            { label: "⚔️ 查虛空武器配方", href: buildHash("/s/revival/craft", { q: "虛空" }) },
-          ],
-        });
+    const voidSt = serverKey === "revival" && normalMap.get("4697");
+    if (voidSt) {
+      guides.push({
+        vkey: "normal",
+        title: "虛空雷斯塔尼亞（Void Lestania）· Revival 專屬終局地圖",
+        badge: `${voidSt.spots} 刷怪点 · Lv.${voidSt.minLv}~${voidSt.maxLv}`,
+        accent: "warn",
+        desc: "Revival 原创终局平行世界地图（普通频道舞台 #4697），复用雷斯塔尼亚大陆坐标，包含 42 张专属虚空掉落表。掉落的虛空結晶 / 高濃度虛空結晶可在制作室直接合成 13 把虛空（遺物）武器。",
+        stages: [voidSt],
+        maxVisible: 1,
+        extraLinks: [
+          { label: "💎 查虛空結晶掉落", href: buildHash("/s/revival/materials", { q: "虛空結晶" }) },
+          { label: "⚔️ 查虛空武器配方", href: buildHash("/s/revival/craft", { q: "虛空" }) },
+        ],
+      });
+    }
+    for (const guide of channels[serverKey] || []) {
+      const { vkey } = guide;
+      if (!srvVars[vkey]) continue;
+      let stages = [...stageStatsForVariant(srvVars[vkey]).values()];
+      if (guide.changes) stages = stages.filter(s => normalMap.get(s.sid)?.sig !== s.sig);
+      if (vkey === "br") {
+        const primary = stages.filter(s => !isFieldStage(s.sid) && s.maxLv >= 90);
+        if (primary.length) stages = primary;
       }
-      if (srvVars.br) {
-        const stages = sortDungeonFirst([...stageStatsForVariant(srvVars.br).values()]);
-        const primary = stages.filter((s) => !isFieldStage(s.sid) && s.maxLv >= 90);
-        const shown = primary.length > 0 ? primary : stages;
-        guides.push({
-          vkey: "br",
-          title: "Boss Rush · 首領連戰地下城",
-          badge: "仅限 Boss Rush 频道",
-          accent: "warn",
-          desc: "终局连战地下城，仅可通过 Boss Rush 频道进入。以下副本自动同步自本服 EnemySpawnBR.json，点击直达对应副本地图查看 Boss 与掉落。",
-          stages: shown,
-          totalStages: stages.length,
-          maxVisible: 12,
-        });
-      }
-      if (srvVars.custom) {
-        const diffs = sortDungeonFirst(diffStages("custom"));
-        guides.push({
-          vkey: "custom",
-          title: "自定义频道专属改动（Custom）",
-          badge: `${diffs.length} 处与普通频道不同`,
-          accent: "accent",
-          desc: "包含服务器自定义刷怪、奖励迷宫等改动配置，仅在自定义频道生效。点击下方按钮直达对应改动副本。",
-          stages: diffs,
-          totalStages: diffs.length,
-          maxVisible: 10,
-        });
-      }
-    } else if (serverKey === "rising") {
-      if (srvVars.channel4) {
-        const diffs = sortDungeonFirst(diffStages("channel4"));
-        guides.push({
-          vkey: "channel4",
-          title: "Channel 4 · 独立高难频道",
-          badge: `${diffs.length} 个区域有独立改动`,
-          accent: "warn",
-          desc: "DDO Rising 的独立高难改版频道，拥有独立的怪物等级、掉落表、采集点与商店配置。以下按高难副本优先列出部分核心区域。",
-          stages: diffs,
-          totalStages: diffs.length,
-          maxVisible: 12,
-        });
-      }
-    } else if (serverKey === "legacy") {
-      if (srvVars.quest) {
-        const stages = sortDungeonFirst([...stageStatsForVariant(srvVars.quest).values()]);
-        guides.push({
-          vkey: "quest",
-          title: "任务怪分布（Quest Spawns）",
-          badge: `覆盖 ${stages.length} 个副本/区域`,
-          accent: "accent",
-          desc: "仅在接取对应世界任务后出现的专属任务怪，带独立任务掉落表与实时坐标。也可前往「任务图鉴」按具体任务直跳点位。",
-          stages,
-          totalStages: stages.length,
-          maxVisible: 10,
-          extraLink: { label: "📜 任务图鉴", href: buildHash(`/s/${serverKey}/quests`) },
-        });
-      }
-      if (srvVars.caution) {
-        const stages = sortDungeonFirst([...stageStatsForVariant(srvVars.caution).values()]);
-        guides.push({
-          vkey: "caution",
-          title: "警戒怪分布（Caution Spawns）",
-          badge: `覆盖 ${stages.length} 个副本/区域`,
-          accent: "warn",
-          desc: "各地图特定点位刷新的强力警戒怪，拥有独立掉落表与坐标。点击下方区域直接查看本服警戒怪点位。",
-          stages,
-          totalStages: stages.length,
-          maxVisible: 10,
-        });
-      }
+      const badge = guide.changes ? stages.length + guide.changes
+        : guide.badge || `覆盖 ${stages.length} 个副本/区域`;
+      guides.push({ ...guide, badge, stages: sortDungeonFirst(stages) });
     }
     return guides;
   }
 
-  const channelGuides = buildChannelGuides();
+  // Keep the large catalogue requests off the initial Hub load.
+  const monIds = new Set();
+  const vList = pack.server.variants
+    ? Object.values(pack.server.variants)
+    : [{ spots: pack.server?.spots || [] }];
+  for (const vd of vList) {
+    for (const sp of vd.spots || []) monIds.add(sp[0]);
+  }
+  const enemyIdx = [...monIds].map((mid) => {
+    const d = monsterDisplayName(meta, mid);
+    return {
+      mid,
+      label: d.label,
+      sub: d.sub,
+      hay: foldText(`${mid} ${d.zh} ${d.ja} ${d.en}`, meta.charMap),
+    };
+  });
+
+  const itemIds = Object.keys(pack.itemSources?.items || {});
+  const itemIdSet = new Set(itemIds);
+  const itemIdx = itemIds.map((iid) => {
+    const it = itemDisplay(meta, craft, iid);
+    return {
+      iid,
+      label: it.label,
+      sub: it.jaLabel,
+      hay: foldText(`${iid} ${it.zh} ${it.ja} ${it.en}`, meta.charMap),
+    };
+  });
+  const craftOnlySeen = new Set();
+  const craftOnlyIdx = [];
+  for (const r of activeCraft) {
+    const id = String(r.id);
+    if (itemIdSet.has(id) || craftOnlySeen.has(id)) continue;
+    craftOnlySeen.add(id);
+    const it = itemDisplay(meta, craft, id);
+    const isVoid = /void|虛空|虚空/i.test(`${it.label} ${it.en}`);
+    craftOnlyIdx.push({
+      id,
+      c: Number(r.c),
+      label: it.label,
+      hay: foldText(`${id} ${it.zh} ${it.ja} ${it.en} ${isVoid ? "遗物 relic" : ""}`, meta.charMap),
+    });
+  }
+  const placeIdx = Object.entries(meta.stages)
+    .filter(([stage]) => hasServerMap(stage))
+    .map(([stage, { zh, ja, en }]) => ({
+      label: `📍 ${zh || ja || en || stage}`, href: buildHash(`/s/${serverKey}/map`, { stage }),
+      hay: foldText([stage, zh, ja, en].join(" "), meta.charMap),
+    }));
+  const jobIdx = Object.entries(meta.terms?.jobs || {}).map(([job, zh]) => ({
+    label: `📖 ${zh}`, href: buildHash(`/s/${serverKey}/skills`, { job }),
+    hay: foldText(`${zh} ${job.replace(/_/g, " ")}`, meta.charMap),
+  }));
+
+  return { channelGuides: buildChannelGuides(), itemIdx, enemyIdx, placeIdx, jobIdx, craftOnlyIdx };
+});
+
+const extendedIndex = snapshotIndex((meta, craft, equipment, quests, craftOnlyIdx, serverKey, questHash, questIndex) => {
+  const gear = equipment.items.map((item) => ({
+    item, label: `${item.kind === "weapon" ? "⚔️" : "🛡️"} ${equipmentDisplay(meta, item).label}`,
+    ids: new Set([item.id, ...item.tiers.map((tier) => tier.id)]), hay: equipmentSearchText(meta, item),
+  }));
+  const customQuests = serverKey === "revival"
+    ? (quests.serverData?.revival?.customQuests || []).map((row) => ({
+        label: `🎄 ${row.titleZh || row.titleOrig} · Revival 专属`,
+        href: buildHash(`/s/${serverKey}/quests`, { custom: row.id }),
+        ids: new Set([row.id]),
+        hay: foldText([row.id, row.titleZh, row.titleOrig, row.descZh, ...(row.stepsZh || [])].join(" "), meta.charMap),
+      }))
+    : [];
+  return [
+    gear.filter(({ item }) => item.kind === "weapon"),
+    gear.filter(({ item }) => item.kind === "armor"),
+    craftOnlyIdx
+      .filter(({ id }) => !equipment.byId.has(id))
+      .map(({ id, c, label, hay }) => {
+        const weapon = serverKey === "revival" && Object.hasOwn(CRAFT_WEAPON_MAP, c);
+        return {
+          label: weapon ? `⚔️ ${label} · 制作` : `⚒️ ${label} · 合成`,
+          href: buildHash(`/s/${serverKey}/${weapon ? "weapons" : "craft"}`, { q: label, open: id }),
+          ids: new Set([id]), hay, limit: 16,
+        };
+      }),
+    customQuests,
+    questIndex(meta, craft, quests, equipment).entries.map(({ quest, hay }) => ({
+      label: `📜 ${quest.nameZh || quest.name} · ${quest.groupLabel}`, href: questHash(serverKey, quest),
+      ids: new Set([quest.id]), hay,
+    })),
+  ];
+});
+
+// Stable primary key (exact ID first), with bounded space even for "1".
+export function searchHits(rows, q, limit, exact) {
+  const first = [], rest = [];
+  for (const row of rows) {
+    if (!row.hay.includes(q)) continue;
+    if (exact(row)) first.push(row);
+    else if (rest.length < limit) rest.push(row);
+    if (first.length === limit) break;
+  }
+  return first.concat(rest).slice(0, limit);
+}
+
+export async function renderHub(root, meta, serverKey, navigate) {
+  const srvInfo = meta.servers?.[serverKey];
+  if (!srvInfo) {
+    navigate("#/");
+    return;
+  }
+
+  const [pack, craft, mapMeta] = await Promise.all([loadServerPack(serverKey), loadCraft(), loadMapMeta()]);
+  if (!root.isConnected) return;
+  const srcStats = pack.itemSources?.stats || {};
+  const variants = srvInfo.variants ? Object.entries(srvInfo.variants) : [];
+  const totalSpots = variants.length
+    ? variants.reduce((s, [, v]) => s + (v.stats?.spots || 0), 0)
+    : srvInfo.stats?.spots || 0;
+
+  const { rows: activeCraft, craftRefTag } = recipeSource(craft, serverKey);
+  const craftCount = activeCraft.length;
+
+  const { channelGuides, itemIdx, enemyIdx, placeIdx, jobIdx, craftOnlyIdx } =
+    hubIndex(meta, pack, craft, mapMeta, serverKey);
   const renderGuideStageBtn = (vkey, st) => {
     const sd = stageDisplayName(meta, st.sid);
     const lvTag = st.maxLv > 0 ? (st.minLv === st.maxLv ? `Lv${st.maxLv}` : `Lv${st.minLv}~${st.maxLv}`) : "";
@@ -372,61 +444,6 @@ export async function renderHub(root, meta, serverKey, navigate) {
     });
   });
 
-  // Keep the large catalogue requests off the initial Hub load.
-  const monIds = new Set();
-  const vList = pack.server.variants
-    ? Object.values(pack.server.variants)
-    : [{ spots: pack.server?.spots || [] }];
-  for (const vd of vList) {
-    for (const sp of vd.spots || []) monIds.add(sp[0]);
-  }
-  const enemyIdx = [...monIds].map((mid) => {
-    const d = monsterDisplayName(meta, mid);
-    return {
-      mid,
-      label: d.label,
-      sub: d.sub,
-      hay: foldText(`${mid} ${d.zh} ${d.ja} ${d.en}`, meta.charMap),
-    };
-  });
-
-  const itemIds = Object.keys(pack.itemSources?.items || {});
-  const itemIdSet = new Set(itemIds);
-  const itemIdx = itemIds.map((iid) => {
-    const it = itemDisplay(meta, craft, iid);
-    return {
-      iid,
-      label: it.label,
-      sub: it.jaLabel,
-      hay: foldText(`${iid} ${it.zh} ${it.ja} ${it.en}`, meta.charMap),
-    };
-  });
-  const craftOnlySeen = new Set();
-  const craftOnlyIdx = [];
-  for (const r of activeCraft) {
-    const id = String(r.id);
-    if (itemIdSet.has(id) || craftOnlySeen.has(id)) continue;
-    craftOnlySeen.add(id);
-    const it = itemDisplay(meta, craft, id);
-    const isVoid = /void|虛空|虚空/i.test(`${it.label} ${it.en}`);
-    craftOnlyIdx.push({
-      id,
-      c: Number(r.c),
-      label: it.label,
-      hay: foldText(`${id} ${it.zh} ${it.ja} ${it.en} ${isVoid ? "遗物 relic" : ""}`, meta.charMap),
-    });
-  }
-  const placeIdx = Object.entries(meta.stages)
-    .filter(([stage]) => hasServerMap(stage))
-    .map(([stage, { zh, ja, en }]) => ({
-      label: `📍 ${zh || ja || en || stage}`, href: buildHash(`/s/${serverKey}/map`, { stage }),
-      hay: foldText([stage, zh, ja, en].join(" "), meta.charMap),
-    }));
-  const jobIdx = Object.entries(meta.terms?.jobs || {}).map(([job, zh]) => ({
-    label: `📖 ${zh}`, href: buildHash(`/s/${serverKey}/skills`, { job }),
-    hay: foldText(`${zh} ${job.replace(/_/g, " ")}`, meta.charMap),
-  }));
-
   const searchInput = root.querySelector("#hubQuickSearch");
   const resultsHost = root.querySelector("#hubSearchResults");
   let phase2Index;
@@ -438,10 +455,8 @@ export async function renderHub(root, meta, serverKey, navigate) {
       resultsHost.innerHTML = "";
       return;
     }
-    const eHits = enemyIdx.filter((e) => e.hay.includes(q))
-      .sort((a, b) => Number(b.mid.toLowerCase() === q) - Number(a.mid.toLowerCase() === q)).slice(0, 8);
-    const iHits = itemIdx.filter((i) => i.hay.includes(q))
-      .sort((a, b) => Number(b.iid === q) - Number(a.iid === q)).slice(0, 12);
+    const eHits = searchHits(enemyIdx, q, 8, e => e.mid.toLowerCase() === q);
+    const iHits = searchHits(itemIdx, q, 12, i => i.iid === q);
     const basicHits = [
       ...jobIdx.filter((job) => job.hay.includes(q)),
       ...placeIdx.filter((place) => place.hay.includes(q)).slice(0, 6),
@@ -457,43 +472,8 @@ export async function renderHub(root, meta, serverKey, navigate) {
     if (!phase2Index) {
       draw(basicHits, "正在搜索装备和任务…");
       phase2Index = Promise.all([loadEquipment(), loadQuests(), import("./quests-view.js")])
-        .then(([equipment, quests, { questHash, questSearchText }]) => {
-          const gear = equipment.items.map((item) => ({
-            item, label: `${item.kind === "weapon" ? "⚔️" : "🛡️"} ${equipmentDisplay(meta, item).label}`,
-            ids: new Set([item.id, ...item.tiers.map((tier) => tier.id)]), hay: equipmentSearchText(meta, item),
-          }));
-          const customQuests = serverKey === "revival"
-            ? (quests.serverData?.revival?.customQuests || []).map((row) => ({
-                label: `🎄 ${row.titleZh || row.titleOrig} · Revival 专属`,
-                href: buildHash(`/s/${serverKey}/quests`, { custom: row.id }),
-                ids: new Set([row.id]),
-                hay: foldText([row.id, row.titleZh, row.titleOrig, row.descZh, ...(row.stepsZh || [])].join(" "), meta.charMap),
-              }))
-            : [];
-          return [
-            gear.filter(({ item }) => item.kind === "weapon"),
-            gear.filter(({ item }) => item.kind === "armor"),
-            craftOnlyIdx
-              .filter(({ id }) => !equipment.byId.has(id))
-              .map((r) => ({
-                label:
-                  serverKey === "revival" && Object.hasOwn(CRAFT_WEAPON_MAP, r.c)
-                    ? `⚔️ ${r.label} · 制作`
-                    : `⚒️ ${r.label} · 合成`,
-                href:
-                  serverKey === "revival" && Object.hasOwn(CRAFT_WEAPON_MAP, r.c)
-                    ? buildHash(`/s/${serverKey}/weapons`, { q: r.label, open: r.id })
-                    : buildHash(`/s/${serverKey}/craft`, { q: r.label, open: r.id }),
-                ids: new Set([r.id]),
-                hay: r.hay,
-                limit: 16,
-              })),
-            customQuests,
-            quests.quests.map((quest) => ({
-              label: `📜 ${quest.nameZh || quest.name} · ${quest.groupLabel}`, href: questHash(serverKey, quest),
-              ids: new Set([quest.id]), hay: questSearchText(meta, craft, quest, equipment),
-            })),
-          ];
+        .then(([equipment, quests, { questHash, questIndex }]) => {
+          return extendedIndex(meta, craft, equipment, quests, craftOnlyIdx, serverKey, questHash, questIndex);
         }).catch((error) => {
           phase2Index = null;
           throw error;
@@ -502,8 +482,7 @@ export async function renderHub(root, meta, serverKey, navigate) {
     try {
       const index = await phase2Index;
       if (version !== searchVersion || !root.isConnected) return;
-      const catalogueHits = index.flatMap((group) => group.filter(({ hay }) => hay.includes(q))
-        .sort((a, b) => Number(b.ids.has(q)) - Number(a.ids.has(q))).slice(0, group[0]?.limit || 8)
+      const catalogueHits = index.flatMap(group => searchHits(group, q, group[0]?.limit || 8, row => row.ids.has(q))
         .map(({ item, href, ids, label }) => ({
           label, href: item ? equipmentHash(serverKey, item, ids.has(q) ? q : item.id) : href,
         })));

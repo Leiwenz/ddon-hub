@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createBuildModel, GEAR_SLOTS, JOB_ORDER } from "../web/js/builder-model.js";
+import { createBuildModel, GEAR_SLOTS, JOB_ORDER, EMBLEM_STAT_DEFS, normalizeEmblem, repeatsInnate } from "../web/js/builder-model.js";
+import { readFileSync } from "node:fs";
+import { clearDataCache, loadMeta, loadEquipment, loadBuilder } from "../web/js/store.js";
 import { decodeBuild, decodeBuildAny, encodeBuild, encodeBuildCompressed, packBuildV2, unpackBuildV2 } from "../web/js/builder-codec.js";
 import { writePublishedEntry, loadPublishedMap } from "../web/js/builder-storage.js";
 
@@ -95,4 +97,44 @@ test("damaged author storage is never silently replaced by a new empty map", asy
   assert.deepEqual(loadPublishedMap(), { "revival:old": { name: "A" }, "legacy:new": { name: "B" } });
   await writePublishedEntry("revival:old", null);
   assert.deepEqual(loadPublishedMap(), { "legacy:new": { name: "B" } });
+});
+
+test("emblem stats, innate jewelry effects and socket limits agree with the actual catalogue", async t => {
+  clearDataCache();
+  t.after(clearDataCache);
+  t.mock.method(globalThis, "fetch", async url => new Response(readFileSync(new URL("../dist/site/" + url, import.meta.url))));
+  const state = { job: "fighter", gear: {}, abilities: [] };
+  const [meta, gear, builder] = await Promise.all([loadMeta(), loadEquipment(), loadBuilder()]);
+  const model = createBuildModel(state, meta, "revival", gear, builder);
+  const fields = { atk: "totalAtk", matk: "totalMatk", blow: "blowSlash", crit: "crit", fat: "fatigue",
+    ko: "knockout", end: "endurance", heal: "healing", hp: "maxHp", st: "maxSt" };
+  assert.deepEqual(EMBLEM_STAT_DEFS.map(([k]) => k), Object.keys(fields));
+  for (const [k, , value] of EMBLEM_STAT_DEFS) {
+    state.emblem = normalizeEmblem({ stats: { [k]: value } });
+    const totals = model.computeTotals();
+    for (const [stat, field] of Object.entries(fields)) assert.equal(totals[field], stat === k ? value : 0);
+    assert.equal(totals.blowBlunt, totals.blowSlash);
+    assert.equal(totals.totalCost, 0);
+  }
+  state.emblem = null;
+  const native = new Set();
+  for (const item of gear.items) {
+    const slot = item.slot === "jewelry" ? "jewelry1" : item.slot;
+    state.gear = { [slot]: { id: item.id, plus: 3 } };
+    const part = model.resolveSlot(slot);
+    assert.ok(part.crestCount <= 4);
+    if (["jewelry", "accessory"].includes(item.slot)) assert.equal(part.crestCount, 0);
+    if (["main", "sub", "head", "body", "arms", "legs"].includes(item.slot)) {
+      assert.equal(part.crestCount, Math.min(4, part.baseCrest + 3));
+    }
+    if (!part.innate) continue;
+    native.add(item.id);
+    const before = model.computeTotals();
+    const duplicate = { ...part.innate, lv: 6 };
+    if (duplicate.t === "pur") duplicate.t = "red";
+    assert.equal(repeatsInnate(duplicate, part.innate), true);
+    state.gear[slot].bonuses = [duplicate];
+    assert.deepEqual(model.computeTotals(), before);
+  }
+  assert.ok(native.size >= 61, "missing innate jewelry effects, got " + native.size);
 });

@@ -81,16 +81,24 @@ npm run sync:news    # 抓取官方公告快照到 src/news.js
 npm run build        # 重建 dist/site/ 的页面、静态资源和十个 JSON 分包
 npm run check        # 静态资源、模块语法、Worker 路由、数据契约与离线回归测试
 npm test             # 只运行 Node.js 回归测试，需要已有 dist/site
+npm run bench        # 三服六类视图的离线首轮、重复耗时与输出摘要
+npm run snapshots:export -- ./offline-export  # 在空目录中还原九份明文源快照
 ```
 
 同步默认直连上游。可用 `node scripts/sync-data.mjs --cache-dir <目录>` 在本地调试时复用下载的原始数据。
+
+### 离线源快照
+
+新检出直接运行 `npm run build` 即可。七份大数据由 `src/servers/*.json.br` 保存，`coords.json` 和 `map-meta.json` 仍是明文。线上十个 `/data/*.json` 路径与结构不变。读取仓库源文件的外部脚本应使用 `build/snapshots.js` 的 `readSnapshot(name)`，或先导出明文。引用旧 GitHub Raw 源路径的工具需要改读相应的 `.json.br` 并解压。
+
+`npm run snapshots:export` 默认补齐 `src/servers/` 下缺少的明文，遇到内容不同的文件会停止，避免覆盖本地编辑。`git pull` 后忽略的明文可能过时，优先导出到新的空目录。仅当确认七份明文都是要保留的同一版本时才手动执行 `npm run snapshots:pack`。日常同步自动写出两种格式，构建始终读取版本控制中的快照。详细约束、历史问题与复现命令见 [回归验证](docs/INVARIANTS.md)。
 
 ## 架构与数据校验
 
 - `web/` 提供首页、服务器总览、互动地图、图鉴和配装器。原生 ES Modules 处理哈希路由与按需加载，服务器顺序为 DDON Revival → DDO Rising → LegacyDDON。
 - `build/make-web.js` 复制静态资源并输出十个 JSON：`meta.json`、`server-revival.json`、`server-rising.json`、`server-legacy.json`、`map-meta.json`、`craft.json`、`skills.json`、`equipment.json`、`quests.json`、`builder.json`。
 - `build/web-check.js` 检查所有前端模块、10 条 Worker 路由（含 `/api/build`、`/api/gallery`、`/api/metrics/ping` 与 `/api/admin/stats`）、三服数据隔离、五处入口投影基准及十个 JSON 分包。校验五类词库、术语及简繁搜索、装备大图标至少 95% 覆盖、11 职业图标、任务汉化、配装器纹章/能力/技能完整性和 Legacy 地图关联。每个静态文件须小于 15 MiB，任务分包须小于 3.5 MiB。
-- `src/servers/map-meta.json` 保存地图分区、舞台映射、入口及采集点坐标。`src/servers/map-spawns.json` 保存每服的 `variants[vk].spawns` 和 `gather`。地图底图、装备与职业图标和刷点坐标从 `/api/map-asset/*` 读取并在边缘缓存 24 小时，客户端可回退到 GitHub Raw。
+- `src/servers/map-meta.json` 保存地图分区、舞台映射、入口及采集点坐标。`src/servers/map-spawns.json.br` 解压后保存每服的 `variants[vk].spawns` 和 `gather`。地图底图、装备与职业图标和刷点坐标从 `/api/map-asset/*` 读取并在边缘缓存 24 小时，客户端可回退到 GitHub Raw。
 
 ### 维护与排故
 

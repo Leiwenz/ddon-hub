@@ -15,7 +15,7 @@ const news = require('../src/news.js')
 
 const ROOT = path.join(__dirname, '..')
 const OUT_DIR = path.join(ROOT, 'dist', 'site')
-const SOURCE_DIR = path.join(ROOT, 'src', 'servers')
+const { readSnapshot } = require('./snapshots.js')
 const LIMIT = 15 * 1024 * 1024
 const SERVERS = ['revival', 'rising', 'legacy']
 
@@ -54,7 +54,7 @@ const HEADERS = `/*
 `
 
 function readJson(name) {
-  return JSON.parse(fs.readFileSync(path.join(SOURCE_DIR, name), 'utf8'))
+  return JSON.parse(readSnapshot(name))
 }
 
 function serverMeta({ label, declaredIn, source, defaultVariant, stats, variants }) {
@@ -95,8 +95,12 @@ function main() {
   const index = readJson('index.json')
   const sources = readJson('item-sources.json')
   const mapSpawns = readJson('map-spawns.json')
-  const { items } = readJson('equipment.json')
-  const { quests } = readJson('quests.json')
+  const shared = new Map(['map-meta.json', 'craft.json', 'equipment.json', 'quests.json', 'builder.json']
+    .map(name => [name, readSnapshot(name)]))
+  // Validate even byte-for-byte transfers before replacing a known good site.
+  for (const name of ['map-meta.json', 'craft.json', 'builder.json']) JSON.parse(shared.get(name))
+  const { items } = JSON.parse(shared.get('equipment.json'))
+  const { quests } = JSON.parse(shared.get('quests.json'))
   const weapons = items.filter((item) => item.kind === 'weapon').length
   if (sources.schemaVersion !== 2) throw new Error('Expected per-server item source schema v2')
 
@@ -151,9 +155,7 @@ function main() {
       mapGather: gather,
     })
   }
-  for (const name of ['map-meta.json', 'craft.json', 'equipment.json', 'quests.json', 'builder.json']) {
-    fs.copyFileSync(path.join(SOURCE_DIR, name), path.join(dataDir, name))
-  }
+  for (const [name, bytes] of shared) fs.writeFileSync(path.join(dataDir, name), bytes)
   const zhDict = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'zh-dict.json'), 'utf8'))
   const skillDict = zhDict.skill || {}
   const sortedSkillEntries = Object.entries(skillDict)

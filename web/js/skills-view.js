@@ -1,4 +1,4 @@
-import { esc, foldText, jobIconHtml, loadSkills, renderAnchored, toast } from "./store.js";
+import { esc, foldText, jobIconHtml, loadSkills, toggleDetail, toast } from "./store.js";
 
 const STORAGE_KEY = "ddon.notes.v1";
 
@@ -362,19 +362,10 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate, s
         return current;
       }, "备注已保存");
     }
-    const rowEl = ev.target.closest("tr[data-skill-row]");
-    if (rowEl) {
-      const id = Number(rowEl.getAttribute("data-skill-row"));
-      state.selectedId = state.selectedId === id ? null : id;
-      renderAnchored(rowEl, renderRows);
-      return;
-    }
-    const detail = ev.target.closest(".detailBox");
-    if (detail) {
-      const anchor = detail.closest("tr").previousElementSibling;
-      state.selectedId = null;
-      renderAnchored(anchor, renderRows);
-    }
+    toggleDetail(ev.target, "data-skill-row", String(state.selectedId), renderId => {
+      state.selectedId = renderId === "" ? null : Number(renderId);
+      renderRows();
+    });
   });
 
   root.querySelector("#skExportBtn")?.addEventListener("click", () => {

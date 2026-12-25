@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { readSnapshot } from "../build/snapshots.js";
 import { buildCoordsData } from "../scripts/lib/coordinates.mjs";
 import { fromPx, toPx } from "../web/js/map-projection.js";
 
-const load = name => JSON.parse(readFileSync(new URL("../src/servers/" + name + ".json", import.meta.url)));
+const load = name => JSON.parse(readSnapshot(name + ".json"));
 const map = load("map-meta");
 const snapshot = load("coords");
 

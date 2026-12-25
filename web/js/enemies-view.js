@@ -1,16 +1,136 @@
 import {
   buildHash,
-  chanceText,
+  bindPills,
+  compareNames,
+  dropChip,
   esc,
   foldText,
   itemDisplay,
   loadCraft,
   loadServerPack,
   monsterDisplayName,
-  renderAnchored,
+  toggleDetail,
   scrollToTableRow,
+  snapshotIndex,
   stageDisplayName,
 } from "./store.js";
+
+// Build per-monster index grouped strictly by (variant, stageId, exactLv, dropTableContent)
+export const enemyIndex = snapshotIndex((meta, craft, pack, variant) => {
+  const variants = pack.server?.variants || {};
+  const variantEntries = Object.entries(variants);
+  const variantRank = new Map(variantEntries.map(([vk], idx) => [vk, idx]));
+  const fallback = { label: "普通", spots: pack.server?.spots || [], drops: pack.server?.drops || {} };
+  const selectedVars =
+    variant === "all" && variantEntries.length > 0
+      ? variantEntries
+      : [[variant === "all" ? "normal" : variant, variants[variant] || fallback]];
+
+  const byMon = new Map();
+  for (const [vkey, vd] of selectedVars) {
+    const vlabel = vd.label || vkey;
+    const drops = vd.drops || {};
+    // Equal item multisets get the same short key. An empty table and a
+    // missing table still share the empty key, with separate map IDs below.
+    const signatures = new Map([["", ""]]), tableKeys = new Map();
+    for (const [tid, table] of Object.entries(drops)) {
+      const sig = (table.items || []).map(([id, lo, hi, c]) => `${id}:${lo}:${hi}:${c}`).sort().join("|");
+      if (!signatures.has(sig)) signatures.set(sig, String(signatures.size));
+      tableKeys.set(tid, signatures.get(sig));
+    }
+
+    for (const sp of vd.spots || []) {
+      const mid = sp[0];
+      const sid = String(sp[1]);
+      const lv = Number(sp[2] || 0);
+      const tids = (sp[6] || []).map(String).filter(tid => tableKeys.has(tid));
+      const dropSig = tids.length === 1 ? tableKeys.get(tids[0]) : tids.map(id => tableKeys.get(id)).sort().join(";");
+
+      let entry = byMon.get(mid);
+      if (!entry) {
+        const disp = monsterDisplayName(meta, mid);
+        entry = {
+          id: mid,
+          disp,
+          stages: new Set(),
+          spotCount: 0,
+          groups: new Map(), // "vkey|sid|lv|dropSig" -> group
+          dropIds: new Set(),
+        };
+        byMon.set(mid, entry);
+      }
+      entry.spotCount += 1;
+      entry.stages.add(sid);
+
+      const gkey = `${vkey}|${sid}|${lv}|${dropSig}`;
+      let grp = entry.groups.get(gkey);
+      if (!grp) {
+        grp = {
+          vkey,
+          vlabel,
+          sid,
+          lv,
+          spotCount: 0,
+          itemIds: new Set(),
+          tables: new Map(),
+        };
+        entry.groups.set(gkey, grp);
+      }
+      grp.spotCount += 1;
+      // Both a missing table and a real empty one have the empty signature.
+      // Preserve their distinct map IDs even when they form a single group.
+      if (!tids.length) grp.tables.set("0", []);
+      for (const tid of tids) {
+        if (grp.tables.has(tid)) continue;
+        const items = drops[tid].items || [];
+        grp.tables.set(tid, items);
+        for (const [id] of items) {
+          grp.itemIds.add(String(id));
+          entry.dropIds.add(String(id));
+        }
+      }
+    }
+  }
+
+  const list = [];
+  for (const e of byMon.values()) {
+    const groupsList = [...e.groups.values()].sort(
+      (a, b) =>
+        (variantRank.get(a.vkey) ?? 99) - (variantRank.get(b.vkey) ?? 99) ||
+        a.lv - b.lv ||
+        String(a.sid).localeCompare(String(b.sid)) ||
+        b.spotCount - a.spotCount
+    );
+    // Siblings are consecutive because channel, level and stage lead the sort.
+    for (let i = 0; i < groupsList.length;) {
+      const { vkey, sid, lv } = groupsList[i];
+      let end = i + 1;
+      while (end < groupsList.length && groupsList[end].vkey === vkey &&
+             groupsList[end].sid === sid && groupsList[end].lv === lv) end++;
+      for (let j = i; j < end; j++) {
+        const group = groupsList[j];
+        group.hasSiblingDropTables = end - i > 1;
+        group.dropGroupNo = j - i + 1;
+        group.dropGroupTotal = end - i;
+      }
+      i = end;
+    }
+    list.push({
+      id: e.id, disp: e.disp, spotCount: e.spotCount, stages: e.stages, dropIds: e.dropIds, groupsList,
+      searchText: null,
+    });
+  }
+  list.sort((a, b) => b.spotCount - a.spotCount || compareNames(a.disp.label, b.disp.label));
+  return list;
+}, 2);
+
+function searchText(meta, craft, entry) {
+  const names = ({ zh, ja, en }) => `${zh} ${ja} ${en}`;
+  return foldText([entry.id, names(entry.disp),
+    Array.from(entry.dropIds, id => names(itemDisplay(meta, craft, id))).join(" "),
+    Array.from(entry.stages, sid => names(stageDisplayName(meta, sid))).join(" "),
+  ].join(" "), meta.charMap);
+}
 
 export async function renderEnemiesView(root, meta, serverKey, query, navigate) {
   const srvInfo = meta.servers?.[serverKey];
@@ -20,11 +140,10 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
   }
 
   const [pack, craft] = await Promise.all([loadServerPack(serverKey), loadCraft()]);
+  if (!root.isConnected) return;
   const variants = pack.server?.variants || {};
   const variantEntries = Object.entries(variants);
   const hasVariants = variantEntries.length > 1;
-  const variantRank = new Map(variantEntries.map(([vk], idx) => [vk, idx]));
-
   const deepLinkOpen = query.get("open") || "";
   const state = {
     variant: query.get("variant") || "all",
@@ -37,7 +156,7 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
     limit: 200,
   };
 
-  if (state.variant !== "all" && !variants[state.variant]) {
+  if (state.variant !== "all" && !Object.hasOwn(variants, state.variant)) {
     state.variant = hasVariants ? "all" : Object.keys(variants)[0] || "normal";
   }
 
@@ -45,137 +164,7 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
     variant: state.variant === "all" ? "" : state.variant,
   });
 
-  // Build per-monster index grouped strictly by (variant, stageId, exactLv, dropTableContent)
-  function buildEnemyIndex() {
-    const fallback = { label: "普通", spots: pack.server?.spots || [], drops: pack.server?.drops || {} };
-    const selectedVars =
-      state.variant === "all" && variantEntries.length > 0
-        ? variantEntries
-        : [[state.variant === "all" ? "normal" : state.variant, variants[state.variant] || fallback]];
-
-    const byMon = new Map();
-    for (const [vkey, vd] of selectedVars) {
-      const vlabel = vd.label || vkey;
-      const drops = vd.drops || {};
-      const tableSigCache = new Map();
-      const getTableSig = (tid) => {
-        const key = String(tid);
-        if (tableSigCache.has(key)) return tableSigCache.get(key);
-        const items = drops[key]?.items || [];
-        const sig = items
-          .map((it) => `${it[0]}:${it[1]}:${it[2]}:${it[3]}`)
-          .sort()
-          .join("|");
-        tableSigCache.set(key, sig);
-        return sig;
-      };
-
-      for (const sp of vd.spots || []) {
-        const mid = sp[0];
-        const sid = String(sp[1]);
-        const lv = Number(sp[2] || 0);
-        const tids = (sp[6] || []).map(String).filter((tid) => drops[tid]);
-        const dropSig = tids.map(getTableSig).sort().join(";");
-
-        let entry = byMon.get(mid);
-        if (!entry) {
-          const disp = monsterDisplayName(meta, mid);
-          entry = {
-            id: mid,
-            disp,
-            stages: new Set(),
-            spotCount: 0,
-            groups: new Map(), // "vkey|sid|lv|dropSig" -> group
-            dropIds: new Set(),
-          };
-          byMon.set(mid, entry);
-        }
-        entry.spotCount += 1;
-        entry.stages.add(sid);
-
-        const gkey = `${vkey}|${sid}|${lv}|${dropSig}`;
-        let grp = entry.groups.get(gkey);
-        if (!grp) {
-          grp = {
-            vkey,
-            vlabel,
-            sid,
-            lv,
-            spotCount: 0,
-            tids: new Set(),
-            itemIds: new Set(),
-            tables: new Map(),
-          };
-          entry.groups.set(gkey, grp);
-        }
-        grp.spotCount += 1;
-        for (const tid of tids) {
-          const table = drops[tid];
-          if (!table) continue;
-          grp.tids.add(tid);
-          if (!grp.tables.has(tid)) {
-            grp.tables.set(tid, table.items || []);
-          }
-          for (const it of table.items || []) {
-            const iid = String(it[0]);
-            grp.itemIds.add(iid);
-            entry.dropIds.add(iid);
-          }
-        }
-      }
-    }
-
-    const list = [];
-    for (const e of byMon.values()) {
-      const dropLabels = [];
-      for (const iid of e.dropIds) {
-        const it = itemDisplay(meta, craft, iid);
-        dropLabels.push(`${it.zh} ${it.ja} ${it.en}`);
-      }
-      const stLabels = [];
-      for (const sid of e.stages) {
-        const st = stageDisplayName(meta, sid);
-        stLabels.push(`${st.zh} ${st.ja} ${st.en}`);
-      }
-      const groupsList = [...e.groups.values()].sort(
-        (a, b) =>
-          (variantRank.get(a.vkey) ?? 99) - (variantRank.get(b.vkey) ?? 99) ||
-          a.lv - b.lv ||
-          String(a.sid).localeCompare(String(b.sid)) ||
-          b.spotCount - a.spotCount
-      );
-      // Mark groups that share (vkey, sid, lv) with another distinct drop table.
-      const baseCounts = new Map();
-      for (const g of groupsList) {
-        const bk = `${g.vkey}|${g.sid}|${g.lv}`;
-        baseCounts.set(bk, (baseCounts.get(bk) || 0) + 1);
-      }
-      const baseSeen = new Map();
-      for (const g of groupsList) {
-        const bk = `${g.vkey}|${g.sid}|${g.lv}`;
-        const total = baseCounts.get(bk) || 1;
-        g.hasSiblingDropTables = total > 1;
-        if (total > 1) {
-          const idx = (baseSeen.get(bk) || 0) + 1;
-          baseSeen.set(bk, idx);
-          g.dropGroupNo = idx;
-          g.dropGroupTotal = total;
-        }
-      }
-      list.push({
-        ...e,
-        groupsList,
-        searchText: foldText(
-          `${e.id} ${e.disp.zh} ${e.disp.ja} ${e.disp.en} ${dropLabels.join(" ")} ${stLabels.join(" ")}`,
-          meta.charMap
-        ),
-      });
-    }
-    list.sort((a, b) => b.spotCount - a.spotCount || a.disp.label.localeCompare(b.disp.label, "zh"));
-    return list;
-  }
-
-  let index = buildEnemyIndex();
+  let index = enemyIndex(meta, craft, pack, state.variant);
 
   root.innerHTML = `
     <div class="wrap">
@@ -269,7 +258,7 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
     const filtered = [];
     for (const e of index) {
       const linked = state.deepLink && e.id === deepLinkOpen;
-      if (!linked && q && !e.searchText.includes(q)) continue;
+      if (!linked && q && !(e.searchText ??= searchText(meta, craft, e)).includes(q)) continue;
       if (state.item && !e.dropIds.has(state.item)) continue;
       const matchedGroups = hasGroupFilter ? e.groupsList.filter(matchesGroup) : e.groupsList;
       if (!matchedGroups.length) continue;
@@ -307,8 +296,7 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
         </tr>
       `;
       if (open) {
-        const visibleGroups = matchedGroups;
-        const groupsHtml = visibleGroups
+        const groupsHtml = matchedGroups
           .map((g) => {
             const st = stageDisplayName(meta, g.sid);
             const dropEntries = [];
@@ -325,29 +313,14 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
             if (state.item) {
               dropEntries.sort((a, b) => Number(b.isTarget) - Number(a.isTarget));
             }
-            const dropChips = dropEntries.map(({ iid, it, isTarget }) => {
-              const info = itemDisplay(meta, craft, iid);
-              const qty = it[1] !== it[2] ? ` ×${it[1]}-${it[2]}` : it[2] > 1 ? ` ×${it[2]}` : "";
-              const matHref = buildHash(`/s/${serverKey}/materials`, {
-                q: info.label,
-                open: iid,
-                variant: state.variant !== "all" ? state.variant : "",
-              });
-              return `<a class="chip${isTarget ? " hl" : ""}" href="${esc(matHref)}">${esc(info.label)} <b>${esc(chanceText(it[3]))}</b>${esc(qty)}</a>`;
+            const variant = state.variant === "all" ? "" : state.variant;
+            const dropChips = dropEntries.map(({ it, isTarget }) =>
+              dropChip(meta, craft, serverKey, variant, it, isTarget));
+            const mapHref = buildHash(`/s/${serverKey}/map`, {
+              stage: g.sid, enemy: e.id, lv: g.lv, variant: g.vkey,
+              dropTable: g.hasSiblingDropTables ? [...g.tables.keys()].join(",") : "",
+              dropItem: state.item,
             });
-            const mapParams = {
-              stage: g.sid,
-              enemy: e.id,
-              lv: g.lv,
-              variant: g.vkey,
-            };
-            if (g.hasSiblingDropTables && g.tids.size > 0) {
-              mapParams.dropTable = [...g.tids].join(",");
-            }
-            if (state.item) {
-              mapParams.dropItem = state.item;
-            }
-            const mapHref = buildHash(`/s/${serverKey}/map`, mapParams);
             return `
               <div class="spawnRow">
                 <div>
@@ -376,7 +349,7 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
                   <b>${esc(e.disp.label)}</b>
                   <span class="cardSub">${esc(e.disp.ja || e.disp.en || "")} · ${esc(e.id)}</span>
                   <span class="spacer"></span>
-                  <span class="cardSub">共 ${visibleGroups.length} 组精确分布（点击地图定位将仅高亮匹配该掉落表的点位）</span>
+                  <span class="cardSub">共 ${matchedGroups.length} 组精确分布（点击地图定位将仅高亮匹配该掉落表的点位）</span>
                 </div>
                 ${groupsHtml || `<div class="empty">当前筛选条件下没有刷点</div>`}
               </div>
@@ -398,52 +371,28 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
     }
   }
 
-  root.querySelector("#enVariants")?.addEventListener("click", (ev) => {
-    const btn = ev.target.closest("[data-var]");
-    if (!btn) return;
+  bindPills(root, "#enVariants", "data-var", variant => {
     state.deepLink = false;
-    state.variant = btn.getAttribute("data-var");
+    state.variant = variant;
     mapLink.href = mapHref();
-    root.querySelectorAll("#enVariants .pill").forEach((b) => {
-      b.classList.toggle("on", b.getAttribute("data-var") === state.variant);
+    index = enemyIndex(meta, craft, pack, variant);
+    state.limit = 200;
+    renderRows();
+  });
+  for (const [id, field] of [["#enQuery", "q"], ["#enLvMin", "lvMin"], ["#enLvMax", "lvMax"]]) {
+    root.querySelector(id)?.addEventListener("input", ev => {
+      state.deepLink = false;
+      state[field] = ev.target.value;
+      if (field === "q") state.limit = 200;
+      renderRows();
     });
-    index = buildEnemyIndex();
-    state.limit = 200;
-    renderRows();
-  });
-
-  root.querySelector("#enQuery")?.addEventListener("input", (ev) => {
-    state.deepLink = false;
-    state.q = ev.target.value;
-    state.limit = 200;
-    renderRows();
-  });
-  root.querySelector("#enLvMin")?.addEventListener("input", (ev) => {
-    state.deepLink = false;
-    state.lvMin = ev.target.value;
-    renderRows();
-  });
-  root.querySelector("#enLvMax")?.addEventListener("input", (ev) => {
-    state.deepLink = false;
-    state.lvMax = ev.target.value;
-    renderRows();
-  });
-
-  tbody.addEventListener("click", (ev) => {
-    if (ev.target.closest("a, button")) return;
-    const row = ev.target.closest("tr[data-enemy-row]");
-    if (row) {
-      const mid = row.getAttribute("data-enemy-row");
-      state.open = state.open === mid ? "" : mid;
-      renderAnchored(row, renderRows);
-      return;
-    }
-    const detail = ev.target.closest(".detailBox");
-    if (detail) {
-      const anchor = detail.closest("tr").previousElementSibling;
-      state.open = "";
-      renderAnchored(anchor, renderRows);
-    }
+  }
+  tbody.addEventListener("click", ({ target }) => {
+    if (target.closest("a, button")) return;
+    toggleDetail(target, "data-enemy-row", state.open, id => {
+      state.open = id;
+      renderRows();
+    });
   });
 
   renderItemFilterBar();

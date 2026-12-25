@@ -13,6 +13,11 @@
  * Always fetches fresh live data by default. Pass `--cache-dir <dir>` only for local debugging.
  */
 import { createHash } from "node:crypto";
+import {
+  collectDropsForServer, mergeVariantMaps, normalizeChance, parseGatherCsv,
+  parseLegacyGatherJson, parseShopsJson, parseSpecialShopsJson,
+} from "./lib/item-sources.mjs";
+import { packSnapshots } from "../build/snapshots.js";
 import fs from "node:fs";
 import { buildCoordsData } from "./lib/coordinates.mjs";
 import path from "node:path";
@@ -71,13 +76,6 @@ function parseArgs(argv) {
     }
   }
   return { cacheDir };
-}
-
-function normalizeChance(raw) {
-  const num = Number(raw || 0);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  const ratio = num <= 1 ? num : Math.min(1, num / 100);
-  return Number(ratio.toFixed(4));
 }
 
 function parseSpawn(spawn, ensureMonster, ensureStage, ensureItem) {
@@ -448,275 +446,6 @@ function buildShopOwnership(shopsFunc, npcIdMap, npcEn2Ja, zhNpc, mapParams, blo
     }
   }
   return { shopOwner, shops };
-}
-
-function collectDropsForServer(serverObj) {
-  const variants = [];
-  const hasVariants = Boolean(serverObj.variants && Object.keys(serverObj.variants).length > 0);
-  if (hasVariants) {
-    for (const [vkey, vdata] of Object.entries(serverObj.variants)) {
-      if (vdata && Array.isArray(vdata.spots) && vdata.spots.length > 0) {
-        variants.push([vkey, vdata]);
-      }
-    }
-  } else {
-    variants.push(["default", serverObj]);
-  }
-
-  // Keep each variant's drop rate and stage count isolated so single-variant filtering
-  // never shows distorted cross-variant rates or alphabetical variant order (e.g. br/channel4 before normal).
-  const variantOrder = variants.map(([vkey]) => vkey);
-  const variantRank = new Map(variantOrder.map((vkey, idx) => [vkey, idx]));
-
-  // itemId -> Map("mid|vkey", { stages: Set<sid>, chance: number })
-  const byItem = new Map();
-  for (const [vkey, vdata] of variants) {
-    for (const sp of vdata.spots) {
-      const mid = sp[0];
-      const sid = String(sp[1]);
-      for (const tid of sp[6] || []) {
-        const table = vdata.drops[String(tid)];
-        if (!table) continue;
-        for (const it of table.items || []) {
-          const iid = String(it[0]);
-          const chance = normalizeChance(it[3]);
-          let bucket = byItem.get(iid);
-          if (!bucket) {
-            bucket = new Map();
-            byItem.set(iid, bucket);
-          }
-          const k = `${mid}|${vkey}`;
-          let info = bucket.get(k);
-          if (!info) {
-            info = { mid, vkey, stages: new Set(), chance: 0 };
-            bucket.set(k, info);
-          }
-          info.stages.add(sid);
-          if (chance > info.chance) info.chance = chance;
-        }
-      }
-    }
-  }
-
-  const out = new Map();
-  for (const [iid, bucket] of byItem.entries()) {
-    const entries = [...bucket.values()]
-      .sort((a, b) => (variantRank.get(a.vkey) ?? 99) - (variantRank.get(b.vkey) ?? 99) || b.chance - a.chance)
-      .map((info) => {
-        const entry = {
-          k: "drop",
-          m: info.mid,
-          n: info.stages.size,
-          c: info.chance,
-        };
-        if (hasVariants) {
-          entry.v = [info.vkey];
-        }
-        return entry;
-      });
-    out.set(iid, entries);
-  }
-  return out;
-}
-
-function parseGatherCsv(csvText) {
-  const rows = parseCsvObjects(csvText);
-  // itemId -> Map("sid|gid", [qmin, qmax])
-  const byItem = new Map();
-  const gather = {};
-  for (const row of rows) {
-    const iid = String(row.ItemId || "").trim();
-    if (!iid) continue;
-    const sid = String(row.StageId || "").trim();
-    const gid = String(row.GroupId || "").trim();
-    const qmin = Number.parseInt(row.ItemNum || "0", 10) || 0;
-    const qmax = Number.parseInt(row.MaxItemNum || "0", 10) || 0;
-    const posId = String(row.PosId || "").trim();
-    if (sid && gid && posId) {
-      const nodes = (gather[sid] ??= {});
-      const chance = Math.round(Number(row.DropChance) * 100) / 100;
-      (nodes[`${gid}:${posId}`] ??= []).push([iid, qmin, qmax, chance]);
-    }
-    let m = byItem.get(iid);
-    if (!m) {
-      m = new Map();
-      byItem.set(iid, m);
-    }
-    m.set(`${sid}|${gid}`, [qmin, qmax]);
-  }
-
-  const out = new Map();
-  for (const [iid, spots] of byItem.entries()) {
-    const byStage = new Map();
-    for (const [k, [qmin, qmax]] of spots.entries()) {
-      const sid = k.split("|")[0];
-      let info = byStage.get(sid);
-      if (!info) {
-        info = { n: 0, qmin, qmax };
-        byStage.set(sid, info);
-      }
-      info.n++;
-      if (qmin < info.qmin) info.qmin = qmin;
-      if (qmax > info.qmax) info.qmax = qmax;
-    }
-    const entries = [];
-    for (const [sid, info] of byStage.entries()) {
-      entries.push({ k: "gather", s: sid, n: info.n, q: [info.qmin, info.qmax] });
-    }
-    out.set(iid, entries);
-  }
-  return { sources: out, gather };
-}
-
-function parseLegacyGatherJson(gathJson) {
-  const byStageRoot = gathJson?.byStage || {};
-  // itemId -> Map(sid, { n, qmin, qmax })
-  const byItem = new Map();
-  const gather = {};
-  for (const [sidKey, rows] of Object.entries(byStageRoot)) {
-    if (!Array.isArray(rows)) continue;
-    for (const row of rows) {
-      const iid = String(row.item_id ?? "").trim();
-      if (!iid) continue;
-      const sid = String(row.stage_id ?? sidKey).trim();
-      const qmin = Number.parseInt(row.min_amount ?? 1, 10) || 1;
-      const qmaxRaw = Number.parseInt(row.max_amount ?? 0, 10) || 0;
-      const qmax = qmaxRaw > 0 ? Math.max(qmin, qmaxRaw) : qmin;
-      (gather[sid] ??= []).push([iid, qmin, qmax, row.type || "", row.is_spot ? 1 : 0]);
-      let sm = byItem.get(iid);
-      if (!sm) {
-        sm = new Map();
-        byItem.set(iid, sm);
-      }
-      let info = sm.get(sid);
-      if (!info) {
-        info = { n: 0, qmin, qmax };
-        sm.set(sid, info);
-      }
-      info.n++;
-      if (qmin < info.qmin) info.qmin = qmin;
-      if (qmax > info.qmax) info.qmax = qmax;
-    }
-  }
-  const out = new Map();
-  for (const [iid, sm] of byItem.entries()) {
-    const entries = [];
-    for (const [sid, info] of sm.entries()) {
-      entries.push({ k: "gather", s: sid, n: info.n, q: [info.qmin, info.qmax] });
-    }
-    out.set(iid, entries);
-  }
-  return { sources: out, gather };
-}
-
-function parseShopsJson(shopsRaw, shopOwner) {
-  const shopSize = new Map();
-  for (const s of shopsRaw || []) {
-    shopSize.set(s.ShopId, (s.Data?.GoodsParamList || []).length);
-  }
-  const out = new Map();
-  for (const shop of shopsRaw || []) {
-    const sid = shop.ShopId;
-    const data = shop.Data || {};
-    const wallet = data.WalletType;
-    const owner = shopOwner.get(sid);
-    for (const good of data.GoodsParamList || []) {
-      const iid = String(good.ItemId);
-      const entry = {
-        k: "shop",
-        id: sid,
-        w: wallet,
-        p: good.Price,
-        st: good.Stock,
-        sn: shopSize.get(sid) || 0,
-      };
-      if (owner && owner.length > 0) {
-        entry.o = owner.slice(0, 4).map((o) => {
-          const obj = { npc: o.npc };
-          if (o.xy) obj.xy = o.xy;
-          if (o.conti) obj.conti = o.conti;
-          return obj;
-        });
-        entry.on = owner.length;
-      }
-      let list = out.get(iid);
-      if (!list) {
-        list = [];
-        out.set(iid, list);
-      }
-      list.push(entry);
-    }
-  }
-  return out;
-}
-
-function parseSpecialShopsJson(specRaw) {
-  const out = new Map();
-  for (const shop of specRaw?.shops || []) {
-    const stype = shop.shop_type;
-    for (const cat of shop.categories || []) {
-      const clabel = cat.label;
-      for (const appr of cat.appraisals || []) {
-        const cost = (appr.base_items || []).map((b) => ({
-          id: String(b.item_id),
-          n: b.amount,
-        }));
-        for (const p of appr.pool || []) {
-          const iid = String(p.item_id);
-          const entry = {
-            k: "exchange",
-            t: stype,
-            c: clabel,
-            r: appr.label,
-            cost,
-          };
-          let list = out.get(iid);
-          if (!list) {
-            list = [];
-            out.set(iid, list);
-          }
-          list.push(entry);
-        }
-      }
-    }
-  }
-  return out;
-}
-
-function mergeVariantMaps(variantMaps) {
-  // variantMaps: Array<[vkey, Map<iid, entries[]>]>
-  // Deduplicates identical entries across variants and attaches `v: [...]` in declared variant order.
-  const variantOrder = variantMaps.map(([vkey]) => vkey);
-  const out = new Map();
-  for (const [vkey, map] of variantMaps) {
-    for (const [iid, entries] of map.entries()) {
-      let bucket = out.get(iid);
-      if (!bucket) {
-        bucket = new Map();
-        out.set(iid, bucket);
-      }
-      for (const e of entries) {
-        const sig = JSON.stringify(e);
-        let existing = bucket.get(sig);
-        if (!existing) {
-          existing = { entry: { ...e }, variants: new Set() };
-          bucket.set(sig, existing);
-        }
-        existing.variants.add(vkey);
-      }
-    }
-  }
-
-  const finalMap = new Map();
-  for (const [iid, bucket] of out.entries()) {
-    const arr = [];
-    for (const { entry, variants } of bucket.values()) {
-      entry.v = variantOrder.filter((vkey) => variants.has(vkey));
-      arr.push(entry);
-    }
-    finalMap.set(iid, arr);
-  }
-  return finalMap;
 }
 
 function mapStageNumber(stageKey) {
@@ -1244,7 +973,8 @@ async function main() {
     }
   }
   const npcEn2Ja = new Map();
-  for (const row of parseCsvObjects(data.npcNamesCsv)) {
+  const npcNames = parseCsvObjects(data.npcNamesCsv);
+  for (const row of npcNames) {
     const en = String(row.en || "").trim();
     const ja = String(row.ja || "").trim();
     if (en && ja && !npcEn2Ja.has(en)) npcEn2Ja.set(en, ja);
@@ -1357,7 +1087,7 @@ async function main() {
     }
   }
   const translations = translationIndex
-    ? extractTranslations(translationIndex, quests.quests, gearNames, parseCsvObjects(data.npcNamesCsv))
+    ? extractTranslations(translationIndex, quests.quests, gearNames, npcNames)
     : JSON.parse(fs.readFileSync(ZH_QUESTS_PATH, "utf8"));
   zhDict.charMap = { ...zhDict.charMap, ...translations.charMap };
   const canonicalize = (value) => localizeTerms(value, zhDict.terms);
@@ -1534,7 +1264,7 @@ async function main() {
     "coords.json": coordsPayload, "map-meta.json": mapMeta, "map-spawns.json": mapSpawns,
     "equipment.json": equipment, "quests.json": quests, "builder.json": builder,
   };
-  for (const [name, payload] of Object.entries(outputs)) writeJsonAtomic(path.join(OUT_DIR, name), payload);
+  packSnapshots(OUT_DIR, outputs);
   if (translationIndex) {
     writeJsonAtomic(ZH_DICT_PATH, zhDict);
     writeJsonAtomic(ZH_QUESTS_PATH, translations);

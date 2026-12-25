@@ -1,5 +1,5 @@
 import { CREST_EFFECT_LABELS, INFLICT_CRESTS, SLAYER_CRESTS } from "./crest-effects.js";
-import { equipmentDisplay, foldText } from "./store.js";
+import { equipmentDisplay, foldText, snapshotIndex } from "./store.js";
 
 // Slot and job order are part of the v2 share format. Keep existing indices stable.
 export const JOB_ORDER = [
@@ -44,18 +44,12 @@ const EMBLEM_ID_SET = new Set(Object.values(JOB_EMBLEM_IDS));
 
 const INNATE_JEWELRY_MAP = new Map([
   // 無上系 12 件（固有能力，不計 Cost）
-  ["18599", { t: "ab", id: "461", lv: 1, innate: true }],
-  ["18600", { t: "ab", id: "461", lv: 1, innate: true }],
-  ["18601", { t: "ab", id: "461", lv: 1, innate: true }],
-  ["18602", { t: "ab", id: "462", lv: 1, innate: true }],
-  ["18603", { t: "ab", id: "462", lv: 1, innate: true }],
-  ["18604", { t: "ab", id: "462", lv: 1, innate: true }],
-  ["18605", { t: "ab", id: "463", lv: 1, innate: true }],
-  ["18606", { t: "ab", id: "463", lv: 1, innate: true }],
-  ["18607", { t: "ab", id: "463", lv: 1, innate: true }],
-  ["18608", { t: "ab", id: "464", lv: 1, innate: true }],
-  ["18609", { t: "ab", id: "464", lv: 1, innate: true }],
-  ["18610", { t: "ab", id: "464", lv: 1, innate: true }],
+  ...[
+    ["461", "18599", "18600", "18601"],
+    ["462", "18602", "18603", "18604"],
+    ["463", "18605", "18606", "18607"],
+    ["464", "18608", "18609", "18610"],
+  ].flatMap(([id, ...items]) => items.map(item => [item, { t: "ab", id, lv: 1, innate: true }])),
   // 極系列四天王 44 件（固有紫色特效）
   ...["21369", "21370", "21371", "21372", "21373", "21374", "21375", "21376", "21377", "21378", "21605"]
     .map((id) => [id, { t: "pur", text: "極限衝刺ST減少消耗", desc: "衝刺時消耗的耐力大幅減少，且移動速度提升", innate: true }]),
@@ -76,6 +70,12 @@ const INNATE_JEWELRY_MAP = new Map([
 function getInnateJewelryBonus(item) {
   if (!item || item.slot !== "jewelry") return null;
   return INNATE_JEWELRY_MAP.get(String(item.id)) || null;
+}
+
+export function repeatsInnate(b, innate) {
+  if (!innate) return false;
+  if (b.t === "red" || b.t === "pur") return innate.t === "pur" && b.text === innate.text;
+  return innate.t === "ab" && String(b.id) === String(innate.id);
 }
 
 export const EMBLEM_STAT_DEFS = [
@@ -212,14 +212,11 @@ export function normalizeEmblem(raw, legacyNote = "") {
     const srcGems = Array.isArray(raw.g) ? raw.g : Array.isArray(raw.gems) ? raw.gems : [];
     for (let i = 0; i < 4; i++) {
       const g = srcGems[i];
-      if (!g) continue;
-      if (Array.isArray(g)) {
-        if (g[0] === "ab" && g[1]) out.gems[i] = { t: "ab", id: String(g[1]), lv: Math.max(1, Math.min(10, Number(g[2] || 6))) };
-        else if (g[0] === "red" && g[1]) out.gems[i] = { t: "red", text: String(g[1]).slice(0, 60) };
-      } else if (typeof g === "object") {
-        if (g.t === "ab" && g.id) out.gems[i] = { t: "ab", id: String(g.id), lv: Math.max(1, Math.min(10, Number(g.lv || 6))) };
-        else if (g.t === "red" && g.text) out.gems[i] = { t: "red", text: String(g.text).slice(0, 60) };
-      }
+      if (!g || typeof g !== "object") continue;
+      const [t, value, lv] = Array.isArray(g) ? g : [g.t, g.t === "ab" ? g.id : g.text, g.lv];
+      if (!value) continue;
+      if (t === "ab") out.gems[i] = { t, id: String(value), lv: Math.max(1, Math.min(10, Number(lv || 6))) };
+      else if (t === "red") out.gems[i] = { t, text: String(value).slice(0, 60) };
     }
   } else if (legacyNote && typeof legacyNote === "string" && legacyNote.trim()) {
     out.gems[0] = { t: "red", text: legacyNote.trim().slice(0, 60) };
@@ -229,12 +226,7 @@ export function normalizeEmblem(raw, legacyNote = "") {
 
 // The catalogue is immutable for the session. No server, player or draft
 // state belongs in this cache.
-let lastCatalogue;
-
-function catalogueFor(meta, equipment, builder) {
-  if (lastCatalogue?.meta === meta && lastCatalogue.equipment === equipment && lastCatalogue.builder === builder) {
-    return lastCatalogue;
-  }
+const catalogueFor = snapshotIndex((meta, equipment, builder) => {
   const jobLabels = builder.jobLabels || equipment.jobLabels || {};
   const paramLabels = equipment.paramLabels || {};
   const crestParamLabels = builder.crestParamLabels || {};
@@ -303,12 +295,11 @@ function catalogueFor(meta, equipment, builder) {
     };
   });
 
-  lastCatalogue = {
+  return {
     meta, equipment, builder, jobLabels, paramLabels: { ...CREST_EFFECT_LABELS, ...paramLabels }, crestParamLabels,
     equipBySlot, jobsWithSub, rollOptions, rollOptionByKey, crestIndex, abilityIndex,
   };
-  return lastCatalogue;
-}
+});
 
 export function createBuildModel(state, meta, serverKey, equipment, builder) {
   const catalogue = catalogueFor(meta, equipment, builder);
@@ -340,10 +331,9 @@ export function createBuildModel(state, meta, serverKey, equipment, builder) {
     }
     if (item?.slot === "jewelry") {
       const merged = { ...tier };
-      if (!merged.atk && tier.legacy.atk) merged.atk = tier.legacy.atk;
-      if (!merged.matk && tier.legacy.matk) merged.matk = tier.legacy.matk;
-      if (!merged.def && tier.legacy.def) merged.def = tier.legacy.def;
-      if (!merged.mdef && tier.legacy.mdef) merged.mdef = tier.legacy.mdef;
+      for (const key of ["atk", "matk", "def", "mdef"]) {
+        if (!merged[key] && tier.legacy[key]) merged[key] = tier.legacy[key];
+      }
       return merged;
     }
     return tier;
@@ -413,6 +403,10 @@ export function createBuildModel(state, meta, serverKey, equipment, builder) {
     const bonuses = Array.isArray(g.bonuses) ? g.bonuses : [];
     const innate = getInnateJewelryBonus(item);
     return { item, tier, stats, crestCount, baseCrest, plus, maxPlus, crests, rolls, bonuses, innate, isCustom: false };
+  }
+
+  function abilityCost() {
+    return state.abilities.reduce((sum, id) => sum + Number(builder.abilityById.get(id)?.cost || 0), 0);
   }
 
   function computeTotals() {
@@ -493,12 +487,10 @@ export function createBuildModel(state, meta, serverKey, equipment, builder) {
       }
 
       for (const b of bonuses) {
-        if (!b) continue;
+        if (!b || repeatsInnate(b, innate)) continue;
         if (b.t === "red" || b.t === "pur") {
-          if (innate?.t === "pur" && b.text === innate.text) continue;
           if (b.text) emblemRedGems.push({ t: b.t, text: b.text, source: `${def.short} · ${disp.label}` });
         } else if (b.id) {
-          if (innate?.t === "ab" && String(b.id) === String(innate.id)) continue;
           bonusAbilities.push({ id: b.id, lv: Number(b.lv || 6), source: `${def.short} · ${disp.label}` });
         }
       }
@@ -571,7 +563,6 @@ export function createBuildModel(state, meta, serverKey, equipment, builder) {
 
     const avgIr = irCount > 0 ? Math.floor(irSum / 8) : 0;
     const netWeight = Math.max(0, weight - crestWeightDown);
-    const totalCost = state.abilities.reduce((sum, id) => sum + Number(builder.abilityById.get(id)?.cost || 0), 0);
 
     return {
       avgIr,
@@ -588,12 +579,12 @@ export function createBuildModel(state, meta, serverKey, equipment, builder) {
       endurance, healing, guard, maxHp, maxSt,
       weight, crestWeightDown, netWeight,
       elemResists, ailmentResists, slayers, inflicts, extraEffects,
-      usedGearList, usedCrestCounts, totalCost,
+      usedGearList, usedCrestCounts, totalCost: abilityCost(),
       bonusAbilities, emblemRedGems,
     };
   }
 
   return {
-    ...catalogue, currentEmblemItem, defaultIconForSlot, slotItemDisplay, tierStats, resolveSlot, computeTotals,
+    ...catalogue, currentEmblemItem, defaultIconForSlot, slotItemDisplay, tierStats, resolveSlot, abilityCost, computeTotals,
   };
 }

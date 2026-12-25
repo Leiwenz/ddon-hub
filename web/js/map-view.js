@@ -2,7 +2,10 @@ import { fromPx, toPx } from "./map-projection.js";
 import { bindSpotList, indexSpots } from "./map-spots.js";
 import {
   buildHash,
+  bindPills,
   chanceText,
+  dropChip,
+  snapshotIndex,
   esc,
   foldText,
   itemDisplay,
@@ -61,13 +64,10 @@ export async function loadLeaflet() {
 
 const CONTINENT_ORDER = ["雷斯塔尼亞", "魔赤島", "芬達姆", "阿卡謝蘭", "黒咒迷宮", "其他"];
 
-function toLatLng(wx, wz, block) {
+function toLatLng(wx, wz, block, clip = false) {
   const [px, py] = toPx(wx, wz, block);
+  if (clip && !(px >= -20 && px <= block.img_width + 20 && py >= -20 && py <= block.img_height + 20)) return null;
   return [block.img_height - py, px, Math.floor(px / 10), Math.floor(py / 10)];
-}
-
-function inBlockBounds(px, py, block) {
-  return px >= -20 && px <= block.img_width + 20 && py >= -20 && py <= block.img_height + 20;
 }
 
 function spawnColor(flags) {
@@ -99,7 +99,7 @@ function gatherTypeLabel(t) {
   return s.replace(/^OM_GATHER_/, "") || "采集点";
 }
 
-function matchTimeSlot(spawnTime, filter) {
+export function matchTimeSlot(spawnTime, filter) {
   const time = String(spawnTime ?? "").trim();
   if (filter === "all" || !spawnTime || !time || time === "00:00,23:59") return true;
   const parts = /^([01]\d|2[0-3]):([0-5]\d)\s*,\s*([01]\d|2[0-3]):([0-5]\d)$/.exec(time);
@@ -113,6 +113,73 @@ function matchTimeSlot(spawnTime, filter) {
   if (filter === "day") return overlaps(6 * 60, 18 * 60 - 1);
   if (filter === "night") return overlaps(0, 6 * 60 - 1) || overlaps(18 * 60, 24 * 60 - 1);
   return true;
+}
+
+const normalizeArea = (value) => value?.replace("Plataeu", "Plateau").replace("BloodbaneIsland", "BloodbaneIsle");
+const tableHasItem = (tid, dropsDict, iid) => {
+  if (!tid || !iid) return false;
+  const tbl = dropsDict?.[String(tid)];
+  return Boolean(tbl?.items?.some((it) => String(it[0]) === String(iid)));
+};
+
+// Keep order even when a field spans several stages. The common single-stage
+// case uses an index of references, never copies of spawn data.
+const spawnsByStage = snapshotIndex(rows => {
+  const byStage = new Map();
+  for (const row of rows) {
+    const id = String(row[1]);
+    if (!byStage.has(id)) byStage.set(id, []);
+    byStage.get(id).push(row);
+  }
+  return byStage;
+}, 2);
+
+export function stageRows(rows, stages) {
+  if (stages.size !== 1) return rows.filter(r => stages.has(String(r[1])));
+  return spawnsByStage(rows).get(stages.keys().next().value) || [];
+}
+
+export async function collectEnemyPins(rows, stages, block, drops, state, direct, area, load = loadEnemyPositions) {
+  const { highlightStage, highlightQuest, highlightEnemy, highlightLv, highlightDropItem: item,
+    highlightDropTables: tables, timeFilter, variant } = state;
+  const selected = stageRows(rows, stages);
+  const positions = new Map();
+  if (!direct) {
+    for (const row of selected) {
+      const id = stages.get(String(row[1])).stageNo;
+      if (id && !positions.has(id) && matchTimeSlot(row[8], timeFilter)) positions.set(id, load(id));
+    }
+    await Promise.all([...positions].map(async ([id, request]) => positions.set(id, await request)));
+  }
+  const enemyPins = [];
+  let unmappedEnemyCount = 0;
+  for (const row of selected) {
+    const [mid, rawStage, lv, tid] = row;
+    const sid = String(rawStage);
+    const spawnTime = direct ? "" : row[8];
+    let wx, wz;
+    if (direct) {
+      [wx, wz] = [row[4], row[5]];
+    } else {
+      const id = stages.get(sid).stageNo;
+      if (!id || !matchTimeSlot(spawnTime, timeFilter)) continue;
+      const position = positions.get(id)?.get(`${row[5]}|${row[6]}`);
+      if (!position) { unmappedEnemyCount++; continue; }
+      ({ x: wx, z: wz } = position);
+    }
+    const point = toLatLng(wx, wz, block, true);
+    if (!point) { unmappedEnemyCount++; continue; }
+    const [lat, lng, gx, gy] = point;
+    const quest = direct && highlightQuest && variant === "quest" && String(row[8]) === highlightQuest &&
+      (!area || normalizeArea(row[9]) === area);
+    const enemy = highlightEnemy ? mid === highlightEnemy && (highlightLv === null || lv === highlightLv)
+      : (!direct || !highlightQuest) && (item || tables.size);
+    const matchesHighlight = (!highlightStage || sid === highlightStage) &&
+      (quest || (enemy && (!tables.size || tables.has(String(tid))) && (!item || tableHasItem(tid, drops, item))));
+    enemyPins.push({ mid, sid, lv, tid, flags: row[direct ? 6 : 7], spawnTime, extraLabel: direct ? row[7] : "",
+      lat, lng, gx, gy, wx, wz, matchesHighlight: Boolean(matchesHighlight) });
+  }
+  return { enemyPins, unmappedEnemyCount };
 }
 
 export async function renderMapView(root, meta, serverKey, query, navigate, signal) {
@@ -154,16 +221,9 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
   const qShop = query.get("shop") || "";
   const qVar = query.get("variant") || "";
   const qQuest = serverKey === "legacy" && qVar === "quest" ? query.get("quest") || "" : "";
-  const normalizeArea = (value) => value?.replace("Plataeu", "Plateau").replace("BloodbaneIsland", "BloodbaneIsle");
   const qQuestArea = qQuest ? normalizeArea(query.get("area")) : "";
 
   const isFieldBlock = (bid) => /^field/i.test(String(bid || ""));
-  const tableHasItem = (tid, dropsDict, iid) => {
-    if (!tid || !iid) return false;
-    const tbl = dropsDict?.[String(tid)];
-    return Boolean(tbl?.items?.some((it) => String(it[0]) === String(iid)));
-  };
-
   const initVariant =
     Object.hasOwn(variants, qVar)
       ? qVar
@@ -245,8 +305,6 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     highlightDropItem: qDropItem,
     highlightDropTables: qDropTables,
     highlightStage: targetStage,
-    leftOpen: false,
-    rightOpen: false,
   };
 
   root.innerHTML = `
@@ -491,32 +549,18 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     host.innerHTML = html || `<div class="empty">没有匹配的地图</div>`;
   }
 
+  function priorityItems(items, target) {
+    return target ? [...items].sort((a, b) =>
+      Number(String(b[0]) === target) - Number(String(a[0]) === target)) : items;
+  }
+
   function buildDropHtml(dropTableId, dropsDict) {
     if (!dropTableId) return "";
     const table = dropsDict?.[String(dropTableId)];
     if (!table || !table.items?.length) return "";
-    const ordered = [...table.items];
-    if (state.highlightDropItem) {
-      ordered.sort(
-        (a, b) =>
-          Number(String(b[0]) === String(state.highlightDropItem)) -
-          Number(String(a[0]) === String(state.highlightDropItem))
-      );
-    }
-    const chips = ordered
-      .slice(0, 14)
-      .map((it) => {
-        const info = itemDisplay(meta, craft, it[0]);
-        const qty = it[1] !== it[2] ? ` ×${it[1]}-${it[2]}` : it[2] > 1 ? ` ×${it[2]}` : "";
-        const isHl = Boolean(state.highlightDropItem && String(it[0]) === String(state.highlightDropItem));
-        const href = buildHash(`/s/${serverKey}/materials`, {
-          q: info.label,
-          open: it[0],
-          variant: state.variant,
-        });
-        return `<a class="chip${isHl ? " hl" : ""}" href="${esc(href)}">${esc(info.label)} <b>${esc(chanceText(it[3]))}</b>${esc(qty)}</a>`;
-      })
-      .join("");
+    const target = state.highlightDropItem;
+    const chips = priorityItems(table.items, target).slice(0, 14)
+      .map(it => dropChip(meta, craft, serverKey, state.variant, it, String(it[0]) === target)).join("");
     return `<div style="margin-top:6px"><div class="cardSub" style="margin-bottom:4px">掉落物（点击查素材来源）：</div><div class="chipRow" style="margin:0">${chips}</div></div>`;
   }
 
@@ -658,15 +702,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
           }).addTo(layerGroups.gather);
 
           const stDisp = stageDisplayName(meta, sid);
-          const orderedItems = [...items];
-          if (state.highlightGatherItem) {
-            orderedItems.sort(
-              (a, b) =>
-                Number(String(b[0]) === String(state.highlightGatherItem)) -
-                Number(String(a[0]) === String(state.highlightGatherItem))
-            );
-          }
-          const itemRows = orderedItems
+          const itemRows = priorityItems(items, state.highlightGatherItem)
             .slice(0, 16)
             .map((it) => {
               const idisp = itemDisplay(meta, craft, it[0]);
@@ -685,7 +721,6 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
               <div class="chipRow" style="margin-top:6px">${itemRows}</div>
             </div>
           `);
-          marker.__pinMeta = gatheredPins[gatheredPins.length - 1];
           gatheredPins[gatheredPins.length - 1].marker = marker;
         }
       }
@@ -696,111 +731,9 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     const isDirectCoord = serverKey === "legacy" && (state.variant === "quest" || state.variant === "caution");
     const vDrops = (pack.server?.variants?.[state.variant]?.drops) || pack.server?.drops || {};
 
-    const enemyPins = [];
-    let unmappedEnemyCount = 0;
-    const matchesDropCriteria = (tid) => {
-      if (state.highlightDropTables.size > 0 && !state.highlightDropTables.has(String(tid))) return false;
-      if (state.highlightDropItem && !tableHasItem(tid, vDrops, state.highlightDropItem)) return false;
-      return true;
-    };
-    if (mapSpawnVar) {
-      if (isDirectCoord) {
-        for (const sp of mapSpawnVar.spawns || []) {
-          const [mid, sid, lv, tid, wx, wz, flags, label, questId, area] = sp;
-          if (!blockStages.has(String(sid))) continue;
-          const [px, py] = toPx(wx, wz, block);
-          if (!inBlockBounds(px, py, block)) {
-            unmappedEnemyCount++;
-            continue;
-          }
-          const [lat, lng, gx, gy] = toLatLng(wx, wz, block);
-          const matchesStage = !state.highlightStage || String(sid) === state.highlightStage;
-          const matchesQuest = state.highlightQuest && state.variant === "quest" && String(questId) === state.highlightQuest &&
-            (!qQuestArea || normalizeArea(area) === qQuestArea);
-          const matchesEnemy = state.highlightEnemy && mid === state.highlightEnemy &&
-            (state.highlightLv === null || lv === state.highlightLv) &&
-            matchesDropCriteria(tid);
-          const matchesDropOnly = !state.highlightEnemy && !state.highlightQuest &&
-            (state.highlightDropItem || state.highlightDropTables.size > 0) &&
-            matchesDropCriteria(tid);
-          const matchesHighlight = matchesStage && (matchesQuest || matchesEnemy || matchesDropOnly);
-          enemyPins.push({
-            mid,
-            sid: String(sid),
-            lv,
-            tid,
-            flags,
-            spawnTime: "",
-            extraLabel: label,
-            lat,
-            lng,
-            gx,
-            gy,
-            wx,
-            wz,
-            matchesHighlight,
-          });
-        }
-      } else {
-        // Load enemyPositions/<stageNo>.json for all stages in this block
-        const stageNosNeeded = new Set();
-        const blockRows = [];
-        for (const sp of mapSpawnVar.spawns || []) {
-          const sid = String(sp[1]);
-          const stInfo = blockStages.get(sid);
-          if (!stInfo || !stInfo.stageNo) continue;
-          if (!matchTimeSlot(sp[8], state.timeFilter)) continue;
-          stageNosNeeded.add(stInfo.stageNo);
-          blockRows.push({ sp, stageNo: stInfo.stageNo });
-        }
-
-        const lookupByStageNo = new Map(await Promise.all(
-          [...stageNosNeeded].map(async (sno) => [sno, await loadEnemyPositions(sno)])
-        ));
-        if (!root.isConnected || signal?.aborted || version !== renderVersion) return;
-
-        for (const { sp, stageNo } of blockRows) {
-          const [mid, sid, lv, tid, , groupId, posIdx, flags, spawnTime] = sp;
-          const position = lookupByStageNo.get(stageNo)?.get(`${groupId}|${posIdx}`);
-          if (!position) {
-            unmappedEnemyCount++;
-            continue;
-          }
-          const { x: wx, z: wz } = position;
-          const [px, py] = toPx(wx, wz, block);
-          if (!inBlockBounds(px, py, block)) {
-            unmappedEnemyCount++;
-            continue;
-          }
-          const [lat, lng, gx, gy] = toLatLng(wx, wz, block);
-          const matchesStage = !state.highlightStage || String(sid) === state.highlightStage;
-          const matchesEnemy = state.highlightEnemy &&
-            mid === state.highlightEnemy &&
-            (state.highlightLv === null || lv === state.highlightLv) &&
-            matchesDropCriteria(tid);
-          const matchesDropOnly = !state.highlightEnemy &&
-            (state.highlightDropItem || state.highlightDropTables.size > 0) &&
-            matchesDropCriteria(tid);
-          const matchesHighlight = matchesStage && (matchesEnemy || matchesDropOnly);
-          enemyPins.push({
-            mid,
-            sid: String(sid),
-            lv,
-            tid,
-            flags,
-            spawnTime,
-            extraLabel: "",
-            lat,
-            lng,
-            gx,
-            gy,
-            wx,
-            wz,
-            matchesHighlight,
-          });
-        }
-      }
-    }
+    const { enemyPins, unmappedEnemyCount } = await collectEnemyPins(
+      mapSpawnVar?.spawns || [], blockStages, block, vDrops, state, isDirectCoord, qQuestArea);
+    if (!root.isConnected || signal?.aborted || version !== renderVersion) return;
 
     if (state.layers.enemies) {
       for (const pin of enemyPins) {
@@ -843,10 +776,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
       const targetPin =
         enemyPins.find((p) => p.matchesHighlight && p.marker) ||
         gatheredPins.find((p) => p.matchesHighlight && p.marker);
-      if (targetPin?.marker) {
-        map.setView([targetPin.lat, targetPin.lng], Math.max(map.getZoom(), 0.75), { animate: true });
-        targetPin.marker.openPopup();
-      }
+      focusMarker(targetPin);
     }
   }
 
@@ -871,25 +801,25 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     cursorWorldEl.textContent = world ? `(${Math.round(world[0])}, ${Math.round(world[1])})` : "—";
   });
 
-  // Popup jump-to-block handler
-  map.on("popupopen", (ev) => {
-    const el = ev.popup.getElement();
-    el?.querySelectorAll("[data-jump-block]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const targetBlk = btn.getAttribute("data-jump-block");
-        const targetSid = btn.getAttribute("data-jump-stage") || "";
-        state.blockId = targetBlk;
-        state.stageFilter = defaultStageFilterForBlock(targetBlk, targetSid);
-        state.highlightEnemy = "";
-        state.highlightQuest = "";
-        state.highlightLv = null;
-        state.highlightGatherItem = "";
-        state.highlightDropItem = "";
-        state.highlightDropTables = new Set();
-        state.highlightStage = state.stageFilter;
-        renderTree();
-        loadAndRenderBlock(false);
-      });
+  function clearHighlights(stage = "") {
+    state.highlightEnemy = state.highlightQuest = "";
+    state.highlightLv = null;
+    state.highlightGatherItem = state.highlightDropItem = "";
+    state.highlightDropTables = new Set();
+    state.highlightStage = stage;
+  }
+
+  function selectBlock(block, stage) {
+    state.blockId = block;
+    state.stageFilter = defaultStageFilterForBlock(block, stage || "");
+    clearHighlights(state.stageFilter);
+    renderTree();
+    loadAndRenderBlock(false);
+  }
+
+  map.on("popupopen", ev => {
+    ev.popup.getElement()?.querySelectorAll("[data-jump-block]").forEach(btn => {
+      btn.onclick = () => selectBlock(btn.getAttribute("data-jump-block"), btn.getAttribute("data-jump-stage"));
     });
   });
 
@@ -921,21 +851,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
       return;
     }
     const blk = ev.target.closest("[data-select-block]");
-    if (blk) {
-      const nextBlock = blk.getAttribute("data-select-block");
-      const nextStage = blk.getAttribute("data-select-stage") || "";
-      state.blockId = nextBlock;
-      state.stageFilter = defaultStageFilterForBlock(nextBlock, nextStage);
-      state.highlightEnemy = "";
-      state.highlightQuest = "";
-      state.highlightLv = null;
-      state.highlightGatherItem = "";
-      state.highlightDropItem = "";
-      state.highlightDropTables = new Set();
-      state.highlightStage = state.stageFilter;
-      renderTree();
-      loadAndRenderBlock(false);
-    }
+    if (blk) selectBlock(blk.getAttribute("data-select-block"), blk.getAttribute("data-select-stage"));
   });
 
   root.querySelectorAll("[data-layer]").forEach((chk) => {
@@ -945,55 +861,26 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     });
   });
 
-  root.querySelector("#timePills")?.addEventListener("click", (ev) => {
-    const btn = ev.target.closest("[data-time]");
-    if (!btn) return;
-    state.timeFilter = btn.getAttribute("data-time");
-    root.querySelectorAll("#timePills .pill").forEach((b) => {
-      b.classList.toggle("on", b.getAttribute("data-time") === state.timeFilter);
-    });
+  bindPills(root, "#timePills", "data-time", value => {
+    state.timeFilter = value;
     loadAndRenderBlock(false);
   });
-
-  root.querySelector("#rightTabPills")?.addEventListener("click", (ev) => {
-    const btn = ev.target.closest("[data-rtab]");
-    if (!btn) return;
-    state.rightTab = btn.getAttribute("data-rtab");
-    state.spotQuery = "";
-    root.querySelector("#spotQueryInput").value = "";
-    root.querySelectorAll("#rightTabPills .pill").forEach((b) => {
-      b.classList.toggle("on", b.getAttribute("data-rtab") === state.rightTab);
+  bindPills(root, "#rightTabPills", "data-rtab", value => {
+    state.rightTab = value;
+    state.spotQuery = root.querySelector("#spotQueryInput").value = "";
+    spots.render();
+  });
+  const filters = { spotQueryInput: "spotQuery", mapLvMin: "lvMin", mapLvMax: "lvMax" };
+  for (const [id, key] of Object.entries(filters)) {
+    root.querySelector("#" + id)?.addEventListener("input", ev => {
+      state[key] = ev.target.value;
+      spots.render();
     });
-    spots.render();
-  });
-
-  root.querySelector("#spotQueryInput")?.addEventListener("input", (ev) => {
-    state.spotQuery = ev.target.value;
-    spots.render();
-  });
-  root.querySelector("#mapLvMin")?.addEventListener("input", (ev) => {
-    state.lvMin = ev.target.value;
-    spots.render();
-  });
-  root.querySelector("#mapLvMax")?.addEventListener("input", (ev) => {
-    state.lvMax = ev.target.value;
-    spots.render();
-  });
-  root.querySelector("#clearHighlightBtn")?.addEventListener("click", (ev) => {
-    state.highlightEnemy = "";
-    state.highlightQuest = "";
-    state.highlightLv = null;
-    state.highlightGatherItem = "";
-    state.highlightDropItem = "";
-    state.highlightDropTables = new Set();
-    state.highlightStage = "";
-    state.spotQuery = "";
-    state.lvMin = "";
-    state.lvMax = "";
-    ev.target.remove();
-    root.querySelector("#spotQueryInput").value = "";
-    root.querySelector("#mapLvMin").value = "";
-    root.querySelector("#mapLvMax").value = "";
+  }
+  root.querySelector("#clearHighlightBtn")?.addEventListener("click", ev => {
+    clearHighlights();
+    for (const [id, key] of Object.entries(filters)) state[key] = root.querySelector("#" + id).value = "";
+    ev.currentTarget.remove();
     loadAndRenderBlock(false);
   });
 

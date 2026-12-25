@@ -19,7 +19,7 @@ import {
 
 import {
   CUSTOM_GEAR_ID, EMBLEM_STAT_DEFS, ELEMENT_RESISTS, JOB_ORDER, SLOT_BY_KEY, clampInt,
-  createBuildModel, emptyEmblemState, normalizeCustomGear, normalizeEmblem,
+  createBuildModel, emptyEmblemState, normalizeCustomGear, normalizeEmblem, repeatsInnate,
 } from "./builder-model.js";
 import { decodeBuild, decodeBuildAny, encodeBuild, encodeBuildCompressed } from "./builder-codec.js";
 import {
@@ -162,7 +162,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
   if (typeof state.name !== "string") state.name = "";
   const {
     jobLabels, paramLabels, crestParamLabels, equipBySlot, jobsWithSub, rollOptions, rollOptionByKey,
-    crestIndex, abilityIndex, currentEmblemItem, defaultIconForSlot, slotItemDisplay, tierStats, resolveSlot, computeTotals,
+    crestIndex, abilityIndex, currentEmblemItem, defaultIconForSlot, slotItemDisplay, tierStats, resolveSlot, abilityCost, computeTotals,
   } = createBuildModel(state, meta, serverKey, equipment, builder);
   let mainTab = "equip"; // "equip" | "resist" | "skills" | "sources" | "gallery"
   let selectedSlot = "main";
@@ -195,6 +195,15 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
   function showStorageError(action, error) {
     const reason = error?.name === "QuotaExceededError" ? "浏览器本地存储空间不足" : "无法读写浏览器本地存储";
     toast(`${action}方案失败：${reason}，当前配装仍保留`, true);
+  }
+
+  function readForAction(action) {
+    try {
+      return readSavedBuilds();
+    } catch (error) {
+      showStorageError(action, error);
+      return null;
+    }
   }
 
   async function persistSavedBuild(action, expected, replacement) {
@@ -686,12 +695,69 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
     activeModal = null;
   }
 
+  const pickerList = '<div class="builderPickerList" data-m-list></div>';
+  const countedList = `<div class="cardSub" data-m-status style="margin-bottom:6px"></div>
+      ${pickerList}`;
+  const pagedList = `${countedList}
+      <div style="margin-top:8px;text-align:center" data-m-more></div>`;
+
+  // The gem tabs remount their controls, so keep search and page state outside the DOM.
+  function bindPicker(body, {
+    items, row, empty, status, target, pick, compare, pageSize = Infinity,
+    filters = {}, moreLabel = "显示更多",
+  }) {
+    const input = body.querySelector("[data-m-q]");
+    const job = body.querySelector("[data-m-job]");
+    const list = body.querySelector("[data-m-list]");
+    const count = body.querySelector("[data-m-status]");
+    const more = body.querySelector("[data-m-more]");
+    filters.limit ??= pageSize;
+    if (job) job.value = filters.job || "all";
+
+    function draw() {
+      const term = foldText((filters.query || "").trim(), meta.charMap);
+      const profession = filters.job === "secret" ? "all" : filters.job;
+      const matches = items.filter(item =>
+        (!filters.job || filters.job === "all" || item.job === profession) &&
+        (!term || item.hay.includes(term))
+      );
+      if (compare) matches.sort(compare);
+      if (count) count.textContent = status(matches.length);
+      list.innerHTML = matches.slice(0, filters.limit).map(row).join("") || `<div class="empty">${empty}</div>`;
+      if (more) {
+        more.innerHTML = matches.length > filters.limit
+          ? `<button type="button" data-show-more>${moreLabel}（已展示 ${filters.limit} / ${matches.length}）</button>`
+          : "";
+      }
+    }
+
+    input.addEventListener("input", () => {
+      filters.query = input.value;
+      filters.limit = pageSize;
+      draw();
+    });
+    job?.addEventListener("change", () => {
+      filters.job = job.value;
+      filters.limit = pageSize;
+      draw();
+    });
+    more?.addEventListener("click", (ev) => {
+      if (!ev.target.closest("[data-show-more]")) return;
+      filters.limit += pageSize;
+      draw();
+    });
+    list.addEventListener("click", (ev) => {
+      const button = ev.target.closest(target);
+      if (button) pick(button.dataset, draw);
+    });
+    draw();
+    input.focus();
+    return draw;
+  }
+
   function openGearPicker(slotDef) {
     const pool = (equipBySlot.get(slotDef.slot) || []).filter((e) => e.item.jobs.includes(state.job));
     let sortKey = "ir";
-    let q = "";
-    let limit = 80;
-
     openModal(
       `选择${slotDef.label}（${jobLabels[state.job] || state.job} · 共 ${pool.length} 件可用）`,
       `<div class="searchRow" style="margin:0 0 8px">
@@ -705,27 +771,20 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
         </select>
         <button type="button" class="primary" data-open-custom>✨ 自訂裝備</button>
       </div>
-      <div class="cardSub" data-m-status style="margin-bottom:6px"></div>
-      <div class="builderPickerList" data-m-list></div>
-      <div style="margin-top:8px;text-align:center" data-m-more></div>`,
+      ${pagedList}`,
       (body) => {
-        const qInput = body.querySelector("[data-m-q]");
         const sortSel = body.querySelector("[data-m-sort]");
-        const statusEl = body.querySelector("[data-m-status]");
-        const listEl = body.querySelector("[data-m-list]");
-        const moreEl = body.querySelector("[data-m-more]");
-
-        function draw() {
-          const term = foldText(q.trim(), meta.charMap);
-          const filtered = pool.filter((e) => !term || e.hay.includes(term));
-          filtered.sort((a, b) => {
+        const draw = bindPicker(body, {
+          items: pool,
+          pageSize: 80,
+          empty: "没有找到匹配的装备",
+          status: count => `匹配 ${count} / ${pool.length} 件（默认按最高星级装备，可在主界面随时切星级）`,
+          compare(a, b) {
             const sa = tierStats(a.maxTier, a.item);
             const sb = tierStats(b.maxTier, b.item);
             return (Number(sb[sortKey] || 0) - Number(sa[sortKey] || 0)) || (sb.ir - sa.ir) || (Number(b.item.id) - Number(a.item.id));
-          });
-          const shown = filtered.slice(0, limit);
-          statusEl.textContent = `匹配 ${filtered.length} / ${pool.length} 件（默认按最高星级装备，可在主界面随时切星级）`;
-          listEl.innerHTML = shown.map(({ item, names, maxTier }) => {
+          },
+          row({ item, names, maxTier }) {
             const st = tierStats(maxTier, item);
             const statLine = item.kind === "weapon"
               ? `IR ${st.ir} · 物攻 ${st.atk} · 魔攻 ${st.matk} · 槽 ${maxTier.crest ?? 0}`
@@ -741,59 +800,48 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
                   <span class="cardSub">${esc(statLine)}</span>
                 </span>
               </button>`;
-          }).join("") || `<div class="empty">没有找到匹配的装备</div>`;
-
-          moreEl.innerHTML = filtered.length > limit
-            ? `<button type="button" data-show-more>显示更多（已展示 ${shown.length} / ${filtered.length}）</button>`
-            : "";
-        }
-
-        qInput.addEventListener("input", () => { q = qInput.value; limit = 80; draw(); });
+          },
+          target: "[data-pick-item]",
+          pick({ pickItem: id, pickTier: tierId }) {
+            const prev = state.gear[slotDef.key];
+            const sameItem = prev?.id === id;
+            state.gear[slotDef.key] = {
+              id,
+              tierId,
+              crests: sameItem ? (prev.crests || []) : [],
+              rolls: sameItem ? (prev.rolls || []) : [],
+              bonuses: sameItem ? (prev.bonuses || []) : [],
+              plus: sameItem ? clampInt(prev.plus, 0, 3, 0) : 0,
+            };
+            selectedSlot = slotDef.key;
+            closeModal();
+            render();
+          },
+        });
         sortSel.addEventListener("change", () => { sortKey = sortSel.value; draw(); });
         body.querySelector("[data-open-custom]")?.addEventListener("click", () => {
-          const prefill = qInput.value.trim();
-          openCustomGearEditor(slotDef, null, prefill);
+          openCustomGearEditor(slotDef, null, body.querySelector("[data-m-q]").value.trim());
         });
-        listEl.addEventListener("click", (ev) => {
-          const btn = ev.target.closest("[data-pick-item]");
-          if (!btn) return;
-          const id = btn.dataset.pickItem;
-          const tierId = btn.dataset.pickTier;
-          const prev = state.gear[slotDef.key];
-          const sameItem = prev?.id === id;
-          state.gear[slotDef.key] = {
-            id,
-            tierId,
-            crests: sameItem ? (prev.crests || []) : [],
-            rolls: sameItem ? (prev.rolls || []) : [],
-            bonuses: sameItem ? (prev.bonuses || []) : [],
-            plus: sameItem ? clampInt(prev.plus, 0, 3, 0) : 0,
-          };
-          selectedSlot = slotDef.key;
-          closeModal();
-          render();
-        });
-        moreEl.addEventListener("click", (ev) => {
-          if (ev.target.closest("[data-show-more]")) { limit += 80; draw(); }
-        });
-        draw();
-        qInput.focus();
       }
     );
   }
 
   function openCustomGearEditor(slotDef, existingGear = null, prefillName = "") {
     const isWeapon = slotDef.slot === "main" || slotDef.slot === "sub";
-    const base = existingGear?.custom
-      ? normalizeCustomGear(existingGear.custom, isWeapon)
-      : normalizeCustomGear({
-          n: prefillName || "",
-          ir: 115,
-          lv: 95,
-          q: 4,
-          w: isWeapon ? 70 : 30,
-          cr: 4,
-        }, isWeapon);
+    const base = normalizeCustomGear(existingGear?.custom || { n: prefillName }, isWeapon);
+    const numberField = (key, label, max, min = 0) => `
+      <label class="customGearField">
+        <span>${label}</span>
+        <input type="number" name="${key}" min="${min}" max="${max}" value="${base[key]}">
+      </label>`;
+    const typeField = (key, label, choices) => `
+      <label class="customGearField">
+        <span>${label}</span>
+        <select name="${key}">
+          <option value="">無</option>
+          ${Object.entries(choices).map(([k, v]) => `<option value="${k}" ${base[key] === k ? "selected" : ""}>${v}</option>`).join("")}
+        </select>
+      </label>`;
     const title = existingGear ? `編輯自訂${slotDef.label}` : `新增自訂${slotDef.label}（私服 / 改版裝備）`;
 
     openModal(
@@ -818,75 +866,24 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
               ${[4, 3, 2, 1, 0].map((n) => `<option value="${n}" ${Number(base.crest) === n ? "selected" : ""}>${n} 槽</option>`).join("")}
             </select>
           </label>
-          <label class="customGearField">
-            <span>IR (道具等級)</span>
-            <input type="number" name="ir" min="0" max="999" value="${base.ir}">
-          </label>
-          <label class="customGearField">
-            <span>需求等級 LV</span>
-            <input type="number" name="lv" min="1" max="999" value="${base.lv}">
-          </label>
-          <label class="customGearField">
-            <span>重量</span>
-            <input type="number" name="w" min="0" max="999" value="${base.w}">
-          </label>
+          ${numberField("ir", "IR (道具等級)", 999)}
+          ${numberField("lv", "需求等級 LV", 999, 1)}
+          ${numberField("w", "重量", 999)}
           ${isWeapon ? `
-            <label class="customGearField">
-              <span>物理攻擊力</span>
-              <input type="number" name="atk" min="0" max="99999" value="${base.atk}">
-            </label>
-            <label class="customGearField">
-              <span>魔法攻擊力</span>
-              <input type="number" name="matk" min="0" max="99999" value="${base.matk}">
-            </label>
-            <label class="customGearField">
-              <span>物理屬性</span>
-              <select name="phys">
-                <option value="">無</option>
-                ${Object.entries(PHYS_LABELS).map(([k, v]) => `<option value="${k}" ${base.phys === k ? "selected" : ""}>${v}</option>`).join("")}
-              </select>
-            </label>
-            <label class="customGearField">
-              <span>附加元素屬性</span>
-              <select name="ele">
-                <option value="">無</option>
-                ${Object.entries(ELEM_LABELS).map(([k, v]) => `<option value="${k}" ${base.ele === k ? "selected" : ""}>${v}</option>`).join("")}
-              </select>
-            </label>
+            ${numberField("atk", "物理攻擊力", 99999)}
+            ${numberField("matk", "魔法攻擊力", 99999)}
+            ${typeField("phys", "物理屬性", PHYS_LABELS)}
+            ${typeField("ele", "附加元素屬性", ELEM_LABELS)}
           ` : `
-            <label class="customGearField">
-              <span>物理防禦力</span>
-              <input type="number" name="def" min="0" max="99999" value="${base.def}">
-            </label>
-            <label class="customGearField">
-              <span>魔法防禦力</span>
-              <input type="number" name="mdef" min="0" max="99999" value="${base.mdef}">
-            </label>
+            ${numberField("def", "物理防禦力", 99999)}
+            ${numberField("mdef", "魔法防禦力", 99999)}
           `}
-          <label class="customGearField">
-            <span>擊飛強度</span>
-            <input type="number" name="blow" min="0" max="9999" value="${base.blow}">
-          </label>
-          <label class="customGearField">
-            <span>眩暈攻擊力</span>
-            <input type="number" name="ko" min="0" max="9999" value="${base.ko}">
-          </label>
-          <label class="customGearField">
-            <span>暴擊</span>
-            <input type="number" name="crit" min="0" max="999" value="${base.crit}">
-          </label>
-          <label class="customGearField">
-            <span>耐久力</span>
-            <input type="number" name="end" min="0" max="9999" value="${base.end}">
-          </label>
-          <label class="customGearField">
-            <span>最大體力 (HP)</span>
-            <input type="number" name="hp" min="0" max="99999" value="${base.hp}">
-          </label>
-          <label class="customGearField">
-            <span>最大耐力 (ST)</span>
-            <input type="number" name="st" min="0" max="99999" value="${base.st}">
-          </label>
+          ${numberField("blow", "擊飛強度", 9999)}
+          ${numberField("ko", "眩暈攻擊力", 9999)}
+          ${numberField("crit", "暴擊", 999)}
+          ${numberField("end", "耐久力", 9999)}
+          ${numberField("hp", "最大體力 (HP)", 99999)}
+          ${numberField("st", "最大耐力 (ST)", 99999)}
         </div>
         <div class="cardSub" style="margin-top:8px">
           保存後可在右側詳情卡鑲嵌紋章，並自由添加特攻（如人類 / 龍族特攻）、異常積蓄（如聖吸）與附帶能力。
@@ -901,26 +898,8 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
         const nameInp = form.querySelector('input[name="name"]');
         form.addEventListener("submit", (ev) => {
           ev.preventDefault();
-          const fd = new FormData(form);
           const custom = normalizeCustomGear({
-            name: fd.get("name"),
-            q: fd.get("q"),
-            crest: fd.get("crest"),
-            ir: fd.get("ir"),
-            lv: fd.get("lv"),
-            w: fd.get("w"),
-            atk: fd.get("atk"),
-            matk: fd.get("matk"),
-            def: fd.get("def"),
-            mdef: fd.get("mdef"),
-            blow: fd.get("blow"),
-            ko: fd.get("ko"),
-            crit: fd.get("crit"),
-            end: fd.get("end"),
-            hp: fd.get("hp"),
-            st: fd.get("st"),
-            phys: fd.get("phys") || "",
-            ele: fd.get("ele") || "",
+            ...Object.fromEntries(new FormData(form)),
             iconId: base.iconId || defaultIconForSlot(slotDef),
           }, isWeapon);
           const keep = existingGear || {};
@@ -944,8 +923,6 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
   }
 
   function openCrestPicker(slotKey, crestIdx) {
-    let q = "";
-    let limit = 80;
     const eq = resolveSlot(slotKey);
     if (!eq) return;
     const wantSlot = eq.item.kind === "weapon" ? "weapon" : "armor";
@@ -960,58 +937,39 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
       `<div class="searchRow" style="margin:0 0 8px">
         <input class="searchInput" data-m-q placeholder="${placeholder}">
       </div>
-      <div class="cardSub" data-m-status style="margin-bottom:6px"></div>
-      <div class="builderPickerList" data-m-list></div>
-      <div style="margin-top:8px;text-align:center" data-m-more></div>`,
-      (body) => {
-        const qInput = body.querySelector("[data-m-q]");
-        const statusEl = body.querySelector("[data-m-status]");
-        const listEl = body.querySelector("[data-m-list]");
-        const moreEl = body.querySelector("[data-m-more]");
-
-        function draw() {
-          const term = foldText(q.trim(), meta.charMap);
-          const filtered = slotCrests.filter((c) => !term || c.hay.includes(term));
-          const shown = filtered.slice(0, limit);
-          statusEl.textContent = `匹配 ${filtered.length} / ${slotCrests.length} 枚${kindLabel}`;
-          listEl.innerHTML = shown.map((c) => {
-            const dotColor = CREST_COLORS[c.color % CREST_COLORS.length] || "#7fb2ff";
-            const active = eq.crests[crestIdx] === c.id;
-            return `
-              <button type="button" class="builderPickItem${active ? " on" : ""}" data-pick-crest="${esc(c.id)}">
-                <span class="crestDot" style="background:${dotColor}"></span>
-                <span class="builderPickMain">
-                  <b>${esc(c.label)} <span class="tag">R${c.rank}</span></b>
-                  <span class="cardSub">${esc(c.paramText || c.en || "")}</span>
-                </span>
-              </button>`;
-          }).join("") || `<div class="empty">没有匹配的紋章</div>`;
-
-          moreEl.innerHTML = filtered.length > limit
-            ? `<button type="button" data-show-more>显示更多（已展示 ${shown.length} / ${filtered.length}）</button>`
-            : "";
-        }
-
-        qInput.addEventListener("input", () => { q = qInput.value; limit = 80; draw(); });
-        listEl.addEventListener("click", (ev) => {
-          const btn = ev.target.closest("[data-pick-crest]");
-          if (!btn) return;
+      ${pagedList}`,
+      body => bindPicker(body, {
+        items: slotCrests,
+        pageSize: 80,
+        empty: "没有匹配的紋章",
+        status: count => `匹配 ${count} / ${slotCrests.length} 枚${kindLabel}`,
+        row(c) {
+          const dotColor = CREST_COLORS[c.color % CREST_COLORS.length] || "#7fb2ff";
+          const active = eq.crests[crestIdx] === c.id;
+          return `
+            <button type="button" class="builderPickItem${active ? " on" : ""}" data-pick-crest="${esc(c.id)}">
+              <span class="crestDot" style="background:${dotColor}"></span>
+              <span class="builderPickMain">
+                <b>${esc(c.label)} <span class="tag">R${c.rank}</span></b>
+                <span class="cardSub">${esc(c.paramText || c.en || "")}</span>
+              </span>
+            </button>`;
+        },
+        target: "[data-pick-crest]",
+        pick({ pickCrest }) {
           const g = state.gear[slotKey];
           if (!g) return;
           const next = Array.from({ length: eq.crestCount }, (_, i) => g.crests?.[i] || "");
-          next[crestIdx] = btn.dataset.pickCrest;
+          next[crestIdx] = pickCrest;
           g.crests = next;
           closeModal();
           render();
-        });
-        moreEl.addEventListener("click", (ev) => {
-          if (ev.target.closest("[data-show-more]")) { limit += 80; draw(); }
-        });
-        draw();
-        qInput.focus();
-      }
+        },
+      })
     );
   }
+
+  const skillSlots = () => Array.from({ length: 8 }, (_, i) => state.skills[i] || "");
 
   function openSkillPicker(skillSlotIdx) {
     const isSub = skillSlotIdx >= 4;
@@ -1019,45 +977,36 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
     const panelLabel = isSub ? "次面板" : "主面板";
     const slotNum = (skillSlotIdx % 4) + 1;
     const list = builder.customSkills?.[state.job] || [];
-    let q = "";
+    const mainSlice = state.skills.slice(0, 4);
+    const subSlice = state.skills.slice(4, 8);
     openModal(
       `选择自定义技能 · ${panelLabel} 槽 ${slotNum}（${jobLabels[state.job] || state.job}）`,
       `<div class="searchRow" style="margin:0 0 8px">
         <input class="searchInput" data-m-q placeholder="搜索技能名或中文说明">
       </div>
-      <div class="builderPickerList" data-m-list></div>`,
-      (body) => {
-        const qInput = body.querySelector("[data-m-q]");
-        const listEl = body.querySelector("[data-m-list]");
-
-        function draw() {
-          const term = foldText(q.trim(), meta.charMap);
-          const mainSlice = state.skills.slice(0, 4);
-          const subSlice = state.skills.slice(4, 8);
-          const filtered = list.filter((sk) =>
-            !term || foldText(`${sk.zh} ${sk.ja} ${sk.en} ${sk.descZh}`, meta.charMap).includes(term)
-          );
-          listEl.innerHTML = filtered.map((sk) => {
-            const inMain = mainSlice.includes(sk.id);
-            const inSub = subSlice.includes(sk.id);
-            const inCur = isSub ? inSub : inMain;
-            return `
-              <button type="button" class="builderPickItem${inCur ? " on" : ""}" data-pick-skill="${esc(sk.id)}">
-                <span class="builderPickMain">
-                  <b>${esc(sk.zh)} ${inMain ? '<span class="tag ok">主面板</span>' : ""}${inSub ? '<span class="tag accent">次面板</span>' : ""}</b>
-                  <span class="cardSub">${esc(sk.ja || sk.en || "")}</span>
-                  ${sk.descZh ? `<span class="cardSub" style="color:var(--fg);white-space:pre-line">${esc(sk.descZh)}</span>` : ""}
-                </span>
-              </button>`;
-          }).join("") || `<div class="empty">没有匹配的技能</div>`;
-        }
-
-        qInput.addEventListener("input", () => { q = qInput.value; draw(); });
-        listEl.addEventListener("click", (ev) => {
-          const btn = ev.target.closest("[data-pick-skill]");
-          if (!btn) return;
-          const sid = btn.dataset.pickSkill;
-          const next = Array.from({ length: 8 }, (_, i) => state.skills[i] || "");
+      ${pickerList}`,
+      body => bindPicker(body, {
+        items: list.map(sk => ({
+          ...sk,
+          hay: foldText(`${sk.zh} ${sk.ja} ${sk.en} ${sk.descZh}`, meta.charMap),
+        })),
+        empty: "没有匹配的技能",
+        row(sk) {
+          const inMain = mainSlice.includes(sk.id);
+          const inSub = subSlice.includes(sk.id);
+          const inCur = isSub ? inSub : inMain;
+          return `
+            <button type="button" class="builderPickItem${inCur ? " on" : ""}" data-pick-skill="${esc(sk.id)}">
+              <span class="builderPickMain">
+                <b>${esc(sk.zh)} ${inMain ? '<span class="tag ok">主面板</span>' : ""}${inSub ? '<span class="tag accent">次面板</span>' : ""}</b>
+                <span class="cardSub">${esc(sk.ja || sk.en || "")}</span>
+                ${sk.descZh ? `<span class="cardSub" style="color:var(--fg);white-space:pre-line">${esc(sk.descZh)}</span>` : ""}
+              </span>
+            </button>`;
+        },
+        target: "[data-pick-skill]",
+        pick({ pickSkill: sid }) {
+          const next = skillSlots();
           // Avoid duplicate skill within the same palette (allow sharing between main and sub palettes)
           for (let i = panelStart; i < panelStart + 4; i++) {
             if (i !== skillSlotIdx && next[i] === sid) next[i] = "";
@@ -1066,18 +1015,12 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
           state.skills = next;
           closeModal();
           render();
-        });
-        draw();
-        qInput.focus();
-      }
+        },
+      })
     );
   }
 
   function openAbilityPicker() {
-    let q = "";
-    let jobFilter = "all";
-    let limit = 100;
-
     openModal(
       `挑选能力（已选 ${state.abilities.length}/10 · 支持跨职业通用搭配）`,
       `<div class="searchRow" style="margin:0 0 8px">
@@ -1089,54 +1032,32 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
           ${JOB_ORDER.map((jk) => `<option value="${esc(jk)}">${esc(jobLabels[jk] || jk)}</option>`).join("")}
         </select>
       </div>
-      <div class="cardSub" data-m-status style="margin-bottom:6px"></div>
-      <div class="builderPickerList" data-m-list></div>
-      <div style="margin-top:8px;text-align:center" data-m-more></div>`,
-      (body) => {
-        const qInput = body.querySelector("[data-m-q]");
-        const jobSel = body.querySelector("[data-m-job]");
-        const statusEl = body.querySelector("[data-m-status]");
-        const listEl = body.querySelector("[data-m-list]");
-        const moreEl = body.querySelector("[data-m-more]");
-
-        function draw() {
-          const term = foldText(q.trim(), meta.charMap);
-          const curCost = state.abilities.reduce((s, id) => s + Number(builder.abilityById.get(id)?.cost || 0), 0);
-          const filtered = abilityIndex.filter((a) => {
-            if (jobFilter === "secret" && a.job !== "all") return false;
-            if (jobFilter !== "all" && jobFilter !== "secret" && a.job !== jobFilter) return false;
-            if (term && !a.hay.includes(term)) return false;
-            return true;
-          });
-          const shown = filtered.slice(0, limit);
-          statusEl.textContent = `已选 ${state.abilities.length}/10 个能力 · Cost ${curCost}/${state.costCap} · 匹配 ${filtered.length} 条（点击即可装上或卸下）`;
-          listEl.innerHTML = shown.map((a) => {
-            const active = state.abilities.includes(a.id);
-            return `
-              <button type="button" class="builderPickItem${active ? " on" : ""}" data-toggle-ab="${esc(a.id)}">
-                <span class="builderPickMain">
-                  <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                    <b>${esc(a.label)}</b>
-                    <span class="tag ok">Cost ${a.cost}</span>
-                    <span class="tag">${esc(a.jobText)}</span>
-                    ${active ? '<span class="tag accent">✓ 已选</span>' : ""}
-                  </span>
-                  ${a.descZh ? `<span class="cardSub" style="color:var(--fg);white-space:pre-line">${esc(a.descZh)}</span>` : ""}
+      ${pagedList}`,
+      body => bindPicker(body, {
+        items: abilityIndex,
+        pageSize: 100,
+        empty: "没有匹配的能力",
+        status(count) {
+          const curCost = abilityCost();
+          return `已选 ${state.abilities.length}/10 个能力 · Cost ${curCost}/${state.costCap} · 匹配 ${count} 条（点击即可装上或卸下）`;
+        },
+        row(a) {
+          const active = state.abilities.includes(a.id);
+          return `
+            <button type="button" class="builderPickItem${active ? " on" : ""}" data-toggle-ab="${esc(a.id)}">
+              <span class="builderPickMain">
+                <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <b>${esc(a.label)}</b>
+                  <span class="tag ok">Cost ${a.cost}</span>
+                  <span class="tag">${esc(a.jobText)}</span>
+                  ${active ? '<span class="tag accent">✓ 已选</span>' : ""}
                 </span>
-              </button>`;
-          }).join("") || `<div class="empty">没有匹配的能力</div>`;
-
-          moreEl.innerHTML = filtered.length > limit
-            ? `<button type="button" data-show-more>显示更多（已展示 ${shown.length} / ${filtered.length}）</button>`
-            : "";
-        }
-
-        qInput.addEventListener("input", () => { q = qInput.value; limit = 100; draw(); });
-        jobSel.addEventListener("change", () => { jobFilter = jobSel.value; limit = 100; draw(); });
-        listEl.addEventListener("click", (ev) => {
-          const btn = ev.target.closest("[data-toggle-ab]");
-          if (!btn) return;
-          const id = btn.dataset.toggleAb;
+                ${a.descZh ? `<span class="cardSub" style="color:var(--fg);white-space:pre-line">${esc(a.descZh)}</span>` : ""}
+              </span>
+            </button>`;
+        },
+        target: "[data-toggle-ab]",
+        pick({ toggleAb: id }, draw) {
           const idx = state.abilities.indexOf(id);
           if (idx >= 0) {
             state.abilities.splice(idx, 1);
@@ -1149,290 +1070,168 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
           }
           draw();
           render();
-        });
-        moreEl.addEventListener("click", (ev) => {
-          if (ev.target.closest("[data-show-more]")) { limit += 100; draw(); }
-        });
+        },
+      })
+    );
+  }
+
+  // Emblem gems and gear bonuses share an ability list, but only gems filter by job.
+  function openBonusPicker(idx, slotKey) {
+    const isGem = slotKey === undefined;
+    const gear = state.gear[slotKey];
+    if (!isGem && !gear) return;
+    const cur = isGem ? state.emblem.gems[idx] : gear.bonuses?.[idx];
+    const jobName = jobLabels[state.job] || state.job;
+    const filters = {};
+    let abLv = isGem && cur?.t !== "ab" ? 6 : Number(cur?.lv || 6);
+    let mode = cur?.t === "red" || (!isGem && cur?.t === "pur") ? cur.t : "ab";
+    const title = isGem
+      ? `徽章石 · 鑲嵌寶石（槽 ${idx + 1} / 4）`
+      : `${SLOT_BY_KEY.get(slotKey)?.label || slotKey} · 附帶能力 / 特殊詞條（龍戒・無上之戒・黑咒・快走）`;
+    const tabs = isGem ? [
+      ["ab", "🔵 能力寶石（如 魔充 LV.6）"],
+      ["red", "🔴 特化 / 強化寶石（如 屬性傷害+%）"],
+    ] : [
+      ["ab", "🔵 能力（節魔 / 戰徒等）"],
+      ["red", "🔴 黑咒 / 特化（雷之力・屬傷+%）"],
+      ["pur", "🟣 特殊效果（極限衝刺ST減少等）"],
+    ];
+    const modeAttr = isGem ? "data-gem-mode" : "data-sb-mode";
+    const tabMode = button => isGem ? button.dataset.gemMode : button.dataset.sbMode;
+
+    function save(bonus) {
+      if (isGem) state.emblem.gems[idx] = bonus;
+      else {
+        if (!Array.isArray(gear.bonuses)) gear.bonuses = [];
+        gear.bonuses[idx] = bonus;
+      }
+      closeModal();
+      render();
+    }
+
+    function drawText(panel) {
+      const isPur = mode === "pur";
+      const presets = isGem ? [
+        `${jobName}的聖屬性傷害+20%`,
+        `${jobName}的聖屬性傷害+17%`,
+        `${jobName}的火屬性傷害+20%`,
+        `${jobName}的冰屬性傷害+20%`,
+        `${jobName}的雷屬性傷害+20%`,
+        `${jobName}的暗屬性傷害+20%`,
+        `${jobName}的物理傷害+15%`,
+        `${jobName}的魔法傷害+15%`,
+        `${jobName}的攻擊威力+15%`,
+      ] : isPur ? [
+        "極限衝刺ST減少消耗",
+        "衝刺移動速度上升",
+        "起跳高度上升",
+        "受身耐力消耗減少",
+        "復活救援速度上升",
+        "爬怪耐力消耗減少",
+      ] : [
+        `${jobName}的聖屬性傷害+18%`,
+        `${jobName}的聖屬性傷害+20%`,
+        "雷之力85", "炎之力85", "冰之力85", "聖之力85", "暗之力85",
+        `${jobName}的物理傷害+15%`,
+        `${jobName}的魔法傷害+15%`,
+      ];
+      const intro = isGem
+        ? `選擇常見強化寶石詞條，或直接輸入自訂數值（如「${jobName}的聖屬性傷害+20%」）：`
+        : `點選常見${isPur ? "紫色特殊" : "紅色特化/黑咒"}詞條，或直接輸入自訂效果：`;
+      const placeholder = isGem ? "輸入強化寶石效果…"
+        : isPur ? "如：極限衝刺ST減少消耗" : `如：${jobName}的聖屬性傷害+18% / 雷之力85`;
+      const attr = isGem ? "data-red" : "data-txt";
+      panel.innerHTML = `
+        <div class="cardSub" style="margin-bottom:6px">${esc(intro)}</div>
+        <div class="searchRow" style="margin:0 0 10px">
+          <input class="searchInput" ${attr}-input maxlength="60" value="${esc(cur?.t === mode ? cur.text || "" : "")}" placeholder="${esc(placeholder)}">
+          <button type="button" class="primary" ${attr}-save>${isGem ? "確認鑲嵌" : "確認添加"}</button>
+        </div>
+        <div class="chipRow" ${attr}-presets>
+          ${presets.map((t) => `<button type="button" class="chip" ${attr}-pick="${esc(t)}">${isPur ? "🟣" : "🔴"} ${esc(t)}</button>`).join("")}
+        </div>`;
+      const input = panel.querySelector(`[${attr}-input]`);
+      panel.querySelector(`[${attr}-save]`).addEventListener("click", () => {
+        const text = input.value.trim().slice(0, 60);
+        if (text) save({ t: mode, text });
+      });
+      panel.querySelector(`[${attr}-presets]`).addEventListener("click", (ev) => {
+        const button = ev.target.closest(`[${attr}-pick]`);
+        if (button) save({ t: mode, text: isGem ? button.dataset.redPick : button.dataset.txtPick });
+      });
+      input.focus();
+    }
+
+    function drawAbilities(panel) {
+      const placeholder = isGem
+        ? "搜能力名或效果（如：魔充、攻聖、鬥勢、空擊、節魔）"
+        : "搜能力名或效果（如：節魔、戰徒、魔充、攻聖、鬥勢）";
+      const note = isGem ? "作為徽章石藍寶石鑲嵌，不佔 63 Cost" : "不佔 63 Cost，將自動匯入附帶能力列表";
+      panel.innerHTML = `
+        <div class="searchRow" style="margin:0 0 8px">
+          <input class="searchInput" data-m-q placeholder="${placeholder}" value="${esc(filters.query || "")}">
+          ${isGem ? `<select data-m-job style="min-width:120px">
+            <option value="all">全部職業 + 秘傳</option>
+            <option value="${esc(state.job)}">僅 ${esc(jobName)}</option>
+            <option value="secret">僅通用秘傳</option>
+          </select>` : ""}
+          <select data-m-lv style="min-width:80px" aria-label="能力等級">
+            ${[6, 5, 4, 3, 2, 1].map((lv) => `<option value="${lv}" ${lv === abLv ? "selected" : ""}>LV.${lv}</option>`).join("")}
+          </select>
+        </div>
+        ${pagedList}`;
+      const draw = bindPicker(panel, {
+        items: abilityIndex,
+        pageSize: 80,
+        filters,
+        empty: "沒有匹配的能力",
+        moreLabel: "顯示更多",
+        status: count => `匹配 ${count} / ${abilityIndex.length} 條能力（${note}）`,
+        row(a) {
+          const active = (!isGem || cur?.t === "ab") && cur?.id === a.id;
+          return `
+            <button type="button" class="builderPickItem${active ? " on" : ""}" data-pick-ab="${esc(a.id)}">
+              <span class="gemIcon blue"></span>
+              <span class="builderPickMain">
+                <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <b>${esc(a.label)} LV.${abLv}</b>
+                  <span class="tag">${esc(a.jobText)}</span>
+                  ${isGem ? `<span class="cardSub">原 Cost ${a.cost}</span>` : ""}
+                </span>
+                ${a.descZh ? `<span class="cardSub" style="color:var(--fg);white-space:pre-line">${esc(a.descZh)}</span>` : ""}
+              </span>
+            </button>`;
+        },
+        target: "[data-pick-ab]",
+        pick: ({ pickAb }) => save({ t: "ab", id: pickAb, lv: abLv }),
+      });
+      panel.querySelector("[data-m-lv]").addEventListener("change", (ev) => {
+        abLv = Number(ev.target.value);
         draw();
-        qInput.focus();
-      }
-    );
-  }
-
-  function openEmblemGemPicker(gemIdx) {
-    const jobName = jobLabels[state.job] || state.job;
-    const cur = state.emblem.gems[gemIdx];
-    let mode = cur?.t === "red" ? "red" : "ab";
-    let q = "";
-    let abLv = cur?.t === "ab" ? Number(cur.lv || 6) : 6;
-    let jobFilter = "all";
-    let limit = 80;
-    const redPresets = [
-      `${jobName}的聖屬性傷害+20%`,
-      `${jobName}的聖屬性傷害+17%`,
-      `${jobName}的火屬性傷害+20%`,
-      `${jobName}的冰屬性傷害+20%`,
-      `${jobName}的雷屬性傷害+20%`,
-      `${jobName}的暗屬性傷害+20%`,
-      `${jobName}的物理傷害+15%`,
-      `${jobName}的魔法傷害+15%`,
-      `${jobName}的攻擊威力+15%`,
-    ];
+      });
+    }
 
     openModal(
-      `徽章石 · 鑲嵌寶石（槽 ${gemIdx + 1} / 4）`,
+      title,
       `<div class="pills" data-m-tabs style="margin:0 0 10px">
-        <button type="button" class="pill ${mode === "ab" ? "on" : ""}" data-gem-mode="ab">🔵 能力寶石（如 魔充 LV.6）</button>
-        <button type="button" class="pill ${mode === "red" ? "on" : ""}" data-gem-mode="red">🔴 特化 / 強化寶石（如 屬性傷害+%）</button>
+        ${tabs.map(([key, label]) => `<button type="button" class="pill ${mode === key ? "on" : ""}" ${modeAttr}="${key}">${label}</button>`).join("")}
       </div>
       <div data-m-panel></div>`,
-      (body) => {
+      body => {
         const tabsEl = body.querySelector("[data-m-tabs]");
-        const panelEl = body.querySelector("[data-m-panel]");
-
+        const panel = body.querySelector("[data-m-panel]");
+        const selector = `[${modeAttr}]`;
         function drawMode() {
-          for (const b of tabsEl.querySelectorAll("[data-gem-mode]")) {
-            b.classList.toggle("on", b.dataset.gemMode === mode);
+          for (const button of tabsEl.querySelectorAll(selector)) {
+            button.classList.toggle("on", tabMode(button) === mode);
           }
-          if (mode === "red") {
-            const initText = cur?.t === "red" ? cur.text : "";
-            panelEl.innerHTML = `
-              <div class="cardSub" style="margin-bottom:6px">選擇常見強化寶石詞條，或直接輸入自訂數值（如「${esc(jobName)}的聖屬性傷害+20%」）：</div>
-              <div class="searchRow" style="margin:0 0 10px">
-                <input class="searchInput" data-red-input maxlength="60" value="${esc(initText)}" placeholder="輸入強化寶石效果…">
-                <button type="button" class="primary" data-red-save>確認鑲嵌</button>
-              </div>
-              <div class="chipRow" data-red-presets>
-                ${redPresets.map((t) => `<button type="button" class="chip" data-red-pick="${esc(t)}">🔴 ${esc(t)}</button>`).join("")}
-              </div>`;
-            const inp = panelEl.querySelector("[data-red-input]");
-            panelEl.querySelector("[data-red-save]")?.addEventListener("click", () => {
-              const txt = inp.value.trim();
-              if (!txt) return;
-              state.emblem.gems[gemIdx] = { t: "red", text: txt.slice(0, 60) };
-              closeModal();
-              render();
-            });
-            panelEl.querySelector("[data-red-presets]")?.addEventListener("click", (ev) => {
-              const b = ev.target.closest("[data-red-pick]");
-              if (!b) return;
-              state.emblem.gems[gemIdx] = { t: "red", text: b.dataset.redPick };
-              closeModal();
-              render();
-            });
-            inp?.focus();
-            return;
-          }
-
-          panelEl.innerHTML = `
-            <div class="searchRow" style="margin:0 0 8px">
-              <input class="searchInput" data-m-q placeholder="搜能力名或效果（如：魔充、攻聖、鬥勢、空擊、節魔）" value="${esc(q)}">
-              <select data-m-job style="min-width:120px">
-                <option value="all">全部職業 + 秘傳</option>
-                <option value="${esc(state.job)}">僅 ${esc(jobName)}</option>
-                <option value="secret">僅通用秘傳</option>
-              </select>
-              <select data-m-lv style="min-width:80px" aria-label="能力等級">
-                ${[6, 5, 4, 3, 2, 1].map((lv) => `<option value="${lv}" ${lv === abLv ? "selected" : ""}>LV.${lv}</option>`).join("")}
-              </select>
-            </div>
-            <div class="cardSub" data-m-status style="margin-bottom:6px"></div>
-            <div class="builderPickerList" data-m-list></div>
-            <div style="margin-top:8px;text-align:center" data-m-more></div>`;
-          const qInput = panelEl.querySelector("[data-m-q]");
-          const jobSel = panelEl.querySelector("[data-m-job]");
-          const lvSel = panelEl.querySelector("[data-m-lv]");
-          const statusEl = panelEl.querySelector("[data-m-status]");
-          const listEl = panelEl.querySelector("[data-m-list]");
-          const moreEl = panelEl.querySelector("[data-m-more]");
-          jobSel.value = jobFilter;
-
-          function drawAb() {
-            const term = foldText(q.trim(), meta.charMap);
-            const filtered = abilityIndex.filter((a) => {
-              if (jobFilter === "secret" && a.job !== "all") return false;
-              if (jobFilter !== "all" && jobFilter !== "secret" && a.job !== jobFilter) return false;
-              return !term || a.hay.includes(term);
-            });
-            const shown = filtered.slice(0, limit);
-            statusEl.textContent = `匹配 ${filtered.length} / ${abilityIndex.length} 條能力（作為徽章石藍寶石鑲嵌，不佔 63 Cost）`;
-            listEl.innerHTML = shown.map((a) => `
-              <button type="button" class="builderPickItem${cur?.t === "ab" && cur.id === a.id ? " on" : ""}" data-pick-ab="${esc(a.id)}">
-                <span class="gemIcon blue"></span>
-                <span class="builderPickMain">
-                  <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                    <b>${esc(a.label)} LV.${abLv}</b>
-                    <span class="tag">${esc(a.jobText)}</span>
-                    <span class="cardSub">原 Cost ${a.cost}</span>
-                  </span>
-                  ${a.descZh ? `<span class="cardSub" style="color:var(--fg);white-space:pre-line">${esc(a.descZh)}</span>` : ""}
-                </span>
-              </button>`).join("") || `<div class="empty">沒有匹配的能力</div>`;
-            moreEl.innerHTML = filtered.length > limit
-              ? `<button type="button" data-show-more>顯示更多（已展示 ${shown.length} / ${filtered.length}）</button>`
-              : "";
-          }
-          qInput.addEventListener("input", () => { q = qInput.value; limit = 80; drawAb(); });
-          jobSel.addEventListener("change", () => { jobFilter = jobSel.value; limit = 80; drawAb(); });
-          lvSel.addEventListener("change", () => { abLv = Number(lvSel.value); drawAb(); });
-          listEl.addEventListener("click", (ev) => {
-            const b = ev.target.closest("[data-pick-ab]");
-            if (!b) return;
-            state.emblem.gems[gemIdx] = { t: "ab", id: b.dataset.pickAb, lv: abLv };
-            closeModal();
-            render();
-          });
-          moreEl.addEventListener("click", (ev) => {
-            if (ev.target.closest("[data-show-more]")) { limit += 80; drawAb(); }
-          });
-          drawAb();
-          qInput.focus();
+          if (mode === "ab") drawAbilities(panel);
+          else drawText(panel);
         }
-
-        tabsEl.addEventListener("click", (ev) => {
-          const b = ev.target.closest("[data-gem-mode]");
-          if (!b) return;
-          mode = b.dataset.gemMode;
-          drawMode();
-        });
-        drawMode();
-      }
-    );
-  }
-
-  function openSlotBonusAbilityPicker(slotKey, idx) {
-    const g = state.gear[slotKey];
-    if (!g) return;
-    const def = SLOT_BY_KEY.get(slotKey);
-    const jobName = jobLabels[state.job] || state.job;
-    const cur = g.bonuses?.[idx];
-    let mode = cur?.t === "red" || cur?.t === "pur" ? cur.t : "ab";
-    let q = "";
-    let abLv = Number(cur?.lv || 6);
-    let limit = 80;
-    const redPresets = [
-      `${jobName}的聖屬性傷害+18%`,
-      `${jobName}的聖屬性傷害+20%`,
-      "雷之力85", "炎之力85", "冰之力85", "聖之力85", "暗之力85",
-      `${jobName}的物理傷害+15%`,
-      `${jobName}的魔法傷害+15%`,
-    ];
-    const purPresets = [
-      "極限衝刺ST減少消耗",
-      "衝刺移動速度上升",
-      "起跳高度上升",
-      "受身耐力消耗減少",
-      "復活救援速度上升",
-      "爬怪耐力消耗減少",
-    ];
-
-    openModal(
-      `${def?.label || slotKey} · 附帶能力 / 特殊詞條（龍戒・無上之戒・黑咒・快走）`,
-      `<div class="pills" data-m-tabs style="margin:0 0 10px">
-        <button type="button" class="pill ${mode === "ab" ? "on" : ""}" data-sb-mode="ab">🔵 能力（節魔 / 戰徒等）</button>
-        <button type="button" class="pill ${mode === "red" ? "on" : ""}" data-sb-mode="red">🔴 黑咒 / 特化（雷之力・屬傷+%）</button>
-        <button type="button" class="pill ${mode === "pur" ? "on" : ""}" data-sb-mode="pur">🟣 特殊效果（極限衝刺ST減少等）</button>
-      </div>
-      <div data-m-panel></div>`,
-      (body) => {
-        const tabsEl = body.querySelector("[data-m-tabs]");
-        const panelEl = body.querySelector("[data-m-panel]");
-
-        function drawMode() {
-          for (const b of tabsEl.querySelectorAll("[data-sb-mode]")) {
-            b.classList.toggle("on", b.dataset.sbMode === mode);
-          }
-          if (mode === "red" || mode === "pur") {
-            const isPur = mode === "pur";
-            const presets = isPur ? purPresets : redPresets;
-            const initText = cur?.t === mode ? (cur.text || "") : "";
-            panelEl.innerHTML = `
-              <div class="cardSub" style="margin-bottom:6px">點選常見${isPur ? "紫色特殊" : "紅色特化/黑咒"}詞條，或直接輸入自訂效果：</div>
-              <div class="searchRow" style="margin:0 0 10px">
-                <input class="searchInput" data-txt-input maxlength="60" value="${esc(initText)}" placeholder="${isPur ? "如：極限衝刺ST減少消耗" : `如：${jobName}的聖屬性傷害+18% / 雷之力85`}">
-                <button type="button" class="primary" data-txt-save>確認添加</button>
-              </div>
-              <div class="chipRow" data-txt-presets>
-                ${presets.map((t) => `<button type="button" class="chip" data-txt-pick="${esc(t)}">${isPur ? "🟣" : "🔴"} ${esc(t)}</button>`).join("")}
-              </div>`;
-            const inp = panelEl.querySelector("[data-txt-input]");
-            panelEl.querySelector("[data-txt-save]")?.addEventListener("click", () => {
-              const txt = inp.value.trim();
-              if (!txt) return;
-              if (!Array.isArray(g.bonuses)) g.bonuses = [];
-              g.bonuses[idx] = { t: mode, text: txt.slice(0, 60) };
-              closeModal();
-              render();
-            });
-            panelEl.querySelector("[data-txt-presets]")?.addEventListener("click", (ev) => {
-              const b = ev.target.closest("[data-txt-pick]");
-              if (!b) return;
-              if (!Array.isArray(g.bonuses)) g.bonuses = [];
-              g.bonuses[idx] = { t: mode, text: b.dataset.txtPick };
-              closeModal();
-              render();
-            });
-            inp?.focus();
-            return;
-          }
-
-          panelEl.innerHTML = `
-            <div class="searchRow" style="margin:0 0 8px">
-              <input class="searchInput" data-m-q placeholder="搜能力名或效果（如：節魔、戰徒、魔充、攻聖、鬥勢）" value="${esc(q)}">
-              <select data-m-lv style="min-width:80px" aria-label="能力等級">
-                ${[6, 5, 4, 3, 2, 1].map((lv) => `<option value="${lv}" ${lv === abLv ? "selected" : ""}>LV.${lv}</option>`).join("")}
-              </select>
-            </div>
-            <div class="cardSub" data-m-status style="margin-bottom:6px"></div>
-            <div class="builderPickerList" data-m-list></div>
-            <div style="margin-top:8px;text-align:center" data-m-more></div>`;
-          const qInput = panelEl.querySelector("[data-m-q]");
-          const lvSel = panelEl.querySelector("[data-m-lv]");
-          const statusEl = panelEl.querySelector("[data-m-status]");
-          const listEl = panelEl.querySelector("[data-m-list]");
-          const moreEl = panelEl.querySelector("[data-m-more]");
-
-          function drawAb() {
-            const term = foldText(q.trim(), meta.charMap);
-            const filtered = abilityIndex.filter((a) => !term || a.hay.includes(term));
-            const shown = filtered.slice(0, limit);
-            statusEl.textContent = `匹配 ${filtered.length} / ${abilityIndex.length} 條能力（不佔 63 Cost，將自動匯入附帶能力列表）`;
-            listEl.innerHTML = shown.map((a) => `
-              <button type="button" class="builderPickItem${cur?.id === a.id ? " on" : ""}" data-pick-ab="${esc(a.id)}">
-                <span class="gemIcon blue"></span>
-                <span class="builderPickMain">
-                  <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                    <b>${esc(a.label)} LV.${abLv}</b>
-                    <span class="tag">${esc(a.jobText)}</span>
-                  </span>
-                  ${a.descZh ? `<span class="cardSub" style="color:var(--fg);white-space:pre-line">${esc(a.descZh)}</span>` : ""}
-                </span>
-              </button>`).join("") || `<div class="empty">沒有匹配的能力</div>`;
-            moreEl.innerHTML = filtered.length > limit
-              ? `<button type="button" data-show-more>顯示更多（已展示 ${shown.length} / ${filtered.length}）</button>`
-              : "";
-          }
-          qInput.addEventListener("input", () => { q = qInput.value; limit = 80; drawAb(); });
-          lvSel.addEventListener("change", () => { abLv = Number(lvSel.value); drawAb(); });
-          listEl.addEventListener("click", (ev) => {
-            const b = ev.target.closest("[data-pick-ab]");
-            if (!b) return;
-            if (!Array.isArray(g.bonuses)) g.bonuses = [];
-            g.bonuses[idx] = { t: "ab", id: b.dataset.pickAb, lv: abLv };
-            closeModal();
-            render();
-          });
-          moreEl.addEventListener("click", (ev) => {
-            if (ev.target.closest("[data-show-more]")) { limit += 80; drawAb(); }
-          });
-          drawAb();
-          qInput.focus();
-        }
-
-        tabsEl.addEventListener("click", (ev) => {
-          const b = ev.target.closest("[data-sb-mode]");
-          if (!b) return;
-          mode = b.dataset.sbMode;
+        tabsEl.addEventListener("click", ev => {
+          const button = ev.target.closest(selector);
+          if (!button) return;
+          mode = tabMode(button);
           drawMode();
         });
         drawMode();
@@ -1445,8 +1244,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
     if (!g) return;
     const def = SLOT_BY_KEY.get(slotKey);
     const cur = g.rolls?.[idx];
-    let q = "";
-    let customVal = cur ? Number(cur[1] || 50) : 50;
+    const customVal = Number(cur?.[1] || 50);
 
     openModal(
       `${def?.label || slotKey} · 添加隨機鑑定屬性 / 異常積蓄詞條`,
@@ -1457,39 +1255,30 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
           <input type="number" data-m-val value="${customVal}" min="-500" max="500" style="width:70px;padding:4px 6px;font-size:12.5px">
         </label>
       </div>
-      <div class="cardSub" data-m-status style="margin-bottom:6px"></div>
-      <div class="builderPickerList" data-m-list></div>`,
+      ${countedList}`,
       (body) => {
-        const qInput = body.querySelector("[data-m-q]");
         const valInput = body.querySelector("[data-m-val]");
-        const statusEl = body.querySelector("[data-m-status]");
-        const listEl = body.querySelector("[data-m-list]");
-
-        function draw() {
-          const term = foldText(q.trim(), meta.charMap);
-          const filtered = rollOptions.filter((o) => !term || o.hay.includes(term));
-          statusEl.textContent = `共 ${filtered.length} 種詞條（黑碎之燈常用異常積蓄預設 50，可在右側上方調整數值）`;
-          listEl.innerHTML = filtered.map((o) => `
+        const draw = bindPicker(body, {
+          items: rollOptions,
+          status: count => `共 ${count} 種詞條（黑碎之燈常用異常積蓄預設 50，可在右側上方調整數值）`,
+          empty: "沒有匹配的詞條",
+          row: o => `
             <button type="button" class="builderPickItem${cur?.[0] === o.key ? " on" : ""}" data-pick-roll="${esc(o.key)}" data-def-val="${o.defVal}">
               <span class="tag">${esc(o.group)}</span>
               <span class="builderPickMain"><b>${esc(o.label)}</b></span>
               <span class="tag accent">+${Number(valInput.value) || o.defVal}</span>
-            </button>`).join("") || `<div class="empty">沒有匹配的詞條</div>`;
-        }
-        qInput.addEventListener("input", () => { q = qInput.value; draw(); });
-        valInput.addEventListener("input", () => { customVal = Number(valInput.value); draw(); });
-        listEl.addEventListener("click", (ev) => {
-          const b = ev.target.closest("[data-pick-roll]");
-          if (!b) return;
-          const v = Number(valInput.value);
-          const val = Number.isFinite(v) && v !== 0 ? Math.round(v) : Number(b.dataset.defVal || 50);
-          if (!Array.isArray(g.rolls)) g.rolls = [];
-          g.rolls[idx] = [b.dataset.pickRoll, val];
-          closeModal();
-          render();
+            </button>`,
+          target: "[data-pick-roll]",
+          pick({ pickRoll, defVal }) {
+            const v = Number(valInput.value);
+            const val = Number.isFinite(v) && v !== 0 ? Math.round(v) : Number(defVal || 50);
+            if (!Array.isArray(g.rolls)) g.rolls = [];
+            g.rolls[idx] = [pickRoll, val];
+            closeModal();
+            render();
+          },
         });
-        draw();
-        qInput.focus();
+        valInput.addEventListener("input", draw);
       }
     );
   }
@@ -1512,12 +1301,36 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
     const totals = computeTotals();
     const hasSub = jobsWithSub.has(state.job);
     if (selectedSlot === "sub" && !hasSub) selectedSlot = "main";
-    const jobSkills = builder.customSkills?.[state.job] || [];
-    const jobSkillById = new Map(jobSkills.map((s) => [s.id, s]));
+    const jobStrip = jobs => JOB_ORDER.map(jk =>
+      `<span class="inspectJobIcon${jobs.includes(jk) ? " on" : ""}" title="${esc(jobLabels[jk] || jk)}">${jobIconHtml(jk)}</span>`
+    ).join("");
 
-    const totalCrestsEquipped = [...totals.usedCrestCounts.values()].reduce((a, b) => a + b, 0);
-    const totalGearCount = totals.usedGearList.length;
-    const totalGearSlots = hasSub ? 14 : 13;
+    function bonusRow(b, index, slotKey, innate) {
+      if (!b) return "";
+      const isGem = slotKey === undefined;
+      const isAbility = isGem ? b.t === "ab" : b.t !== "red" && b.t !== "pur";
+      const isPurple = !isGem && b.t === "pur";
+      const icon = isAbility ? "blue" : isPurple ? "purple" : "red";
+      const color = isAbility ? "#7cc4ff" : isPurple ? "#cfa3ff" : "#ff94a8";
+      const ab = isAbility ? builder.abilityById.get(b.id) : null;
+      const label = ab ? ab.zh || ab.ja || ab.en : `能力 #${b.id}`;
+      const name = isAbility ? `${esc(label)} LV.${b.lv || 6}` : esc(b.text);
+      const type = repeatsInnate(b, innate) ? "與固有效果重複，未計入"
+        : isGem ? (isAbility ? "能力寶石" : "強化寶石")
+        : isAbility ? "附帶能力" : isPurple ? "特殊效果" : "強化詞條";
+      const change = isGem ? "點擊更換寶石" : isAbility ? "點擊更換附帶能力" : "點擊修改詞條";
+      const remove = isGem ? "卸下寶石" : isAbility ? "移除附帶能力" : "移除詞條";
+      const target = isGem ? `emgem="${index}"` : `slotab="${esc(slotKey)}" data-slotab-idx="${index}"`;
+      return `
+        <div class="inspectCrestRow filled">
+          <button type="button" class="inspectCrestPick" data-open-${target} title="${change}">
+            <span class="gemIcon ${icon}"></span>
+            <span class="inspectCrestName">${name}</span>
+            <span class="inspectCrestStat" style="color:${color}">${type}</span>
+          </button>
+          <button type="button" class="crestMiniBtn" data-del-${target} title="${remove}">×</button>
+        </div>`;
+    }
 
     const renderDollSlot = (slotKey) => {
       if (!slotKey) {
@@ -1563,13 +1376,8 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
       const { item, tier, crestCount, plus, crests, rolls, bonuses, innate, isCustom } = eq;
       const disp = slotItemDisplay(item, tier);
       const filledCrests = crests.filter(Boolean);
-      const visibleBonuses = bonuses.filter((b) => {
-        if (!b || !innate) return Boolean(b);
-        if (innate.t === "ab" && b.t !== "red" && b.t !== "pur" && String(b.id) === String(innate.id)) return false;
-        if (innate.t === "pur" && b.t === "pur" && b.text === innate.text) return false;
-        return true;
-      });
-      const extraDotCount = (innate ? 1 : 0) + rolls.length + visibleBonuses.length;
+      const extras = bonuses.filter(b => b && !repeatsInnate(b, innate));
+      const extraDotCount = (innate ? 1 : 0) + rolls.length + extras.length;
       const crestDots = crestCount > 0
         ? `<span class="dollCrestDots">${crests.map((cid) => {
             const c = cid ? builder.crestById.get(cid) : null;
@@ -1579,7 +1387,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
         : extraDotCount > 0
           ? `<span class="dollCrestDots">${[
               ...(innate ? [`<i class="on" style="background:${innate.t === "pur" ? "#b77dff" : "#56b2ff"}"></i>`] : []),
-              ...visibleBonuses.map((b) => {
+              ...extras.map(b => {
                 const col = b?.t === "red" ? "#ee5d76" : b?.t === "pur" ? "#b77dff" : "#56b2ff";
                 return `<i class="on" style="background:${col}"></i>`;
               }),
@@ -1597,7 +1405,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
         <button type="button" class="dollSlot filled${isSelected ? " active" : ""}" data-doll-slot="${esc(slotKey)}" title="${esc(def.label)}：${esc(disp.label)}${plus > 0 ? `+${plus}` : ""}${isCustom ? "（自訂裝備）" : ""}（单击查看/編輯，双击更换）">
           ${equipIconHtml(item, 48)}
           ${crestDots}
-          <span class="dollStarBar">${esc(tier.q === 5 ? "★★★★+" : tier.q > 0 ? "★".repeat(Math.min(4, tier.q)) : "0★")}${rightTag}</span>
+          <span class="dollStarBar">${esc(starText(tier.q))}${rightTag}</span>
         </button>`;
     };
 
@@ -1608,10 +1416,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
         const embDisp = embItem ? equipmentDisplay(meta, embItem) : { label: `${jobName}紋章石` };
         const emStats = state.emblem?.stats || {};
         const emGems = state.emblem?.gems || [null, null, null, null];
-        const jobStripHtml = JOB_ORDER.map((jk) => {
-          const ok = jk === state.job;
-          return `<span class="inspectJobIcon${ok ? " on" : ""}" title="${esc(jobLabels[jk] || jk)}">${jobIconHtml(jk)}</span>`;
-        }).join("");
+        const gemCount = emGems.filter(Boolean).length;
         const statCount = Object.values(emStats).filter((v) => Number(v) !== 0).length;
 
         return `
@@ -1647,13 +1452,13 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
               <b>IR. ${embItem?.ir || 75}</b>
               <span>LV.1~</span>
               <span class="spacer"></span>
-              <span style="font-size:11px;opacity:.9">已分配 ${statCount} 項屬性 · ${emGems.filter(Boolean).length}/4 寶石</span>
+              <span style="font-size:11px;opacity:.9">已分配 ${statCount} 項屬性 · ${gemCount}/4 寶石</span>
             </div>
 
-            <div class="inspectJobStrip">${jobStripHtml}</div>
+            <div class="inspectJobStrip">${jobStrip([state.job])}</div>
 
             <div class="inspectCrestSection">
-              <div class="inspectSectionCap">徽章寶石槽（${emGems.filter(Boolean).length} / 4 · 🔵 能力不佔 Cost / 🔴 特化傷害）</div>
+              <div class="inspectSectionCap">徽章寶石槽（${gemCount} / 4 · 🔵 能力不佔 Cost / 🔴 特化傷害）</div>
               ${Array.from({ length: 4 }, (_, gi) => {
                 const g = emGems[gi];
                 if (!g) {
@@ -1663,28 +1468,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
                       <span class="cardSub">寶石槽 ${gi + 1} · 點擊鑲嵌能力 / 強化寶石…</span>
                     </button>`;
                 }
-                if (g.t === "ab") {
-                  const ab = builder.abilityById.get(g.id);
-                  const lbl = ab ? (ab.zh || ab.ja || ab.en) : `能力 #${g.id}`;
-                  return `
-                    <div class="inspectCrestRow filled">
-                      <button type="button" class="inspectCrestPick" data-open-emgem="${gi}" title="點擊更換寶石">
-                        <span class="gemIcon blue"></span>
-                        <span class="inspectCrestName">${esc(lbl)} LV.${g.lv || 6}</span>
-                        <span class="inspectCrestStat" style="color:#7cc4ff">能力寶石</span>
-                      </button>
-                      <button type="button" class="crestMiniBtn" data-del-emgem="${gi}" title="卸下寶石">×</button>
-                    </div>`;
-                }
-                return `
-                  <div class="inspectCrestRow filled">
-                    <button type="button" class="inspectCrestPick" data-open-emgem="${gi}" title="點擊更換寶石">
-                      <span class="gemIcon red"></span>
-                      <span class="inspectCrestName">${esc(g.text)}</span>
-                      <span class="inspectCrestStat" style="color:#ff94a8">強化寶石</span>
-                    </button>
-                    <button type="button" class="crestMiniBtn" data-del-emgem="${gi}" title="卸下寶石">×</button>
-                  </div>`;
+                return bonusRow(g, gi);
               }).join("")}
             </div>
 
@@ -1762,21 +1546,12 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
       const physTag = PHYS_LABELS[item.phys] ? `<span class="inspectMiniTag">${PHYS_LABELS[item.phys]}</span>` : "";
       const eleTag = ELEM_LABELS[item.ele] ? `<span class="inspectMiniTag ele">${ELEM_LABELS[item.ele]}</span>` : "";
 
-      const primaryLeftLabel = isWeapon ? `物理攻擊力 ${physTag}` : "物理防禦力";
-      const primaryRightLabel = isWeapon ? `魔法攻擊力 ${eleTag}` : "魔法防禦力";
-      const primaryLeftVal = isWeapon ? (Number(stats.atk || 0) + itemCrestAtk) : (Number(stats.def || 0) + itemCrestDef);
-      const primaryRightVal = isWeapon ? (Number(stats.matk || 0) + itemCrestMatk) : (Number(stats.mdef || 0) + itemCrestMdef);
-      const primaryLeftSub = isWeapon
-        ? (itemCrestAtk ? `基礎 ${stats.atk} + 紋章 ${itemCrestAtk}` : "")
-        : (itemCrestDef ? `基礎 ${stats.def} + 紋章 ${itemCrestDef}` : "");
-      const primaryRightSub = isWeapon
-        ? (itemCrestMatk ? `基礎 ${stats.matk} + 紋章 ${itemCrestMatk}` : "")
-        : (itemCrestMdef ? `基礎 ${stats.mdef} + 紋章 ${itemCrestMdef}` : "");
-
-      const jobStripHtml = JOB_ORDER.map((jk) => {
-        const ok = item.jobs.includes(jk);
-        return `<span class="inspectJobIcon${ok ? " on" : ""}" title="${esc(jobLabels[jk] || jk)}">${jobIconHtml(jk)}</span>`;
-      }).join("");
+      const primaryStat = (label, base, bonus) => `
+        <div class="inspectBigStat">
+          <div class="cardSub">${label}</div>
+          <div class="inspectBigNum">${Number(base || 0) + bonus}</div>
+          ${bonus ? `<div class="inspectBigSub">${esc(`基礎 ${base} + 紋章 ${bonus}`)}</div>` : ""}
+        </div>`;
 
       const detailRows = [];
       if (!isWeapon) {
@@ -1838,42 +1613,24 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
 
       const innateRowHtml = (() => {
         if (!innate) return "";
-        if (innate.t === "ab") {
-          const ab = builder.abilityById.get(innate.id);
-          const lbl = ab ? (ab.zh || ab.ja || ab.en) : `能力 #${innate.id}`;
-          return `
-            <div class="inspectCrestRow innate blue">
-              <div class="inspectCrestPick" style="cursor:default;flex-direction:column;align-items:stretch;gap:3px">
-                <div style="display:flex;align-items:center;gap:7px">
-                  <span class="gemIcon blue"></span>
-                  <span class="inspectCrestName" style="color:#b8deff;font-weight:600">${esc(lbl)} LV.${innate.lv || 1}</span>
-                  <span class="inspectCrestStat" style="color:#7cc4ff">首飾固有</span>
-                </div>
-                ${ab?.descZh ? `<div class="cardSub" style="padding-left:18px;white-space:pre-line;line-height:1.38">${esc(ab.descZh)}</div>` : ""}
-              </div>
-            </div>`;
-        }
+        const blue = innate.t === "ab";
+        const icon = blue ? "blue" : "purple";
+        const ab = blue ? builder.abilityById.get(innate.id) : null;
+        const label = ab ? ab.zh || ab.ja || ab.en : `能力 #${innate.id}`;
+        const name = blue ? `${esc(label)} LV.${innate.lv || 1}` : esc(innate.text);
+        const desc = blue ? ab?.descZh : innate.desc;
         return `
-          <div class="inspectCrestRow innate purple">
+          <div class="inspectCrestRow innate ${icon}">
             <div class="inspectCrestPick" style="cursor:default;flex-direction:column;align-items:stretch;gap:3px">
               <div style="display:flex;align-items:center;gap:7px">
-                <span class="gemIcon purple"></span>
-                <span class="inspectCrestName" style="color:#e2c6ff;font-weight:600">${esc(innate.text)}</span>
-                <span class="inspectCrestStat" style="color:#cfa3ff">首飾固有</span>
+                <span class="gemIcon ${icon}"></span>
+                <span class="inspectCrestName" style="color:${blue ? "#b8deff" : "#e2c6ff"};font-weight:600">${name}</span>
+                <span class="inspectCrestStat" style="color:${blue ? "#7cc4ff" : "#cfa3ff"}">首飾固有</span>
               </div>
-              ${innate.desc ? `<div class="cardSub" style="padding-left:18px;line-height:1.38">${esc(innate.desc)}</div>` : ""}
+              ${desc ? `<div class="cardSub" style="padding-left:18px;${blue ? "white-space:pre-line;" : ""}line-height:1.38">${esc(desc)}</div>` : ""}
             </div>
           </div>`;
       })();
-
-      const visibleBonuses = bonuses
-        .map((b, bi) => ({ b, bi }))
-        .filter(({ b }) => {
-          if (!b || !innate) return Boolean(b);
-          if (innate.t === "ab" && b.t !== "red" && b.t !== "pur" && String(b.id) === String(innate.id)) return false;
-          if (innate.t === "pur" && b.t === "pur" && b.text === innate.text) return false;
-          return true;
-        });
 
       const maxRolls = isCustom ? 5 : 3;
       const rollSectionHtml = ROLLABLE_SLOTS.has(def.key) || isCustom
@@ -1901,31 +1658,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
                   <button type="button" class="crestMiniBtn" data-del-roll="${esc(def.key)}" data-roll-idx="${ri}" title="移除詞條">×</button>
                 </div>`;
             }).join("")}
-            ${visibleBonuses.map(({ b, bi }) => {
-              if (b.t === "red" || b.t === "pur") {
-                const isPur = b.t === "pur";
-                return `
-                  <div class="inspectCrestRow filled">
-                    <button type="button" class="inspectCrestPick" data-open-slotab="${esc(def.key)}" data-slotab-idx="${bi}" title="點擊修改詞條">
-                      <span class="gemIcon ${isPur ? "purple" : "red"}"></span>
-                      <span class="inspectCrestName">${esc(b.text)}</span>
-                      <span class="inspectCrestStat" style="color:${isPur ? "#cfa3ff" : "#ff94a8"}">${isPur ? "特殊效果" : "強化詞條"}</span>
-                    </button>
-                    <button type="button" class="crestMiniBtn" data-del-slotab="${esc(def.key)}" data-slotab-idx="${bi}" title="移除詞條">×</button>
-                  </div>`;
-              }
-              const ab = builder.abilityById.get(b.id);
-              const lbl = ab ? (ab.zh || ab.ja || ab.en) : `能力 #${b.id}`;
-              return `
-                <div class="inspectCrestRow filled">
-                  <button type="button" class="inspectCrestPick" data-open-slotab="${esc(def.key)}" data-slotab-idx="${bi}" title="點擊更換附帶能力">
-                    <span class="gemIcon blue"></span>
-                    <span class="inspectCrestName">${esc(lbl)} LV.${b.lv || 6}</span>
-                    <span class="inspectCrestStat" style="color:#7cc4ff">附帶能力</span>
-                  </button>
-                  <button type="button" class="crestMiniBtn" data-del-slotab="${esc(def.key)}" data-slotab-idx="${bi}" title="移除附帶能力">×</button>
-                </div>`;
-            }).join("")}
+            ${bonuses.map((b, i) => bonusRow(b, i, def.key, innate)).join("")}
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
               ${rolls.length < maxRolls ? `<button type="button" class="inspectAddChip" data-open-roll="${esc(def.key)}" data-roll-idx="${rolls.length}">+ ${isCustom ? "特攻 / 積蓄 / 屬性" : "隨機屬性 / 積蓄"} (${rolls.length}/${maxRolls})</button>` : ""}
               ${bonuses.length < 2 ? `<button type="button" class="inspectAddChip blue" data-open-slotab="${esc(def.key)}" data-slotab-idx="${bonuses.length}">🔵 + 能力 / 特化 / 紫詞條 (${bonuses.length}/2)</button>` : ""}
@@ -1963,16 +1696,12 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
           </div>
 
           <div class="inspectBigStats">
-            <div class="inspectBigStat">
-              <div class="cardSub">${primaryLeftLabel}</div>
-              <div class="inspectBigNum">${primaryLeftVal}</div>
-              ${primaryLeftSub ? `<div class="inspectBigSub">${esc(primaryLeftSub)}</div>` : ""}
-            </div>
-            <div class="inspectBigStat">
-              <div class="cardSub">${primaryRightLabel}</div>
-              <div class="inspectBigNum">${primaryRightVal}</div>
-              ${primaryRightSub ? `<div class="inspectBigSub">${esc(primaryRightSub)}</div>` : ""}
-            </div>
+            ${isWeapon
+              ? primaryStat(`物理攻擊力 ${physTag}`, stats.atk, itemCrestAtk)
+              : primaryStat("物理防禦力", stats.def, itemCrestDef)}
+            ${isWeapon
+              ? primaryStat(`魔法攻擊力 ${eleTag}`, stats.matk, itemCrestMatk)
+              : primaryStat("魔法防禦力", stats.mdef, itemCrestMdef)}
           </div>
 
           <div class="inspectIrBar">
@@ -1982,7 +1711,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
             <span style="font-size:11px;opacity:.9">${baseSrcTags.length ? baseSrcTags.join(" / ") : "图鉴装备"}</span>
           </div>
 
-          <div class="inspectJobStrip">${jobStripHtml}</div>
+          <div class="inspectJobStrip">${jobStrip(item.jobs)}</div>
 
           <div class="inspectDetails">
             ${detailRows.map(([k, v]) => `
@@ -2005,6 +1734,17 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
     };
 
     const renderEquipTab = () => {
+      const totalCrestsEquipped = [...totals.usedCrestCounts.values()].reduce((a, b) => a + b, 0);
+      const totalGearCount = totals.usedGearList.length;
+      const totalGearSlots = hasSub ? 14 : 13;
+      const statRow = (label, value, crest, equip) => {
+        const title = equip === undefined ? "" : ` title="${crest ? `裝備 ${equip} + 紋章 ${crest}` : ""}"`;
+        return `
+          <div class="ddonStatRow">
+            <span>${label}</span>
+            <b${title}>${value}${crest ? `<small class="statCrestTag">+${crest}</small>` : ""}</b>
+          </div>`;
+      };
       // Bottom-left 6-cell quick summary (matches game's 6 orb slots)
       const quickHighlights = [];
       for (const [k, v] of [...totals.slayers.entries()].sort((a, b) => b[1] - a[1])) {
@@ -2023,8 +1763,17 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
       }
       const sixGrid = quickHighlights.slice(0, 6);
 
-      const hpPct = Math.min(100, totals.maxHp > 0 ? Math.max(18, Math.round((totals.maxHp / 1000) * 100)) : 8);
-      const stPct = Math.min(100, totals.maxSt > 0 ? Math.max(18, Math.round((totals.maxSt / 600) * 100)) : 8);
+      function bonusBar(kind, value, max) {
+        const pct = Math.min(100, value > 0 ? Math.max(18, Math.round((value / max) * 100)) : 8);
+        return `
+          <div class="ddonBarItem">
+            <div class="ddonBarHead">
+              <span>${kind.toUpperCase()} 裝備加成</span>
+              <b>+${value || 0}</b>
+            </div>
+            <div class="ddonBarTrack"><i class="${kind}" style="width:${pct}%"></i></div>
+          </div>`;
+      }
 
       const irTitle = totals.irCount
         ? `左側 8 格平均 IR：合計 ${totals.irSum} ÷ 8 向下取整（已裝 ${totals.irCount}/8 件，不含副武與首飾）`
@@ -2049,79 +1798,23 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
             </div>
 
             <div class="ddonBarsRow">
-              <div class="ddonBarItem">
-                <div class="ddonBarHead">
-                  <span>HP 裝備加成</span>
-                  <b>${totals.maxHp ? `+${totals.maxHp}` : "+0"}</b>
-                </div>
-                <div class="ddonBarTrack"><i class="hp" style="width:${hpPct}%"></i></div>
-              </div>
-              <div class="ddonBarItem">
-                <div class="ddonBarHead">
-                  <span>ST 裝備加成</span>
-                  <b>${totals.maxSt ? `+${totals.maxSt}` : "+0"}</b>
-                </div>
-                <div class="ddonBarTrack"><i class="st" style="width:${stPct}%"></i></div>
-              </div>
+              ${bonusBar("hp", totals.maxHp, 1000)}
+              ${bonusBar("st", totals.maxSt, 600)}
             </div>
 
             <div class="ddonStatTable">
-              <div class="ddonStatRow">
-                <span>物理攻擊力</span>
-                <b title="${totals.crestAtk ? `裝備 ${totals.equipAtk} + 紋章 ${totals.crestAtk}` : ""}">
-                  ${totals.totalAtk}${totals.crestAtk ? `<small class="statCrestTag">+${totals.crestAtk}</small>` : ""}
-                </b>
-              </div>
-              <div class="ddonStatRow">
-                <span>魔法攻擊力</span>
-                <b title="${totals.crestMatk ? `裝備 ${totals.equipMatk} + 紋章 ${totals.crestMatk}` : ""}">
-                  ${totals.totalMatk}${totals.crestMatk ? `<small class="statCrestTag">+${totals.crestMatk}</small>` : ""}
-                </b>
-              </div>
-              <div class="ddonStatRow">
-                <span>物理防禦力</span>
-                <b title="${totals.crestDef ? `裝備 ${totals.equipDef} + 紋章 ${totals.crestDef}` : ""}">
-                  ${totals.totalDef}${totals.crestDef ? `<small class="statCrestTag">+${totals.crestDef}</small>` : ""}
-                </b>
-              </div>
-              <div class="ddonStatRow">
-                <span>魔法防禦力</span>
-                <b title="${totals.crestMdef ? `裝備 ${totals.equipMdef} + 紋章 ${totals.crestMdef}` : ""}">
-                  ${totals.totalMdef}${totals.crestMdef ? `<small class="statCrestTag">+${totals.crestMdef}</small>` : ""}
-                </b>
-              </div>
-              <div class="ddonStatRow">
-                <span>擊飛強度 (斬)</span>
-                <b>${totals.blowSlash + totals.crestBlow}${totals.crestBlow ? `<small class="statCrestTag">+${totals.crestBlow}</small>` : ""}</b>
-              </div>
-              <div class="ddonStatRow">
-                <span>擊飛強度 (打)</span>
-                <b>${totals.blowBlunt + totals.crestBlow}</b>
-              </div>
-              <div class="ddonStatRow">
-                <span>暴擊</span>
-                <b>${totals.crit}</b>
-              </div>
-              <div class="ddonStatRow">
-                <span>耐久力</span>
-                <b>${totals.endurance}</b>
-              </div>
-              <div class="ddonStatRow">
-                <span>疲勞攻擊力</span>
-                <b>${totals.fatigue}</b>
-              </div>
-              <div class="ddonStatRow">
-                <span>生命治療力</span>
-                <b>${totals.healing}</b>
-              </div>
-              <div class="ddonStatRow">
-                <span>眩暈攻擊力</span>
-                <b>${totals.knockout}${totals.crestKo ? `<small class="statCrestTag">+${totals.crestKo}</small>` : ""}</b>
-              </div>
-              <div class="ddonStatRow">
-                <span>格擋力</span>
-                <b>${totals.guard}</b>
-              </div>
+              ${statRow("物理攻擊力", totals.totalAtk, totals.crestAtk, totals.equipAtk)}
+              ${statRow("魔法攻擊力", totals.totalMatk, totals.crestMatk, totals.equipMatk)}
+              ${statRow("物理防禦力", totals.totalDef, totals.crestDef, totals.equipDef)}
+              ${statRow("魔法防禦力", totals.totalMdef, totals.crestMdef, totals.equipMdef)}
+              ${statRow("擊飛強度 (斬)", totals.blowSlash + totals.crestBlow, totals.crestBlow)}
+              ${statRow("擊飛強度 (打)", totals.blowBlunt + totals.crestBlow)}
+              ${statRow("暴擊", totals.crit)}
+              ${statRow("耐久力", totals.endurance)}
+              ${statRow("疲勞攻擊力", totals.fatigue)}
+              ${statRow("生命治療力", totals.healing)}
+              ${statRow("眩暈攻擊力", totals.knockout, totals.crestKo)}
+              ${statRow("格擋力", totals.guard)}
             </div>
 
             <div class="ddonOrbGrid" data-goto-tab="resist" title="点击查看完整抗性与特性面板">
@@ -2233,6 +1926,8 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
     };
 
     const renderSkillsTab = () => {
+      const jobSkills = builder.customSkills?.[state.job] || [];
+      const jobSkillById = new Map(jobSkills.map((s) => [s.id, s]));
       const overCap = totals.totalCost > state.costCap;
       const pct = Math.min(100, Math.round((totals.totalCost / Math.max(1, state.costCap)) * 100));
 
@@ -2537,14 +2232,8 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
         }
         if (!root.isConnected) return;
         const url = `${location.origin}${location.pathname}${shareHash}`;
-        try {
-          await navigator.clipboard.writeText(url);
-          toast(isShort
-            ? `配装短链接已复制到剪贴板（${url.length} 字符）`
-            : `压缩分享链接已复制到剪贴板（${url.length} 字符）`);
-        } catch {
-          window.prompt(isShort ? "复制以下配装短链接：" : "复制以下压缩分享链接：", url);
-        }
+        const kind = isShort ? "配装短链接" : "压缩分享链接";
+        await copyTextWithPrompt(url, `${kind}已复制到剪贴板（${url.length} 字符）`, `复制以下${kind}：`);
         if (root.isConnected) history.replaceState(null, "", shareHash);
       } finally {
         btn.disabled = false;
@@ -2579,13 +2268,8 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
 
     root.querySelector("#bRenameBtn")?.addEventListener("click", renameCurrentBuild);
     root.querySelector("#bSaveBtn")?.addEventListener("click", async () => {
-      let list;
-      try {
-        list = readSavedBuilds();
-      } catch (error) {
-        showStorageError("保存", error);
-        return;
-      }
+      const list = readForAction("保存");
+      if (!list) return;
       const defName = state.name || `${jobLabels[state.job] || state.job} IR${totals.avgIr || 0}`;
       const name = window.prompt("给当前配装方案起个名字：", defName);
       if (!name || !name.trim()) return;
@@ -2603,13 +2287,9 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
     root.querySelector("#bLoadSel")?.addEventListener("change", (ev) => {
       const name = ev.target.value;
       if (!name) return;
-      let entry;
-      try {
-        entry = readSavedBuilds().find((b) => b.name === name);
-      } catch (error) {
-        showStorageError("读取", error);
-        return;
-      }
+      const list = readForAction("读取");
+      if (!list) return;
+      const entry = list.find(b => b.name === name);
       if (!entry) {
         toast(`方案「${name}」已不存在，请重新选择`, true);
         refreshSavedBuildControls();
@@ -2626,13 +2306,8 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
       render();
     });
     root.querySelector("#bDelSavedBtn")?.addEventListener("click", async () => {
-      let list;
-      try {
-        list = readSavedBuilds();
-      } catch (error) {
-        showStorageError("删除", error);
-        return;
-      }
+      const list = readForAction("删除");
+      if (!list) return;
       if (!list.length) {
         refreshSavedBuildControls();
         return;
@@ -2665,174 +2340,104 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
 
     // Sheet body delegated events
     const bodyEl = root.querySelector("#bSheetBody");
-    bodyEl?.addEventListener("click", (ev) => {
-      const gotoTab = ev.target.closest("[data-goto-tab]");
-      if (gotoTab) {
-        mainTab = gotoTab.dataset.gotoTab;
+    function chooseGear(key) {
+      const def = SLOT_BY_KEY.get(key);
+      if (def) openGearPicker(def);
+    }
+
+    const actions = Object.entries({
+      "[data-goto-tab]": ({ gotoTab }) => {
+        mainTab = gotoTab;
         render();
-        return;
-      }
-      const dollBtn = ev.target.closest("[data-doll-slot]");
-      if (dollBtn) {
-        const key = dollBtn.dataset.dollSlot;
-        selectedSlot = key;
-        if (dollBtn.dataset.empty === "1") {
-          const def = SLOT_BY_KEY.get(key);
-          if (def) openGearPicker(def);
-        } else {
-          render();
-        }
-        return;
-      }
-      const clearBtn = ev.target.closest("[data-clear-gear]");
-      if (clearBtn) {
-        delete state.gear[clearBtn.dataset.clearGear];
+      },
+      "[data-doll-slot]": ({ dollSlot, empty }) => {
+        selectedSlot = dollSlot;
+        if (empty === "1") chooseGear(dollSlot);
+        else render();
+      },
+      "[data-clear-gear]": ({ clearGear }) => {
+        delete state.gear[clearGear];
         render();
-        return;
-      }
-      const delCrest = ev.target.closest("[data-del-crest]");
-      if (delCrest) {
-        const g = state.gear[delCrest.dataset.delCrest];
-        if (g?.crests) g.crests[Number(delCrest.dataset.crestIdx)] = "";
+      },
+      "[data-del-crest]": ({ delCrest, crestIdx }) => {
+        const gear = state.gear[delCrest];
+        if (gear?.crests) gear.crests[Number(crestIdx)] = "";
         render();
-        return;
-      }
-      const fillCrest = ev.target.closest("[data-fill-crest]");
-      if (fillCrest) {
-        const key = fillCrest.dataset.fillCrest;
-        const cid = fillCrest.dataset.crestId;
-        const eq = resolveSlot(key);
-        if (eq && state.gear[key]) {
-          state.gear[key].crests = eq.crests.map((x) => x || cid);
-          render();
-        }
-        return;
-      }
-      const openCrest = ev.target.closest("[data-open-crest]");
-      if (openCrest) {
-        openCrestPicker(openCrest.dataset.openCrest, Number(openCrest.dataset.crestIdx));
-        return;
-      }
-      const openEmGem = ev.target.closest("[data-open-emgem]");
-      if (openEmGem) {
-        openEmblemGemPicker(Number(openEmGem.dataset.openEmgem));
-        return;
-      }
-      const delEmGem = ev.target.closest("[data-del-emgem]");
-      if (delEmGem) {
-        state.emblem.gems[Number(delEmGem.dataset.delEmgem)] = null;
+      },
+      "[data-fill-crest]": ({ fillCrest, crestId }) => {
+        const eq = resolveSlot(fillCrest);
+        if (!eq || !state.gear[fillCrest]) return;
+        state.gear[fillCrest].crests = eq.crests.map(x => x || crestId);
         render();
-        return;
-      }
-      if (ev.target.closest("[data-clear-emblem]")) {
+      },
+      "[data-open-crest]": ({ openCrest, crestIdx }) => openCrestPicker(openCrest, Number(crestIdx)),
+      "[data-open-emgem]": ({ openEmgem }) => openBonusPicker(Number(openEmgem)),
+      "[data-del-emgem]": ({ delEmgem }) => {
+        state.emblem.gems[Number(delEmgem)] = null;
+        render();
+      },
+      "[data-clear-emblem]": () => {
         state.emblem = emptyEmblemState();
         render();
-        return;
-      }
-      const openRoll = ev.target.closest("[data-open-roll]");
-      if (openRoll) {
-        openSlotRollPicker(openRoll.dataset.openRoll, Number(openRoll.dataset.rollIdx));
-        return;
-      }
-      const delRoll = ev.target.closest("[data-del-roll]");
-      if (delRoll) {
-        const g = state.gear[delRoll.dataset.delRoll];
-        if (g?.rolls) g.rolls.splice(Number(delRoll.dataset.rollIdx), 1);
+      },
+      "[data-open-roll]": ({ openRoll, rollIdx }) => openSlotRollPicker(openRoll, Number(rollIdx)),
+      "[data-del-roll]": ({ delRoll, rollIdx }) => {
+        const gear = state.gear[delRoll];
+        if (gear?.rolls) gear.rolls.splice(Number(rollIdx), 1);
         render();
-        return;
-      }
-      const openSlotAb = ev.target.closest("[data-open-slotab]");
-      if (openSlotAb) {
-        openSlotBonusAbilityPicker(openSlotAb.dataset.openSlotab, Number(openSlotAb.dataset.slotabIdx));
-        return;
-      }
-      const delSlotAb = ev.target.closest("[data-del-slotab]");
-      if (delSlotAb) {
-        const g = state.gear[delSlotAb.dataset.delSlotab];
-        if (g?.bonuses) g.bonuses.splice(Number(delSlotAb.dataset.slotabIdx), 1);
+      },
+      "[data-open-slotab]": ({ openSlotab, slotabIdx }) => openBonusPicker(Number(slotabIdx), openSlotab),
+      "[data-del-slotab]": ({ delSlotab, slotabIdx }) => {
+        const gear = state.gear[delSlotab];
+        if (gear?.bonuses) gear.bonuses.splice(Number(slotabIdx), 1);
         render();
-        return;
-      }
-      if (ev.target.closest("[data-rename-build]")) {
-        renameCurrentBuild();
-        return;
-      }
-      const editCustom = ev.target.closest("[data-edit-custom]");
-      if (editCustom) {
-        const key = editCustom.dataset.editCustom;
-        const def = SLOT_BY_KEY.get(key);
-        const curGear = state.gear[key];
-        if (def && curGear?.id === CUSTOM_GEAR_ID) openCustomGearEditor(def, curGear);
-        return;
-      }
-      const openGear = ev.target.closest("[data-open-gear]");
-      if (openGear) {
-        const def = SLOT_BY_KEY.get(openGear.dataset.openGear);
-        if (def) openGearPicker(def);
-        return;
-      }
-      if (ev.target.closest("[data-swap-skill-panels]")) {
-        const padded = Array.from({ length: 8 }, (_, i) => state.skills[i] || "");
+      },
+      "[data-rename-build]": renameCurrentBuild,
+      "[data-edit-custom]": ({ editCustom }) => {
+        const def = SLOT_BY_KEY.get(editCustom);
+        const gear = state.gear[editCustom];
+        if (def && gear?.id === CUSTOM_GEAR_ID) openCustomGearEditor(def, gear);
+      },
+      "[data-open-gear]": ({ openGear }) => chooseGear(openGear),
+      "[data-swap-skill-panels]": () => {
+        const padded = skillSlots();
         state.skills = [...padded.slice(4, 8), ...padded.slice(0, 4)];
         toast("已互換自定義技能主面板與次面板");
         render();
-        return;
-      }
-      const delSk = ev.target.closest("[data-del-skill]");
-      if (delSk) {
-        const idx = Number(delSk.dataset.delSkill);
-        const next = Array.from({ length: 8 }, (_, i) => state.skills[i] || "");
+      },
+      "[data-del-skill]": ({ delSkill }) => {
+        const idx = Number(delSkill);
+        const next = skillSlots();
         if (idx >= 0 && idx < 8) next[idx] = "";
         state.skills = next;
         render();
-        return;
-      }
-      const openSk = ev.target.closest("[data-open-skill]");
-      if (openSk) {
-        openSkillPicker(Number(openSk.dataset.openSkill));
-        return;
-      }
-      const delAb = ev.target.closest("[data-del-ab]");
-      if (delAb) {
-        state.abilities = state.abilities.filter((id) => id !== delAb.dataset.delAb);
+      },
+      "[data-open-skill]": ({ openSkill }) => openSkillPicker(Number(openSkill)),
+      "[data-del-ab]": ({ delAb }) => {
+        state.abilities = state.abilities.filter(id => id !== delAb);
         render();
-        return;
-      }
-      if (ev.target.closest("#bGalRefresh")) {
-        fetchGalleryList(true);
-        return;
-      }
-      if (ev.target.closest("#bGalPublish")) {
-        openPublishModal(false);
-        return;
-      }
-      const galCopy = ev.target.closest("[data-gal-copy]");
-      if (galCopy) {
-        copyTextWithPrompt(buildPublicUrl(galCopy.dataset.galCopy), "已复制广场分享链接", "复制以下广场分享链接：");
-        return;
-      }
-      const galKey = ev.target.closest("[data-gal-key]");
-      if (galKey) {
-        const id = galKey.dataset.galKey;
-        const tok = getPublishedToken(serverKey, id);
-        if (tok) openTokenRevealModal("🔑 作者管理密钥", id, tok, false);
-        return;
-      }
-      const galDel = ev.target.closest("[data-gal-del]");
-      if (galDel) {
-        unpublishBuild(galDel.dataset.galDel, galDel.dataset.galName);
-        return;
-      }
-      if (ev.target.closest("#bAddAbilityBtn, [data-add-ab]")) {
-        openAbilityPicker();
+      },
+      "#bGalRefresh": () => fetchGalleryList(true),
+      "#bGalPublish": () => openPublishModal(false),
+      "[data-gal-copy]": ({ galCopy }) => copyTextWithPrompt(buildPublicUrl(galCopy), "已复制广场分享链接", "复制以下广场分享链接："),
+      "[data-gal-key]": ({ galKey }) => {
+        const token = getPublishedToken(serverKey, galKey);
+        if (token) openTokenRevealModal("🔑 作者管理密钥", galKey, token);
+      },
+      "[data-gal-del]": ({ galDel, galName }) => unpublishBuild(galDel, galName),
+      "#bAddAbilityBtn, [data-add-ab]": openAbilityPicker,
+    });
+    bodyEl?.addEventListener("click", (ev) => {
+      for (const [selector, action] of actions) {
+        const button = ev.target.closest(selector);
+        if (button) return action(button.dataset);
       }
     });
 
     bodyEl?.addEventListener("dblclick", (ev) => {
       const dollBtn = ev.target.closest("[data-doll-slot]");
       if (!dollBtn || dollBtn.dataset.empty === "1") return;
-      const def = SLOT_BY_KEY.get(dollBtn.dataset.dollSlot);
-      if (def) openGearPicker(def);
+      chooseGear(dollBtn.dataset.dollSlot);
     });
 
     bodyEl?.addEventListener("change", (ev) => {

@@ -7,9 +7,28 @@ const RAW_ASSET_BASE =
 // Cache the whole operation (download, parsing and indexing). A failed request
 // leaves no entry, so navigation or the retry button can try again.
 const requests = new Map();
+let indexes = new WeakMap();
+
+// Only for immutable, in-memory snapshots. Never pass a DOM root, an open row,
+// user input or a pending request. A page may keep at most its two latest tabs.
+export function snapshotIndex(build, limit = 1) {
+  function lookup(...key) {
+    const entries = indexes.get(lookup) || [];
+    const hit = entries.findIndex(e => e.key.length === key.length && e.key.every((v, i) => v === key[i]));
+    if (hit === 0) return entries[0].value;
+    const item = hit < 0 ? { key, value: build(...key) } : entries.splice(hit, 1)[0];
+    entries.unshift(item);
+    if (entries.length > limit) entries.pop();
+    indexes.set(lookup, entries);
+    return item.value;
+  }
+  return lookup;
+}
+
 // Invalidate the in-memory data snapshot without interfering with pending callers.
 export function clearDataCache() {
   requests.clear();
+  indexes = new WeakMap();
 }
 
 function cached(key, load) {
@@ -35,7 +54,7 @@ function loadData(name, index = data => data) {
   return cached(name, async () => index(await readJson(`./data/${name}.json`)));
 }
 
-export const loadMeta = () => loadData("meta");
+export const loadMeta = () => loadData("meta", prepareMeta);
 export const loadMapMeta = () => loadData("map-meta");
 export const loadCraft = () => loadData("craft");
 export const loadSkills = () => loadData("skills");
@@ -157,9 +176,24 @@ const EXTRA_CHAR_MAP = {
   節: "节", 傷: "伤", 害: "害", 屬: "属", 積: "积", 累: "累", 觸: "触", 電: "电",
 };
 
+const foldPatterns = new WeakMap();
+function prepareMeta(meta) {
+  const map = meta.charMap;
+  if (map && typeof map === "object") {
+    // Use code point escapes so a dictionary entry cannot become regex syntax.
+    const keys = new Set([...Object.keys(EXTRA_CHAR_MAP), ...Object.keys(map)]);
+    const chars = [...keys].filter(k => [...k].length === 1)
+      .map(k => "\\u{" + k.codePointAt(0).toString(16) + "}").join("");
+    foldPatterns.set(Object.freeze(map), new RegExp("[" + chars + "]", "gu"));
+  }
+  return meta;
+}
+
 export function simplifyText(text, charMap) {
   if (!text) return "";
   const s = String(text).normalize("NFKC");
+  const pattern = foldPatterns.get(charMap);
+  if (pattern) return s.replace(pattern, ch => charMap[ch] || EXTRA_CHAR_MAP[ch] || ch);
   let out = "";
   for (const ch of s) out += (charMap && charMap[ch]) || EXTRA_CHAR_MAP[ch] || ch;
   return out;
@@ -308,50 +342,82 @@ export function buildHash(route, query = {}) {
   return `#${route}${qs ? `?${qs}` : ""}`;
 }
 
-function scrollBoxOf(row) {
-  const wrap = row?.closest(".tableWrap");
-  if (wrap && wrap.scrollHeight > wrap.clientHeight + 1) return wrap;
-  return document.scrollingElement;
+// These controls share one contract across the map and catalogues.
+export function bindPills(root, selector, attribute, select) {
+  root.querySelector(selector)?.addEventListener("click", ({ target }) => {
+    const btn = target.closest('[' + attribute + ']');
+    if (!btn) return;
+    const value = btn.getAttribute(attribute);
+    for (const pill of root.querySelectorAll(selector + " .pill")) {
+      pill.classList.toggle("on", pill.getAttribute(attribute) === value);
+    }
+    select(value);
+  });
 }
 
-function visibleBoundsOf(row, wrap) {
-  const headerHeight = row.closest("table")?.tHead?.offsetHeight || 0;
-  const topbarHeight = document.querySelector(".topbar")?.getBoundingClientRect().bottom || 0;
-  const wrapRect = wrap?.getBoundingClientRect();
-  const top = Math.max((wrapRect ? wrapRect.top : 0) + headerHeight, Math.max(topbarHeight, 0));
-  const bottom = Math.min(wrapRect ? wrapRect.bottom : window.innerHeight, window.innerHeight);
-  return { top, bottom, headerHeight, topbarHeight };
+export function toggleDetail(target, attribute, open, render) {
+  const row = target.closest('tr[' + attribute + ']');
+  const anchor = row || target.closest(".detailBox")?.closest("tr")?.previousElementSibling;
+  if (!anchor) return;
+  const key = row?.getAttribute(attribute);
+  renderAnchored(anchor, () => render(row && key !== open ? key : ""));
 }
 
-function scrollBack(row, anchorTop) {
-  if (!row) return;
-  const box = scrollBoxOf(row);
-  if (box) box.scrollTop += row.getBoundingClientRect().top - anchorTop;
+export const compareNames = new Intl.Collator("zh").compare;
+
+export function variantsFor(server) {
+  const variants = server.variants || {};
+  const variantOrder = Object.keys(variants);
+  const rank = new Map(variantOrder.map((key, i) => [key, i]));
+  const fallback = server.defaultVariant || variantOrder[0] || "normal";
+  const orderVariants = keys => [...new Set(keys || [])].sort((a, b) => (rank.get(a) ?? 99) - (rank.get(b) ?? 99));
+  const pickVariant = keys => keys?.includes(fallback) ? fallback : orderVariants(keys)[0] || fallback;
+  return { variants, variantOrder, orderVariants, pickVariant };
+}
+
+export function dropQuantity(min, max) {
+  return min !== max ? ` ×${min}-${max}` : max !== 1 ? ` ×${max}` : "";
+}
+
+export function dropChip(meta, craft, serverKey, variant, [id, min, max, rate], highlight) {
+  const info = itemDisplay(meta, craft, id);
+  const href = buildHash(`/s/${serverKey}/materials`, { q: info.label, open: id, variant });
+  return `<a class="chip${highlight ? " hl" : ""}" href="${esc(href)}">${esc(info.label)} <b>${esc(chanceText(rate))}</b>${esc(dropQuantity(min, max))}</a>`;
+}
+
+// Walk just the required prefix. Detail rows are not part of the stable
+// ordinal, and a render (or the next frame) may replace all row objects.
+function tableAnchor(rows, anchor) {
+  let index = 0;
+  for (const row of rows) {
+    if (row.classList.contains("detailRow")) continue;
+    if (row === anchor) return index;
+    if (index++ === anchor) return row;
+  }
 }
 
 export function renderAnchored(row, render) {
   const parent = row.parentElement;
-  const rowsBefore = Array.from(parent.rows).filter((entry) => !entry.classList.contains("detailRow"));
-  const index = rowsBefore.indexOf(row);
+  const index = tableAnchor(parent.rows, row);
   const wrap = row.closest(".tableWrap");
-  const rowRect = row.getBoundingClientRect();
-  const bounds = visibleBoundsOf(row, wrap);
-  const wasVisible = rowRect.top >= bounds.top - 1 && rowRect.bottom <= bounds.bottom + 1;
-
+  const rect = row.getBoundingClientRect();
+  const bounds = wrap?.getBoundingClientRect();
+  const header = row.closest("table")?.tHead?.offsetHeight || 0;
+  const bar = document.querySelector(".topbar")?.getBoundingClientRect().bottom || 0;
+  const top = Math.max((bounds?.top || 0) + header, bar, 0);
+  const bottom = Math.min(bounds?.bottom ?? window.innerHeight, window.innerHeight);
+  const visible = rect.top >= top - 1 && rect.bottom <= bottom + 1;
   render();
-
-  const fresh = Array.from(parent.rows).filter((entry) => !entry.classList.contains("detailRow"))[index];
-  if (!fresh) return;
   const align = () => {
-    const target = Array.from(parent.rows).filter((entry) => !entry.classList.contains("detailRow"))[index];
+    const target = tableAnchor(parent.rows, index);
     if (!target) return;
-    if (wasVisible) scrollBack(target, rowRect.top);
-    else scrollToTableRow(target);
+    if (visible) {
+      const box = wrap && wrap.scrollHeight > wrap.clientHeight + 1 ? wrap : document.scrollingElement;
+      if (box) box.scrollTop += target.getBoundingClientRect().top - rect.top;
+    } else scrollToTableRow(target);
+    return target;
   };
-  align();
-  if (!wasVisible && typeof requestAnimationFrame === "function") {
-    requestAnimationFrame(align);
-  }
+  if (align() && !visible && typeof requestAnimationFrame === "function") requestAnimationFrame(align);
 }
 
 export function scrollToTableRow(row) {

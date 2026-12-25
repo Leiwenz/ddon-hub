@@ -1,7 +1,7 @@
 import {
   bindCatalogueTable, buildHash, catalogueOption, cataloguePager, catalogueRange, equipmentDisplay, equipmentHash, esc,
   foldText, inCatalogueRange, itemDisplay, loadCraft, loadEquipment, loadMapMeta, loadQuests,
-  stageDisplayName, valueRange, walletLabel,
+  snapshotIndex, stageDisplayName, valueRange, walletLabel,
 } from "./store.js";
 
 const REWARD_LABELS = { Fixed: "固定奖励", Select1: "任选 1 项" };
@@ -378,18 +378,26 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
   return () => { if (legacy && !fetched) void refreshBoard(); };
 }
 
-export async function renderQuestsView(root, meta, serverKey, query) {
-  const [data, equipment, craft, mapMeta] = await Promise.all([loadQuests(), loadEquipment(), loadCraft(), loadMapMeta()]);
-  if (!root.isConnected) return;
-  const { typeLabels, groupLabels, areaLabels, quests } = data;
-  const types = { native: NATIVE_TABS[serverKey], ...typeLabels, all: "全部" };
+// Both the global search and the quest catalogue use the same folded rows.
+// Duplicate quest IDs keep all candidates, in source order.
+export const questIndex = snapshotIndex((meta, craft, data, equipment) => {
+  const { quests } = data;
   const entries = quests.map((quest) => ({ quest, hay: questSearchText(meta, craft, quest, equipment) }));
-  const keyOf = ({ quest }) => `${quest.type}:${quest.group}:${quest.id}`;
   const questById = new Map();
   for (const quest of quests) {
     if (!questById.has(quest.id)) questById.set(quest.id, []);
     questById.get(quest.id).push(quest);
   }
+  return { entries, questById };
+});
+
+export async function renderQuestsView(root, meta, serverKey, query) {
+  const [data, equipment, craft, mapMeta] = await Promise.all([loadQuests(), loadEquipment(), loadCraft(), loadMapMeta()]);
+  if (!root.isConnected) return;
+  const { typeLabels, groupLabels, areaLabels, quests } = data;
+  const types = { native: NATIVE_TABS[serverKey], ...typeLabels, all: "全部" };
+  const { entries, questById } = questIndex(meta, craft, data, equipment);
+  const keyOf = ({ quest }) => `${quest.type}:${quest.group}:${quest.id}`;
 
   const candidates = questById.get(query.get("open")) || [];
   const target = candidates.find((quest) => quest.group === query.get("group")) || candidates[0];

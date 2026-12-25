@@ -4,3 +4,13 @@
 *.tmp
 dist/*
 !dist/site/
+
+# Generated plain exports; the compressed source of truth lives alongside them.
+/src/servers/builder.json
+/src/servers/craft.json
+/src/servers/equipment.json
+/src/servers/index.json
+/src/servers/item-sources.json
+/src/servers/map-spawns.json
+/src/servers/quests.json
+/src/servers/.snapshot-*/

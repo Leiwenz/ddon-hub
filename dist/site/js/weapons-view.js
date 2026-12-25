@@ -2,7 +2,7 @@ import { CRAFT_WEAPON_MAP, recipeIndex } from "./recipes.js";
 import {
   bindCatalogueTable, buildHash, catalogueOption, cataloguePager, catalogueRange, chanceText, equipIconHtml, equipmentDisplay, equipmentSearchText, esc, jobIconHtml,
   foldText, inCatalogueRange, itemDisplay, loadCraft, loadEquipment, loadMapMeta, loadServerPack,
-  monsterDisplayName, stageDisplayName, starLabel, valueRange, walletLabel,
+  monsterDisplayName, snapshotIndex, stageDisplayName, variantsFor, starLabel, valueRange, walletLabel,
 } from "./store.js";
 
 const SOURCE_LABELS = { drop: "掉落", shop: "商店", exchange: "兑换", gather: "采集" };
@@ -10,32 +10,57 @@ const ELEMENTS = { None: "无", Fire: "火", Ice: "冰", Thunder: "雷", Holy: "
 const PHYSICAL = { Slash: "斩击", Strike: "打击", Pierce: "突刺" };
 const LEGACY_STATS = { ir: "IR", atk: "物攻", matk: "魔攻", def: "物防", mdef: "魔防", w: "重量" };
 
-export function renderWeaponsView(root, meta, serverKey, query) {
-  return renderEquipmentView(root, meta, serverKey, query, "weapon");
+// A drop detail uses the first mapped spot with maximum probability per
+// (channel, monster, item). Build once on demand and retain only equipment.
+export const equipmentDropSpots = snapshotIndex((server, equipment, mapMeta) => {
+  const spots = new Map();
+  for (const [variant, data] of Object.entries(server.variants || {})) {
+    const tables = new Map();
+    for (const [id, table] of Object.entries(data.drops)) {
+      const found = table.items.filter(([item]) => equipment.byId.has(String(item)));
+      if (found.length) tables.set(id, found);
+    }
+    if (!tables.size) continue;
+    for (const [monster, stage, lv, , , , ids] of data.spots) {
+      if (!mapMeta.stageToBlock[stage]) continue;
+      for (const id of ids || []) {
+        const items = tables.get(String(id));
+        if (!items) continue;
+        for (const [item, , , rate] of items) {
+          const key = [variant, monster, item].join("|");
+          const chance = Number(rate || 0);
+          const prev = spots.get(key);
+          if (!prev || chance > prev.chance) spots.set(key, { variant, stage, lv, chance });
+        }
+      }
+    }
+  }
+  return spots;
+});
+
+const shopBlocks = snapshotIndex(mapMeta => {
+  const blocks = new Map();
+  for (const [block, , , , shop] of mapMeta.shops || []) {
+    const id = String(shop);
+    if (!blocks.has(id)) blocks.set(id, new Set());
+    blocks.get(id).add(block);
+  }
+  return blocks;
+});
+
+function byEquipment(sort) {
+  const sortKey = { irDesc: "ir", irAsc: "ir", first: "first", second: "second", lv: "lv" }[sort];
+  const dir = sort === "irAsc" ? 1 : -1;
+  return (a, b) => {
+    if (a.item.craftOnly !== b.item.craftOnly && sort === "irAsc") return Number(Boolean(a.item.craftOnly)) - Number(Boolean(b.item.craftOnly));
+    return dir * (a.top[sortKey] - b.top[sortKey]) || (b.item.ir ?? -1) - (a.item.ir ?? -1) || Number(a.item.id) - Number(b.item.id);
+  };
 }
 
-export async function renderEquipmentView(root, meta, serverKey, query, kind) {
-  const [equipment, pack, craft, mapMeta] = await Promise.all([
-    loadEquipment(), loadServerPack(serverKey), loadCraft(), loadMapMeta(),
-  ]);
-  if (!root.isConnected) return;
-  const { slotLabels, catLabels, jobLabels, paramLabels } = equipment;
+export const equipmentIndex = snapshotIndex((meta, equipment, pack, craft, serverKey, kind) => {
   const weapon = kind === "weapon";
-  const title = weapon ? "武器图鉴" : "防具与首饰";
   const statKeys = weapon ? ["atk", "matk"] : ["def", "mdef"];
-  const statNames = statKeys.map((key) => LEGACY_STATS[key]);
-  const server = meta.servers[serverKey];
-  const variantOrder = Object.keys(server.variants || {});
-  const variantRank = new Map(variantOrder.map((vk, idx) => [vk, idx]));
-  const defaultVar = server.defaultVariant || variantOrder[0] || "normal";
-  const orderVariants = (vArr) =>
-    [...new Set(vArr || [])].sort((a, b) => (variantRank.get(a) ?? 99) - (variantRank.get(b) ?? 99));
-  const pickVariant = (vArr) => {
-    const ordered = orderVariants(vArr);
-    if (ordered.includes(defaultVar)) return defaultVar;
-    return ordered[0] || defaultVar || "";
-  };
-  const { rows: activeCraft, products, upgrades, craftRefTag } = recipeIndex(craft, serverKey);
+  const { rows: activeCraft, products, upgrades } = recipeIndex(craft, serverKey);
   const records = pack.itemSources.items;
   const entries = equipment.items.filter((item) => item.kind === kind).map((item) => {
     const ids = new Set([item.id, ...item.tiers.map((tier) => tier.id)]);
@@ -81,6 +106,27 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
       });
     }
   }
+  return entries.sort(byEquipment("irDesc"));
+}, 2);
+
+export function renderWeaponsView(root, meta, serverKey, query) {
+  return renderEquipmentView(root, meta, serverKey, query, "weapon");
+}
+
+export async function renderEquipmentView(root, meta, serverKey, query, kind) {
+  const [equipment, pack, craft, mapMeta] = await Promise.all([
+    loadEquipment(), loadServerPack(serverKey), loadCraft(), loadMapMeta(),
+  ]);
+  if (!root.isConnected) return;
+  const { slotLabels, catLabels, jobLabels, paramLabels } = equipment;
+  const weapon = kind === "weapon";
+  const title = weapon ? "武器图鉴" : "防具与首饰";
+  const statKeys = weapon ? ["atk", "matk"] : ["def", "mdef"];
+  const statNames = statKeys.map((key) => LEGACY_STATS[key]);
+  const server = meta.servers[serverKey];
+  const { variantOrder, orderVariants, pickVariant } = variantsFor(server);
+  const { products, upgrades, craftRefTag } = recipeIndex(craft, serverKey);
+  const entries = equipmentIndex(meta, equipment, pack, craft, serverKey, kind);
   const categoryKey = weapon ? "cat" : "slot";
   const labels = weapon ? catLabels : slotLabels;
   const options = Object.entries(labels).filter(([key]) => weapon
@@ -115,12 +161,13 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
     return `<span class="jobBadges">${item.jobs.map((job) => jobIconHtml(job, jobLabels[job])).join("")}</span>`;
   }
 
-  function sourceHtml(source, dropSpots) {
+  function sourceHtml(source) {
     const orderedVars = orderVariants(source.v);
     const variant = pickVariant(orderedVars);
     let text;
     let links = "";
     if (source.k === "drop") {
+      const dropSpots = equipmentDropSpots(pack.server, equipment, mapMeta);
       const spot = (orderedVars.length ? orderedVars : variantOrder)
         .map((vk) => dropSpots.get(`${vk}|${source.m}|${source.id}`)).find(Boolean);
       const stageLabel = spot ? ` · ${stageDisplayName(meta, spot.stage).label} Lv${spot.lv}` : "";
@@ -131,7 +178,7 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
     } else if (source.k === "shop") {
       const owners = [...new Set((source.o || []).map((owner) => owner.npc))];
       text = `${owners.join(" / ") || `商店 #${source.id}`} · ${source.p ?? "—"} ${walletLabel(source.w)}`;
-      const blocks = new Set((mapMeta.shops || []).filter((shop) => String(shop[4]) === String(source.id)).map((shop) => shop[0]));
+      const blocks = shopBlocks(mapMeta).get(String(source.id)) || [];
       links = [...blocks].map((block) => mapLink({ block, shop: source.id, variant })).join("");
     } else if (source.k === "exchange") {
       const price = (source.cost || []).map(({ id, n }) => `${itemDisplay(meta, craft, id).label} ×${n}`).join(" + ");
@@ -145,31 +192,6 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
   }
 
   function detailHtml({ item, names, sources, madeId, upgradeId }) {
-    const drops = new Set(sources.filter((source) => source.k === "drop").map((source) => source.id));
-    const dropSpots = new Map();
-    if (drops.size) {
-      for (const variant of variantOrder) {
-        const data = pack.server.variants[variant];
-        if (!data) continue;
-        const tableItems = new Map();
-        for (const [id, table] of Object.entries(data.drops)) {
-          const found = table.items
-            .filter(([itemId]) => drops.has(String(itemId)))
-            .map(([itemId, , , chance]) => [String(itemId), Number(chance || 0)]);
-          if (found.length) tableItems.set(id, found);
-        }
-        for (const [mid, stage, lv, , , , tables] of data.spots) {
-          if (!mapMeta.stageToBlock[stage]) continue;
-          for (const table of tables || []) {
-            for (const [id, chance] of tableItems.get(String(table)) || []) {
-              const key = `${variant}|${mid}|${id}`;
-              const prev = dropSpots.get(key);
-              if (!prev || chance > prev.chance) dropSpots.set(key, { variant, stage, lv, chance });
-            }
-          }
-        }
-      }
-    }
     const groups = Object.entries(SOURCE_LABELS).map(([k, label]) => {
       let matches = sources.filter((source) => source.k === k);
       if (k === "drop") {
@@ -188,7 +210,7 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
         }
         matches = [...merged.values()].map((e) => ({ ...e, v: orderVariants(e.v) }));
       }
-      return matches.length ? `<h4>${label}（${matches.length}）</h4><ul class="catalogueSources">${matches.map((source) => sourceHtml(source, dropSpots)).join("")}</ul>` : "";
+      return matches.length ? `<h4>${label}（${matches.length}）</h4><ul class="catalogueSources">${matches.map((source) => sourceHtml(source)).join("")}</ul>` : "";
     }).join("");
     const craftRecipes = madeId ? products.get(String(madeId)) || [] : [];
     const craftHtml = craftRecipes.length
@@ -285,17 +307,13 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
     const { q, job, category, irMin, irMax, lvMin, lvMax, sort } = Object.fromEntries(new FormData(form));
     const term = foldText(q.trim(), meta.charMap);
     const hasRange = Boolean(irMin || irMax || lvMin || lvMax);
+    if (!term && !job && !category && !hasRange && sort === "irDesc") return show(entries, open);
     const matching = entries.filter(({ item, hay }) => item.id === open || (
       (!term || hay.includes(term)) && (!job || item.jobs.includes(job)) &&
       (!category || item[categoryKey] === category) &&
       (item.craftOnly ? !hasRange : item.tiers.some((tier) => inCatalogueRange(tier.ir, irMin, irMax) && inCatalogueRange(tier.lv, lvMin, lvMax)))
     ));
-    const sortKey = { irDesc: "ir", irAsc: "ir", first: "first", second: "second", lv: "lv" }[sort];
-    const dir = sort === "irAsc" ? 1 : -1;
-    matching.sort((a, b) => {
-      if (a.item.craftOnly !== b.item.craftOnly && sort === "irAsc") return Number(a.item.craftOnly) - Number(b.item.craftOnly);
-      return dir * (a.top[sortKey] - b.top[sortKey]) || (b.item.ir ?? -1) - (a.item.ir ?? -1) || Number(a.item.id) - Number(b.item.id);
-    });
+    if (sort !== "irDesc") matching.sort(byEquipment(sort));
     show(matching, open);
   }
   form.elements.q.value = query.get("q") || "";

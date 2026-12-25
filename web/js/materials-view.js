@@ -12,8 +12,13 @@ import {
   loadEquipment,
   loadServerPack,
   monsterDisplayName,
-  renderAnchored,
+  bindPills,
+  compareNames,
+  dropQuantity,
+  toggleDetail,
+  variantsFor,
   scrollToTableRow,
+  snapshotIndex,
   stageDisplayName,
   walletLabel,
 } from "./store.js";
@@ -28,6 +33,84 @@ const KIND_LABELS = {
   gradeup: "强化",
 };
 
+const EMPTY = Object.freeze([]);
+const orderItems = (a, b) => b.totalCount - a.totalCount || compareNames(a.disp.label, b.disp.label);
+
+function searchText(meta, { id, disp, drop, gather, shop, exchange }) {
+  const parts = [id, disp.label, disp.zh, disp.ja, disp.en];
+  const seen = new Set();
+  function addStage(sid) {
+    if (seen.has(sid)) return;
+    seen.add(sid);
+    const stage = stageDisplayName(meta, sid);
+    parts.push(stage.zh, stage.ja, stage.en);
+  }
+  for (const row of drop) {
+    const m = monsterDisplayName(meta, row.m);
+    parts.push(m.zh, m.ja, m.en);
+    for (const loc of row.locs) addStage(loc.sid);
+  }
+  for (const row of gather) addStage(row.s);
+  for (const row of shop) {
+    parts.push(walletLabel(row.w));
+    for (const owner of row.o || EMPTY) parts.push(owner.npc);
+  }
+  for (const row of exchange) parts.push(row.t || "", row.r || "");
+  return foldText(parts.join(" "), meta.charMap);
+}
+
+export const materialIndex = snapshotIndex((meta, pack, craft, serverKey, variant) => {
+  const server = meta.servers[serverKey];
+  const order = Object.keys(server.variants || {});
+  const { products, uses, gradeTargets, craftRefTag, gradeRefTag } = recipeIndex(craft, serverKey);
+  const items = pack.itemSources?.items || {};
+  const drops = buildMaterialDrops(pack.server, order, variant, server.defaultVariant || order[0] || "normal");
+  const ids = new Set([...Object.keys(items), ...drops.keys(), ...products.keys(), ...gradeTargets.keys()]);
+  const list = [];
+  const byId = new Map();
+  function makeEntry(id, fallback) {
+    const source = {};
+    for (const row of Object.hasOwn(items, id) ? items[id] : EMPTY) {
+      if (row.k !== "gather" && row.k !== "shop" && row.k !== "exchange") continue;
+      if (variant !== "all" && row.v?.length && !row.v.includes(variant)) continue;
+      (source[row.k] ??= []).push(row);
+    }
+    const drop = drops.get(id) || EMPTY;
+    const { gather = EMPTY, shop = EMPTY, exchange = EMPTY } = source;
+    const recipes = products.get(id) || EMPTY;
+    const gradeup = gradeTargets.get(id) || EMPTY;
+    const counts = {
+      drop: drop.length, gather: gather.length, shop: shop.length, exchange: exchange.length,
+      craft: recipes.length, gradeup: gradeup.length,
+    };
+    const kinds = Object.keys(counts).filter(k => counts[k]);
+    if (!kinds.length && fallback === undefined) return null;
+    const disp = itemDisplay(meta, craft, id);
+    if (fallback && disp.label === id) disp.label = fallback;
+    return {
+      id, disp, kinds, counts, totalCount: kinds.reduce((sum, k) => sum + counts[k], 0),
+      drop, gather, shop, exchange, craft: recipes, usedInCraft: uses.get(id) || EMPTY,
+      gradeup, craftRefTag, gradeRefTag, searchText: null,
+    };
+  }
+  for (const id of ids) {
+    const row = makeEntry(id);
+    if (!row) continue;
+    list.push(row);
+    byId.set(id, row);
+  }
+  list.sort(orderItems);
+  // An alias or an item absent in this channel belongs only to this visit.
+  return function rowsFor(open, label) {
+    if (!open) return list;
+    const row = byId.get(open);
+    if (row && (row.disp.label !== open || !label)) return list;
+    const linked = makeEntry(open, label || "");
+    if (!row) return [...list, linked];
+    return list.map(item => item === row ? linked : item).sort(orderItems);
+  };
+}, 2);
+
 export async function renderMaterialsView(root, meta, serverKey, query, navigate) {
   const srvInfo = meta.servers?.[serverKey];
   if (!srvInfo) {
@@ -38,12 +121,10 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
   const [pack, craft, equipment] = await Promise.all([loadServerPack(serverKey), loadCraft(), loadEquipment()]);
   if (!root.isConnected) return;
   const gearIcon = (id) => equipment.byId.has(id) ? equipIconHtml(equipment.byId.get(id), 24) : "";
-  const variants = srvInfo.variants || {};
+  const { variants, orderVariants, pickVariant } = variantsFor(srvInfo);
   const variantEntries = Object.entries(variants);
   const hasVariants = variantEntries.length > 1;
-  const variantOrder = variantEntries.map(([vk]) => vk);
-  const variantRank = new Map(variantOrder.map((vk, idx) => [vk, idx]));
-  const defaultVar = srvInfo.defaultVariant || variantOrder[0] || "normal";
+  const channel = keys => state.variant === "all" ? pickVariant(keys) : state.variant;
 
   const variant = query.get("variant");
   const kind = query.get("kind");
@@ -61,19 +142,6 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     return variants[vk]?.label || vk;
   }
 
-  function orderVariants(vArr) {
-    return [...new Set(vArr || [])].sort(
-      (a, b) => (variantRank.get(a) ?? 99) - (variantRank.get(b) ?? 99)
-    );
-  }
-
-  function pickVariant(vArr) {
-    if (state.variant !== "all") return state.variant;
-    const ordered = orderVariants(vArr);
-    if (ordered.includes(defaultVar)) return defaultVar;
-    return ordered[0] || defaultVar || "";
-  }
-
   function formatVariantTags(vArr) {
     const ordered = orderVariants(vArr);
     if (!hasVariants || ordered.length === 0) return "";
@@ -81,101 +149,8 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     return ordered.map((v) => variantLabel(v)).join("/");
   }
 
-  const {
-    products: craftByItem, uses: usedInCraftByItem, gradeTargets: gradeByItem, craftRefTag, gradeRefTag,
-  } = recipeIndex(craft, serverKey);
-
-  function buildItemsIndex() {
-    const srvItems = pack.itemSources?.items || {};
-    const exactDropsByItem = buildMaterialDrops(pack.server, variantOrder, state.variant, defaultVar);
-    const allIds = new Set([
-      ...Object.keys(srvItems), ...exactDropsByItem.keys(), ...craftByItem.keys(), ...gradeByItem.keys(),
-    ]);
-    if (deepLinkId) allIds.add(deepLinkId);
-
-    const list = [];
-    for (const iid of allIds) {
-      const disp = itemDisplay(meta, craft, iid);
-      if (iid === deepLinkId && disp.label === iid && query.get("q")) disp.label = query.get("q");
-      const raw = srvItems[iid] || [];
-      const rec = {
-        gather: [],
-        shop: [],
-        exchange: [],
-        craft: craftByItem.get(iid) || [],
-        gradeup: gradeByItem.get(iid) || [],
-      };
-
-      for (const src of raw) {
-        if (src.k === "drop") continue;
-        if (state.variant !== "all" && Array.isArray(src.v) && src.v.length > 0) {
-          if (!src.v.includes(state.variant)) continue;
-        }
-        if (rec[src.k]) rec[src.k].push(src);
-      }
-
-      const dropEntries = exactDropsByItem.get(iid) || [];
-
-      const counts = {
-        drop: dropEntries.length,
-        gather: rec.gather.length,
-        shop: rec.shop.length,
-        exchange: rec.exchange.length,
-        craft: rec.craft.length,
-        gradeup: rec.gradeup.length,
-      };
-      const kinds = Object.keys(counts).filter((k) => counts[k] > 0);
-      if (kinds.length === 0 && iid !== deepLinkId) continue;
-
-      const textBits = [iid, disp.label, disp.zh, disp.ja, disp.en];
-      const seenStages = new Set();
-      for (const d of dropEntries) {
-        const md = monsterDisplayName(meta, d.m);
-        textBits.push(md.zh, md.ja, md.en);
-        for (const loc of d.locs) {
-          if (seenStages.has(loc.sid)) continue;
-          seenStages.add(loc.sid);
-          const sd = stageDisplayName(meta, loc.sid);
-          textBits.push(sd.zh, sd.ja, sd.en);
-        }
-      }
-      for (const g of rec.gather) {
-        if (seenStages.has(g.s)) continue;
-        seenStages.add(g.s);
-        const sd = stageDisplayName(meta, g.s);
-        textBits.push(sd.zh, sd.ja, sd.en);
-      }
-      for (const sh of rec.shop) {
-        textBits.push(walletLabel(sh.w));
-        for (const o of sh.o || []) textBits.push(o.npc);
-      }
-      for (const ex of rec.exchange) {
-        textBits.push(ex.t || "", ex.r || "");
-      }
-
-      list.push({
-        id: iid,
-        disp,
-        kinds,
-        counts,
-        totalCount: kinds.reduce((s, k) => s + counts[k], 0),
-        dropEntries,
-        gatherEntries: rec.gather,
-        shopEntries: rec.shop,
-        exchangeEntries: rec.exchange,
-        craftEntries: rec.craft,
-        usedInCraft: usedInCraftByItem.get(iid) || [],
-        gradeEntries: rec.gradeup,
-        craftRefTag,
-        gradeRefTag,
-        searchText: foldText(textBits.join(" "), meta.charMap),
-      });
-    }
-
-    list.sort((a, b) => b.totalCount - a.totalCount || a.disp.label.localeCompare(b.disp.label, "zh"));
-    return list;
-  }
-
+  const buildItemsIndex = () =>
+    materialIndex(meta, pack, craft, serverKey, state.variant)(deepLinkId, query.get("q"));
   let index = buildItemsIndex();
 
   root.innerHTML = `
@@ -258,10 +233,10 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     const want = state.kind;
     const sections = [];
 
-    if ((want === "all" || want === "drop") && entry.dropEntries.length > 0) {
+    if ((want === "all" || want === "drop") && entry.drop.length > 0) {
       const renderLocChip = (mid, loc) => {
         const sd = stageDisplayName(meta, loc.sid);
-        const qty = loc.min !== loc.max ? ` ×${loc.min}-${loc.max}` : loc.max !== 1 ? ` ×${loc.max}` : "";
+        const qty = dropQuantity(loc.min, loc.max);
         const mapHref = buildHash(`/s/${serverKey}/map`, {
           stage: loc.sid,
           enemy: mid,
@@ -280,14 +255,14 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
           </span>`;
       };
 
-      const monBlocks = pagedSources(entry.dropEntries, (d) => {
+      const monBlocks = pagedSources(entry.drop, (d) => {
         const md = monsterDisplayName(meta, d.m);
         const vtag = formatVariantTags(d.vs);
-        const targetVar = pickVariant(d.vs);
+        const targetVar = channel(d.vs);
         const enemyHref = buildHash(`/s/${serverKey}/enemies`, {
           open: d.m,
           item: entry.id,
-          variant: state.variant !== "all" ? state.variant : targetVar,
+          variant: targetVar,
         });
         const headLocs = d.locs.slice(0, 8).map((loc) => renderLocChip(d.m, loc)).join("");
         const extraLocs = d.locs.length > 8
@@ -311,19 +286,19 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
           </div>`;
       }, { key: "drop", label: "怪物", listClass: "dropMonList" });
       sections.push(
-        `<div class="itemSourceGroup"><span class="itemSourceKind">掉落 (${entry.dropEntries.length})</span>${monBlocks}</div>`
+        `<div class="itemSourceGroup"><span class="itemSourceKind">掉落 (${entry.drop.length})</span>${monBlocks}</div>`
       );
     }
 
-    if ((want === "all" || want === "gather") && entry.gatherEntries.length > 0) {
-      const chips = pagedSources(entry.gatherEntries, (g) => {
+    if ((want === "all" || want === "gather") && entry.gather.length > 0) {
+      const chips = pagedSources(entry.gather, (g) => {
         const sd = stageDisplayName(meta, g.s);
         const qty = g.q ? (g.q[0] === g.q[1] ? `×${g.q[0]}` : `×${g.q[0]}-${g.q[1]}`) : "";
         const vtag = formatVariantTags(g.v);
         const mapHref = buildHash(`/s/${serverKey}/map`, {
           stage: g.s,
           gatherItem: entry.id,
-          variant: pickVariant(g.v),
+          variant: channel(g.v),
         });
         return `
           <span class="chip">
@@ -333,12 +308,12 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
           </span>`;
       }, { key: "gather", label: "采集点", step: 50 });
       sections.push(
-        `<div class="itemSourceGroup"><span class="itemSourceKind">采集 (${entry.gatherEntries.length})</span>${chips}</div>`
+        `<div class="itemSourceGroup"><span class="itemSourceKind">采集 (${entry.gather.length})</span>${chips}</div>`
       );
     }
 
-    if ((want === "all" || want === "shop") && entry.shopEntries.length > 0) {
-      const chips = pagedSources(entry.shopEntries, (sh) => {
+    if ((want === "all" || want === "shop") && entry.shop.length > 0) {
+      const chips = pagedSources(entry.shop, (sh) => {
         const owners = [...new Set((sh.o || []).map((o) => o.npc).filter(Boolean))];
         const where = owners.length
           ? owners.join(" / ") + (sh.on && sh.on > owners.length ? ` 等 ${sh.on} 处` : "")
@@ -347,12 +322,12 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         return `<span class="chip" data-shop-id="${esc(sh.id)}">${esc(where)}：<b>${esc(String(sh.p ?? "?"))} ${esc(walletLabel(sh.w))}</b> · 库存 ${sh.st == null ? "不限" : esc(sh.st)}${vtag ? ` (${esc(vtag)})` : ""}</span>`;
       }, { key: "shop", label: "商店" });
       sections.push(
-        `<div class="itemSourceGroup"><span class="itemSourceKind">商店 (${entry.shopEntries.length})</span>${chips}</div>`
+        `<div class="itemSourceGroup"><span class="itemSourceKind">商店 (${entry.shop.length})</span>${chips}</div>`
       );
     }
 
-    if ((want === "all" || want === "exchange") && entry.exchangeEntries.length > 0) {
-      const chips = pagedSources(entry.exchangeEntries, (ex) => {
+    if ((want === "all" || want === "exchange") && entry.exchange.length > 0) {
+      const chips = pagedSources(entry.exchange, (ex) => {
         const cost = (ex.cost || [])
           .map((c) => `${itemDisplay(meta, craft, c.id).label}×${c.n}`)
           .join(" + ");
@@ -360,12 +335,12 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         return `<span class="chip">【${esc(ex.t || "")}】${esc(ex.r || "")}${cost ? ` ← ${esc(cost)}` : ""}${vtag ? ` (${esc(vtag)})` : ""}</span>`;
       }, { key: "exchange", label: "兑换记录" });
       sections.push(
-        `<div class="itemSourceGroup"><span class="itemSourceKind">兑换 (${entry.exchangeEntries.length})</span>${chips}</div>`
+        `<div class="itemSourceGroup"><span class="itemSourceKind">兑换 (${entry.exchange.length})</span>${chips}</div>`
       );
     }
 
-    if ((want === "all" || want === "craft") && entry.craftEntries.length > 0) {
-      const chips = entry.craftEntries
+    if ((want === "all" || want === "craft") && entry.craft.length > 0) {
+      const chips = entry.craft
         .map((rc) => {
           const mats = (rc.m || [])
             .map((m) => {
@@ -377,7 +352,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         })
         .join("");
       sections.push(
-        `<div class="itemSourceGroup"><span class="itemSourceKind">合成 (${entry.craftEntries.length})</span><span class="itemSourceList" style="flex-direction:column;align-items:flex-start">${chips}</span></div>`
+        `<div class="itemSourceGroup"><span class="itemSourceKind">合成 (${entry.craft.length})</span><span class="itemSourceList" style="flex-direction:column;align-items:flex-start">${chips}</span></div>`
       );
     }
 
@@ -397,8 +372,8 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
       );
     }
 
-    if ((want === "all" || want === "gradeup") && entry.gradeEntries.length > 0) {
-      const chips = entry.gradeEntries
+    if ((want === "all" || want === "gradeup") && entry.gradeup.length > 0) {
+      const chips = entry.gradeup
         .map((rg) => {
           const mats = (rg.m || [])
             .map((m) => `${itemDisplay(meta, craft, m[0]).label}×${m[1]}`)
@@ -408,7 +383,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         })
         .join("");
       sections.push(
-        `<div class="itemSourceGroup"><span class="itemSourceKind">强化 (${entry.gradeEntries.length})</span><span class="itemSourceList">${chips}</span></div>`
+        `<div class="itemSourceGroup"><span class="itemSourceKind">强化 (${entry.gradeup.length})</span><span class="itemSourceList">${chips}</span></div>`
       );
     }
 
@@ -429,19 +404,21 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     const q = foldText(state.q.trim(), meta.charMap);
     const want = state.kind;
 
-    const filtered = index.filter((e) => {
-      if (state.deepLink && e.id === deepLinkId) return true;
-      if (!e.kinds.length) return false;
-      if (want !== "all" && !e.kinds.includes(want)) return false;
-      if (q && !e.searchText.includes(q)) return false;
-      return true;
-    });
-    if (state.deepLink) {
-      const target = filtered.findIndex((entry) => entry.id === deepLinkId);
-      if (target > 0) filtered.unshift(...filtered.splice(target, 1));
-    }
-
+    const filtered = !q && want === "all" && (state.deepLink || index.at(-1)?.kinds.length)
+      ? index
+      : index.filter(e => (state.deepLink && e.id === deepLinkId) ||
+        (e.kinds.length && (want === "all" || e.counts[want]) &&
+          (!q || (e.searchText ??= searchText(meta, e)).includes(q))));
     const shown = filtered.slice(0, state.limit);
+    if (state.deepLink) {
+      const target = filtered.find(entry => entry.id === deepLinkId);
+      if (target && shown[0] !== target) {
+        const at = shown.indexOf(target);
+        if (at >= 0) shown.splice(at, 1);
+        else shown.pop();
+        shown.unshift(target);
+      }
+    }
     metaEl.textContent = `筛出 ${filtered.length} / 共 ${index.length} 种物品（点击展开查看本服来源并跳转互动地图）`;
 
     if (shown.length === 0) {
@@ -459,23 +436,23 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         .join(" · ");
 
       let preview = "";
-      if ((want === "all" || want === "drop") && e.dropEntries[0]) {
-        const firstDrop = e.dropEntries[0];
+      if ((want === "all" || want === "drop") && e.drop[0]) {
+        const firstDrop = e.drop[0];
         const firstLoc = firstDrop.locs[0];
         const locHint = firstLoc
           ? `（${stageDisplayName(meta, firstLoc.sid).label} Lv${firstLoc.lv}${firstDrop.locs.length > 1 ? ` 等${firstDrop.locs.length}组` : ""}）`
           : "";
         preview = `掉落：${monsterDisplayName(meta, firstDrop.m).label}${locHint}`;
-      } else if ((want === "all" || want === "gather") && e.gatherEntries[0]) {
-        preview = `采集：${stageDisplayName(meta, e.gatherEntries[0].s).label}`;
-      } else if ((want === "all" || want === "shop") && e.shopEntries[0]) {
-        const sh = e.shopEntries[0];
+      } else if ((want === "all" || want === "gather") && e.gather[0]) {
+        preview = `采集：${stageDisplayName(meta, e.gather[0].s).label}`;
+      } else if ((want === "all" || want === "shop") && e.shop[0]) {
+        const sh = e.shop[0];
         preview = `商店：${sh.o?.[0]?.npc || `#${sh.id}`} (${sh.p} ${walletLabel(sh.w)})`;
-      } else if ((want === "all" || want === "exchange") && e.exchangeEntries[0]) {
-        preview = `兑换：${e.exchangeEntries[0].r || e.exchangeEntries[0].t}`;
-      } else if (e.craftEntries[0]) {
+      } else if ((want === "all" || want === "exchange") && e.exchange[0]) {
+        preview = `兑换：${e.exchange[0].r || e.exchange[0].t}`;
+      } else if (e.craft[0]) {
         preview = `合成配方`;
-      } else if (e.gradeEntries[0]) {
+      } else if (e.gradeup[0]) {
         preview = `强化升级`;
       }
 
@@ -505,37 +482,16 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     }
   }
 
-  root.querySelector("#matVariants")?.addEventListener("click", (ev) => {
-    const btn = ev.target.closest("[data-var]");
-    if (!btn) return;
+  function filter(key, value) {
     state.deepLink = false;
-    state.variant = btn.getAttribute("data-var");
-    root.querySelectorAll("#matVariants .pill").forEach((b) => {
-      b.classList.toggle("on", b.getAttribute("data-var") === state.variant);
-    });
-    index = buildItemsIndex();
+    state[key] = value;
+    if (key === "variant") index = buildItemsIndex();
     state.limit = 240;
     renderRows();
-  });
-
-  root.querySelector("#matKinds")?.addEventListener("click", (ev) => {
-    const btn = ev.target.closest("[data-kind]");
-    if (!btn) return;
-    state.deepLink = false;
-    state.kind = btn.getAttribute("data-kind");
-    root.querySelectorAll("#matKinds .pill").forEach((b) => {
-      b.classList.toggle("on", b.getAttribute("data-kind") === state.kind);
-    });
-    state.limit = 240;
-    renderRows();
-  });
-
-  root.querySelector("#matQuery")?.addEventListener("input", (ev) => {
-    state.deepLink = false;
-    state.q = ev.target.value;
-    state.limit = 240;
-    renderRows();
-  });
+  }
+  bindPills(root, "#matVariants", "data-var", value => filter("variant", value));
+  bindPills(root, "#matKinds", "data-kind", value => filter("kind", value));
+  root.querySelector("#matQuery")?.addEventListener("input", ev => filter("q", ev.target.value));
 
   tbody.addEventListener("click", (ev) => {
     const more = ev.target.closest("button[data-mat-page]");
@@ -555,19 +511,10 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
       return;
     }
     if (ev.target.closest("a, button, input, select, summary")) return;
-    const row = ev.target.closest("tr[data-item-row]");
-    if (row) {
-      const iid = row.getAttribute("data-item-row");
-      state.open = state.open === iid ? "" : iid;
-      renderAnchored(row, renderRows);
-      return;
-    }
-    const detail = ev.target.closest(".detailBox");
-    if (detail) {
-      const anchor = detail.closest("tr").previousElementSibling;
-      state.open = "";
-      renderAnchored(anchor, renderRows);
-    }
+    toggleDetail(ev.target, "data-item-row", state.open, id => {
+      state.open = id;
+      renderRows();
+    });
   });
 
   renderRows();

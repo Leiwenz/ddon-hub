@@ -22,28 +22,33 @@ export function buildMaterialDrops(server, order, variant, defaultVariant) {
         item: String(item), min: Number(min ?? 1), max: Number(max ?? 1), c: probability(rate),
       })));
     }
+    // Repeated spawns contribute neither additional stages nor table IDs.
+    const visited = new Map();
     for (const [m, stage, level, , , , ids] of data.spots) {
       const sid = String(stage);
       const lv = Number(level || 0);
-      for (const id of ids || []) {
+      if (!ids?.length) continue;
+      if (!visited.has(m)) visited.set(m, new Set());
+      const seen = visited.get(m);
+      for (const id of ids) {
         const tid = String(id);
+        const source = `${sid}|${lv}|${tid}`;
+        if (seen.has(source)) continue;
+        seen.add(source);
         for (const { item, min, max, c } of tables.get(tid) || []) {
-          let monsters = byItem.get(item);
-          if (!monsters) {
-            monsters = new Map();
-            byItem.set(item, monsters);
-          }
+          if (!byItem.has(item)) byItem.set(item, new Map());
+          const monsters = byItem.get(item);
           let monster = monsters.get(m);
           if (!monster) {
             monster = { m, c, variants: new Set(), stages: new Set(), groups: new Map() };
             monsters.set(m, monster);
           }
-          monster.c = Math.max(monster.c, c);
-          monster.variants.add(vkey);
-          monster.stages.add(sid);
-          const key = [vkey, sid, lv, c, min, max].join("|");
+          const key = `${vkey}|${sid}|${lv}|${c}|${min}|${max}`;
           let loc = monster.groups.get(key);
           if (!loc) {
+            monster.c = Math.max(monster.c, c);
+            monster.variants.add(vkey);
+            monster.stages.add(sid);
             loc = { vkey, sid, lv, c, min, max, tids: new Set() };
             monster.groups.set(key, loc);
           }
