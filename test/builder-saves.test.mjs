@@ -130,3 +130,23 @@ test("historical share links without explicit IR and weight still use the establ
   const decoded = decodeBuild(Buffer.from(JSON.stringify(oldWire)).toString("base64url"));
   assert.deepEqual([decoded.gear.main.custom.ir, decoded.gear.main.custom.w], [115, 70]);
 });
+
+test("saving beside a damaged record preserves the original data, including unrecognized entries", async t => {
+  const damaged = { name: "残缺记录", other: { version: 4 } };
+  const old = record("原有方案");
+  const f = fixture(t, JSON.stringify([old, null, damaged]));
+  const next = record("新增方案");
+  assert.equal(await writeSavedBuild(null, next), "ok");
+  assert.deepEqual(f.read(), [next, old, null, damaged]);
+  assert.equal(await writeSavedBuild(old, null), "ok");
+  assert.deepEqual(f.read(), [next, null, damaged]);
+  assert.equal(await writeSavedBuild(null, record("残缺记录")), "stale");
+  assert.deepEqual(f.read(), [next, null, damaged]);
+});
+
+test("an empty deletion cannot remove an unrelated last record", async t => {
+  const last = record("最后一条");
+  const f = fixture(t, JSON.stringify([last]));
+  assert.equal(await writeSavedBuild(null, null), "stale");
+  assert.deepEqual(f.read(), [last]);
+});
