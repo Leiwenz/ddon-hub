@@ -12,7 +12,6 @@ const { SNAPSHOT, LEGEND } = require('../src/data.js')
 const { LINKS } = require('../src/links.js')
 const manifest = require('../src/manifest.js')
 const news = require('../src/news.js')
-const assets = require('../src/assets-inline.js')
 
 const ROOT = path.join(__dirname, '..')
 const OUT_DIR = path.join(ROOT, 'dist', 'site')
@@ -68,13 +67,14 @@ function serverMeta({ label, declaredIn, source, defaultVariant, stats, variants
   }
 }
 
-function writePng(name) {
-  const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(assets[name])
-  const png = match && Buffer.from(match[1], 'base64')
-  if (!png || png.length <= 8 || png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
-    throw new Error(`Invalid PNG asset: ${name}`)
+function writeIcons() {
+  const icon = fs.readFileSync(path.join(ROOT, 'src', 'assets', 'app-256.png'))
+  if (icon.length <= 8 || icon.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
+    throw new Error('Invalid site icon: src/assets/app-256.png')
   }
-  fs.writeFileSync(path.join(OUT_DIR, 'assets', `${name}.png`), png)
+  for (const name of ['favicon.png', 'crest.png']) {
+    fs.writeFileSync(path.join(OUT_DIR, 'assets', name), icon)
+  }
 }
 
 function printFiles(dir) {
@@ -125,8 +125,7 @@ function main() {
   })
   fs.mkdirSync(dataDir, { recursive: true })
   fs.mkdirSync(path.join(OUT_DIR, 'assets'), { recursive: true })
-  writePng('favicon')
-  writePng('crest')
+  writeIcons()
 
   // Keep the large item/monster dictionaries off the homepage. Escape '<'
   // so a news headline cannot terminate the inert JSON script element.
@@ -190,13 +189,7 @@ function main() {
         }
       }
     }
-    // Align embedded ability/skill Japanese-kanji forms (e.g. 連撃 -> 連擊, 空撃 -> 空擊)
-    for (const [jp, zh] of sortedSkillEntries) {
-      if (jp.length >= 2 && out.includes(jp) && jp !== zh) {
-        out = out.split(jp).join(zh)
-      }
-    }
-    return out
+    return alignSkillText(out)
   }
 
   function alignSkillText(text) {

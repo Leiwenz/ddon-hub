@@ -409,8 +409,10 @@ function main() {
   const html = readFile('index.html').toString('utf8')
   assert(html.includes('./styles.css') && html.includes('./js/app.js'), 'Missing stylesheet or module entry point')
   readFile('styles.css')
+  const icon = fs.readFileSync(path.join(root, 'src', 'assets', 'app-256.png'))
+  assert.equal(icon.subarray(0, 8).toString('hex'), pngSignature, 'Invalid source PNG')
   for (const name of ['favicon', 'crest']) {
-    assert.equal(readFile(`assets/${name}.png`).subarray(0, 8).toString('hex'), pngSignature, `Invalid ${name} PNG`)
+    assert.deepEqual(readFile(`assets/${name}.png`), icon, `Stale ${name} PNG`)
   }
   assert(readFile('robots.txt').toString('utf8').includes('User-agent: *'), 'Missing robots.txt rules')
   assert(readFile('_headers').toString('utf8').includes('Referrer-Policy: no-referrer'), 'Missing Referrer-Policy')
