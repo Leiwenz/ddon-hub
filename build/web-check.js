@@ -419,7 +419,8 @@ function main() {
   const modules = fs.readdirSync(jsDir).filter((name) => name.endsWith('.js')).sort()
   const builtModules = fs.readdirSync(path.join(site, 'js')).filter((name) => name.endsWith('.js')).sort()
   for (const name of ['app', 'home', 'store', 'status', 'hub', 'map-view', 'enemies-view', 'materials-view',
-    'craft-view', 'skills-view', 'weapons-view', 'armors-view', 'quests-view', 'builder-view']) {
+    'craft-view', 'skills-view', 'weapons-view', 'armors-view', 'quests-view', 'builder-view', 'builder-model',
+    'builder-storage', 'builder-codec', 'routes', 'ui', 'admin-view']) {
     assert(modules.includes(name + '.js'), 'Missing frontend module: ' + name)
   }
   assert.deepEqual(builtModules, modules, 'Missing or stale frontend modules')

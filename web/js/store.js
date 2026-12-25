@@ -1,119 +1,81 @@
+import { esc } from "./ui.js";
+export { esc, toast } from "./ui.js";
+
 const RAW_ASSET_BASE =
   "https://raw.githubusercontent.com/edelarrow/ddo-map-viewer-normal-channels/main/";
 
-const cache = {
-  meta: null,
-  mapMeta: null,
-  craft: null,
-  skills: null,
-  equipment: null,
-  quests: null,
-  builder: null,
-  servers: new Map(),
-  enemyPos: new Map(),
-};
-
-const inflight = new Map();
-
-async function fetchJsonOnce(key, url) {
-  if (inflight.has(key)) return inflight.get(key);
-  const p = fetch(url)
-    .then((res) => {
-      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-      return res.json();
-    })
-    .finally(() => inflight.delete(key));
-  inflight.set(key, p);
-  return p;
-}
-
-export async function loadMeta() {
-  if (!cache.meta) {
-    cache.meta = await fetchJsonOnce("meta", "./data/meta.json");
+// Cache the whole operation (download, parsing and indexing). A failed request
+// leaves no entry, so navigation or the retry button can try again.
+const requests = new Map();
+function cached(key, load) {
+  if (!requests.has(key)) {
+    const promise = load().catch(error => {
+      requests.delete(key);
+      throw error;
+    });
+    requests.set(key, promise);
   }
-  return cache.meta;
+  return requests.get(key);
 }
 
-export async function loadMapMeta() {
-  if (!cache.mapMeta) {
-    cache.mapMeta = await fetchJsonOnce("map-meta", "./data/map-meta.json");
-  }
-  return cache.mapMeta;
+async function readJson(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  const data = await res.json();
+  if (!data || typeof data !== "object") throw new Error(`数据格式错误：${url}`);
+  return data;
 }
 
-export async function loadServerPack(serverKey) {
-  if (!cache.servers.has(serverKey)) {
-    const data = await fetchJsonOnce(`server:${serverKey}`, `./data/server-${serverKey}.json`);
-    cache.servers.set(serverKey, data);
-  }
-  return cache.servers.get(serverKey);
+function loadData(name, index = data => data) {
+  return cached(name, async () => index(await readJson(`./data/${name}.json`)));
 }
 
-export async function loadCraft() {
-  if (!cache.craft) {
-    cache.craft = await fetchJsonOnce("craft", "./data/craft.json");
-  }
-  return cache.craft;
-}
+export const loadMeta = () => loadData("meta");
+export const loadMapMeta = () => loadData("map-meta");
+export const loadCraft = () => loadData("craft");
+export const loadSkills = () => loadData("skills");
+export const loadQuests = () => loadData("quests");
+export const loadServerPack = serverKey => loadData(`server-${serverKey}`);
 
-export async function loadSkills() {
-  if (!cache.skills) {
-    cache.skills = await fetchJsonOnce("skills", "./data/skills.json");
-  }
-  return cache.skills;
-}
-
-export async function loadEquipment() {
-  if (!cache.equipment) {
-    const data = await fetchJsonOnce("equipment", "./data/equipment.json");
-    if (cache.equipment) return cache.equipment;
+export function loadEquipment() {
+  return loadData("equipment", data => {
     const byId = new Map();
     for (const item of data.items) {
       byId.set(item.id, item);
       for (const { id } of item.tiers) byId.set(id, item);
     }
-    cache.equipment = { ...data, byId };
-  }
-  return cache.equipment;
+    return { ...data, byId };
+  });
 }
 
-export async function loadQuests() {
-  if (!cache.quests) cache.quests = await fetchJsonOnce("quests", "./data/quests.json");
-  return cache.quests;
+export function loadBuilder() {
+  return loadData("builder", data => ({
+    ...data,
+    crestById: new Map(data.crests.map(c => [c.id, c])),
+    abilityById: new Map(data.abilities.map(a => [a.id, a])),
+  }));
 }
 
-export async function loadBuilder() {
-  if (!cache.builder) {
-    const data = await fetchJsonOnce("builder", "./data/builder.json");
-    if (cache.builder) return cache.builder;
-    const crestById = new Map((data.crests || []).map((c) => [c.id, c]));
-    const abilityById = new Map((data.abilities || []).map((a) => [a.id, a]));
-    cache.builder = { ...data, crestById, abilityById };
-  }
-  return cache.builder;
-}
-
-export async function loadEnemyPositions(stageNo) {
-  const key = String(stageNo);
-  if (cache.enemyPos.has(key)) return cache.enemyPos.get(key);
-  const subPath = `resources/enemyPositions/${encodeURIComponent(key)}.json`;
-  let data = null;
-  try {
-    const res = await fetch(`/api/map-asset/${subPath}`);
-    if (res.ok) data = await res.json();
-  } catch {
-    // fallback below
-  }
-  if (!data) {
-    try {
-      const res2 = await fetch(`${RAW_ASSET_BASE}${subPath}`);
-      if (res2.ok) data = await res2.json();
-    } catch {
-      data = null;
+// Position files are shared across servers. LayerNo is not part of the key.
+function indexPositions(data) {
+  const positions = new Map();
+  for (const [groupId, group] of Object.entries(data)) {
+    const points = Array.isArray(group) ? group : group?.spawns;
+    if (!Array.isArray(points)) continue;
+    for (const [index, point] of points.entries()) {
+      if (point?.Position) positions.set(`${groupId}|${point.posIdx ?? index}`, point.Position);
     }
   }
-  if (data) cache.enemyPos.set(key, data);
-  return data;
+  return positions;
+}
+
+export function loadEnemyPositions(stageNo) {
+  const key = String(stageNo);
+  const { primary, fallback } = assetUrls(`resources/enemyPositions/${encodeURIComponent(key)}.json`);
+  return cached(`positions:${key}`, async () => {
+    const data = await readJson(primary).catch(() => readJson(fallback));
+    return indexPositions(data);
+  }).catch(() => null);
 }
 
 function assetUrls(subPath) {
@@ -121,6 +83,10 @@ function assetUrls(subPath) {
     primary: `/api/map-asset/${subPath}`,
     fallback: `${RAW_ASSET_BASE}${subPath}`,
   };
+}
+
+export function isMapBlockAvailable(block, serverKey) {
+  return Boolean(block && (!block.serverOnly || block.serverOnly === serverKey));
 }
 
 export function mapImageUrls(imgFile) {
@@ -174,14 +140,6 @@ export function equipIconHtml(item, size = 36) {
 
 export function jobIconHtml(key, label) {
   return gameIcon(jobIconUrls(key), "jobIcon", 18, label);
-}
-
-export function esc(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 const EXTRA_CHAR_MAP = {
@@ -332,16 +290,6 @@ const WALLET_LABELS = {
 
 export function walletLabel(w) {
   return WALLET_LABELS[w] || (w != null ? `货币 #${w}` : WALLET_LABELS[1]);
-}
-
-export function toast(msg, isError = false) {
-  const host = document.getElementById("toast");
-  if (!host) return;
-  const el = document.createElement("div");
-  if (isError) el.className = "err";
-  el.textContent = msg;
-  host.appendChild(el);
-  setTimeout(() => el.remove(), 3000);
 }
 
 export function buildHash(route, query = {}) {

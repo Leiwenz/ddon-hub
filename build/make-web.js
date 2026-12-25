@@ -128,6 +128,19 @@ function main() {
   writePng('favicon')
   writePng('crest')
 
+  // Keep the large item/monster dictionaries off the homepage. Escape '<'
+  // so a news headline cannot terminate the inert JSON script element.
+  const home = {
+    capturedAt, skillsCapturedAt: meta.skillsCapturedAt, servers: meta.servers,
+    links: meta.links, news, terms: { jobs: terms.jobs },
+  }
+  const htmlPath = path.join(OUT_DIR, 'index.html')
+  const html = fs.readFileSync(htmlPath, 'utf8')
+  const anchor = '<script type="application/json" id="home-data">'
+  if (!html.includes(anchor + '</script>')) throw new Error('Missing home-data placeholder')
+  const inline = JSON.stringify(home).replaceAll('<', '\\u003c')
+  fs.writeFileSync(htmlPath, html.replace(anchor, () => anchor + inline))
+
   writeJson('meta.json', meta)
   for (const key of SERVERS) {
     const { variants, gather } = mapSpawns.servers[key]

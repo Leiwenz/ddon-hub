@@ -1,5 +1,5 @@
 import { normalizeStatus, STATUS_URLS } from "./status.js";
-import { esc } from "./store.js";
+import { esc } from "./ui.js";
 
 const SERVER_CARDS = [
   {

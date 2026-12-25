@@ -4,6 +4,7 @@ import {
   esc,
   foldText,
   itemDisplay,
+  isMapBlockAvailable,
   loadCraft,
   loadEnemyPositions,
   loadMapMeta,
@@ -14,21 +15,46 @@ import {
   walletLabel,
 } from "./store.js";
 
-let activeMap = null;
+const LEAFLET_BASE = "https://unpkg.com/leaflet@1.9.4/dist/";
+let leafletCss;
+let leafletJs;
 
-export function isMapBlockAvailable(block, serverKey) {
-  return Boolean(block && (!block.serverOnly || block.serverOnly === serverKey));
+function loadAsset(element) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(fail, 15000);
+    function fail() {
+      clearTimeout(timer);
+      element.remove();
+      reject(new Error("地图组件加载失败，请检查网络连接后重试"));
+    }
+    element.onerror = fail;
+    element.onload = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    // Site overrides must stay after Leaflet's default styles.
+    document.head.insertBefore(element, document.querySelector('link[href="./styles.css"]'));
+  });
 }
 
-export function destroyActiveMap() {
-  if (activeMap) {
-    try {
-      activeMap.remove();
-    } catch {
-      // ignore
-    }
-    activeMap = null;
+export async function loadLeaflet() {
+  if (!leafletCss) {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = LEAFLET_BASE + "leaflet.css";
+    link.crossOrigin = "";
+    leafletCss = loadAsset(link).catch(err => { leafletCss = null; throw err; });
   }
+  if (!window.L && !leafletJs) {
+    const script = document.createElement("script");
+    script.src = LEAFLET_BASE + "leaflet.js";
+    script.crossOrigin = "";
+    leafletJs = loadAsset(script).then(() => {
+      if (!window.L) throw new Error("地图组件初始化失败，请重试");
+    }).catch(err => { leafletJs = null; throw err; });
+  }
+  await Promise.all([leafletCss, leafletJs]);
+  return window.L;
 }
 
 const CONTINENT_ORDER = ["雷斯塔尼亞", "魔赤島", "芬達姆", "阿卡謝蘭", "黒咒迷宮", "其他"];
@@ -131,19 +157,20 @@ function matchTimeSlot(spawnTime, filter) {
   return true;
 }
 
-export async function renderMapView(root, meta, serverKey, query, navigate) {
+export async function renderMapView(root, meta, serverKey, query, navigate, signal) {
   const srvInfo = meta.servers?.[serverKey];
   if (!srvInfo) {
     navigate("#/");
     return;
   }
 
-  const [mapMeta, pack, craft] = await Promise.all([
+  const [mapMeta, pack, craft, L] = await Promise.all([
     loadMapMeta(),
     loadServerPack(serverKey),
     loadCraft(),
+    loadLeaflet(),
   ]);
-  if (!root.isConnected) return;
+  if (!root.isConnected || signal?.aborted) return;
 
   const variants = srvInfo.variants || {};
   const continentOptions = (mapMeta.continentTree || [])
@@ -363,12 +390,6 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
   `;
 
   // Initialize Leaflet map
-  const L = window.L;
-  if (!L) {
-    root.querySelector("#mapRenderSummary").textContent = "Leaflet 脚本加载失败，请检查网络连接";
-    return;
-  }
-
   const map = L.map(root.querySelector("#leafletMap"), {
     crs: L.CRS.Simple,
     minZoom: -3,
@@ -376,7 +397,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
     zoomSnap: 0.25,
     attributionControl: false,
   });
-  activeMap = map;
+  signal?.addEventListener("abort", () => map.remove(), { once: true });
 
   const layerGroups = {
     image: L.layerGroup().addTo(map),
@@ -579,7 +600,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
       const urls = mapImageUrls(block.img_file);
       const overlay = L.imageOverlay(urls.primary, bounds).addTo(layerGroups.image);
       overlay.once("error", () => {
-        if (activeMap === map && layerGroups.image.hasLayer(overlay)) overlay.setUrl(urls.fallback);
+        if (root.isConnected && !signal?.aborted && layerGroups.image.hasLayer(overlay)) overlay.setUrl(urls.fallback);
       });
       map.setMaxBounds([
         [-block.img_height * 0.25, -block.img_width * 0.25],
@@ -778,27 +799,10 @@ export async function renderMapView(root, meta, serverKey, query, navigate) {
           blockRows.push({ sp, stageNo: stInfo.stageNo });
         }
 
-        const posByStageNo = new Map();
-        await Promise.all(
-          [...stageNosNeeded].map(async (sno) => {
-            posByStageNo.set(sno, await loadEnemyPositions(sno));
-          })
-        );
-        if (activeMap !== map || version !== renderVersion) return;
-
-        // The coordinate file is keyed by spawn group and position, independent of the server's LayerNo.
-        const lookupByStageNo = new Map();
-        for (const [sno, posData] of posByStageNo.entries()) {
-          if (!posData) continue;
-          const positions = new Map();
-          for (const [groupId, group] of Object.entries(posData)) {
-            const points = Array.isArray(group) ? group : group?.spawns || [];
-            for (const [index, point] of points.entries()) {
-              positions.set(`${groupId}|${point.posIdx ?? index}`, point.Position);
-            }
-          }
-          lookupByStageNo.set(sno, positions);
-        }
+        const lookupByStageNo = new Map(await Promise.all(
+          [...stageNosNeeded].map(async (sno) => [sno, await loadEnemyPositions(sno)])
+        ));
+        if (!root.isConnected || signal?.aborted || version !== renderVersion) return;
 
         for (const { sp, stageNo } of blockRows) {
           const [mid, sid, lv, tid, , groupId, posIdx, flags, spawnTime] = sp;

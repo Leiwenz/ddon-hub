@@ -6,6 +6,7 @@ import {
   esc,
   foldText,
   itemDisplay,
+  isMapBlockAvailable,
   loadCraft,
   loadEquipment,
   loadMapMeta,
@@ -14,8 +15,6 @@ import {
   monsterDisplayName,
   stageDisplayName,
 } from "./store.js";
-import { isMapBlockAvailable } from "./map-view.js";
-import { questHash, questSearchText } from "./quests-view.js";
 
 const SERVER_ORDER = ["revival", "rising", "legacy"];
 
@@ -463,47 +462,48 @@ export async function renderHub(root, meta, serverKey, navigate) {
     };
     if (!phase2Index) {
       draw(basicHits, "正在搜索装备和任务…");
-      phase2Index = Promise.all([loadEquipment(), loadQuests()]).then(([equipment, quests]) => {
-        const gear = equipment.items.map((item) => ({
-          item, label: `${item.kind === "weapon" ? "⚔️" : "🛡️"} ${equipmentDisplay(meta, item).label}`,
-          ids: new Set([item.id, ...item.tiers.map((tier) => tier.id)]), hay: equipmentSearchText(meta, item),
-        }));
-        const customQuests = serverKey === "revival"
-          ? (quests.serverData?.revival?.customQuests || []).map((row) => ({
-              label: `🎄 ${row.titleZh || row.titleOrig} · Revival 专属`,
-              href: buildHash(`/s/${serverKey}/quests`, { custom: row.id }),
-              ids: new Set([row.id]),
-              hay: foldText([row.id, row.titleZh, row.titleOrig, row.descZh, ...(row.stepsZh || [])].join(" "), meta.charMap),
-            }))
-          : [];
-        return [
-          gear.filter(({ item }) => item.kind === "weapon"),
-          gear.filter(({ item }) => item.kind === "armor"),
-          craftOnlyIdx
-            .filter(({ id }) => !equipment.byId.has(id))
-            .map((r) => ({
-              label:
-                serverKey === "revival" && WEAPON_CRAFT_CATS.has(r.c)
-                  ? `⚔️ ${r.label} · 制作`
-                  : `⚒️ ${r.label} · 合成`,
-              href:
-                serverKey === "revival" && WEAPON_CRAFT_CATS.has(r.c)
-                  ? buildHash(`/s/${serverKey}/weapons`, { q: r.label, open: r.id })
-                  : buildHash(`/s/${serverKey}/craft`, { q: r.label, open: r.id }),
-              ids: new Set([r.id]),
-              hay: r.hay,
-              limit: 16,
+      phase2Index = Promise.all([loadEquipment(), loadQuests(), import("./quests-view.js")])
+        .then(([equipment, quests, { questHash, questSearchText }]) => {
+          const gear = equipment.items.map((item) => ({
+            item, label: `${item.kind === "weapon" ? "⚔️" : "🛡️"} ${equipmentDisplay(meta, item).label}`,
+            ids: new Set([item.id, ...item.tiers.map((tier) => tier.id)]), hay: equipmentSearchText(meta, item),
+          }));
+          const customQuests = serverKey === "revival"
+            ? (quests.serverData?.revival?.customQuests || []).map((row) => ({
+                label: `🎄 ${row.titleZh || row.titleOrig} · Revival 专属`,
+                href: buildHash(`/s/${serverKey}/quests`, { custom: row.id }),
+                ids: new Set([row.id]),
+                hay: foldText([row.id, row.titleZh, row.titleOrig, row.descZh, ...(row.stepsZh || [])].join(" "), meta.charMap),
+              }))
+            : [];
+          return [
+            gear.filter(({ item }) => item.kind === "weapon"),
+            gear.filter(({ item }) => item.kind === "armor"),
+            craftOnlyIdx
+              .filter(({ id }) => !equipment.byId.has(id))
+              .map((r) => ({
+                label:
+                  serverKey === "revival" && WEAPON_CRAFT_CATS.has(r.c)
+                    ? `⚔️ ${r.label} · 制作`
+                    : `⚒️ ${r.label} · 合成`,
+                href:
+                  serverKey === "revival" && WEAPON_CRAFT_CATS.has(r.c)
+                    ? buildHash(`/s/${serverKey}/weapons`, { q: r.label, open: r.id })
+                    : buildHash(`/s/${serverKey}/craft`, { q: r.label, open: r.id }),
+                ids: new Set([r.id]),
+                hay: r.hay,
+                limit: 16,
+              })),
+            customQuests,
+            quests.quests.map((quest) => ({
+              label: `📜 ${quest.nameZh || quest.name} · ${quest.groupLabel}`, href: questHash(serverKey, quest),
+              ids: new Set([quest.id]), hay: questSearchText(meta, craft, quest, equipment),
             })),
-          customQuests,
-          quests.quests.map((quest) => ({
-            label: `📜 ${quest.nameZh || quest.name} · ${quest.groupLabel}`, href: questHash(serverKey, quest),
-            ids: new Set([quest.id]), hay: questSearchText(meta, craft, quest, equipment),
-          })),
-        ];
-      }).catch((error) => {
-        phase2Index = null;
-        throw error;
-      });
+          ];
+        }).catch((error) => {
+          phase2Index = null;
+          throw error;
+        });
     }
     try {
       const index = await phase2Index;
