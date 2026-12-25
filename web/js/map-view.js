@@ -1,3 +1,4 @@
+import { bindSpotList, indexSpots } from "./map-spots.js";
 import {
   buildHash,
   chanceText,
@@ -409,8 +410,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
 
   let renderVersion = 0;
   let overlayBlockId = "";
-  let currentData = { enemies: [], gathers: [], itemDrops: [] };
-  const pagerIdx = new Map();
+  const spots = bindSpotList(root.querySelector("#spotListHost"), state, meta, focusMarker);
 
   function renderStageSelector() {
     const host = root.querySelector("#mapStageSelHost");
@@ -589,9 +589,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     for (const [name, group] of Object.entries(layerGroups)) {
       if (name !== "image") group.clearLayers();
     }
-    currentData = { enemies: [], gathers: [], itemDrops: [] };
-    pagerIdx.clear();
-    renderSpotSearch();
+    spots.reset();
 
     if (overlayBlockId !== state.blockId) {
       overlayBlockId = state.blockId;
@@ -881,30 +879,8 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
       }
     }
 
-    // Build drop-item reverse index for Spot Search "掉落物" tab
-    const itemDropMap = new Map();
-    for (const pin of enemyPins) {
-      if (!pin.tid) continue;
-      const table = vDrops[String(pin.tid)];
-      const itemIds = new Set((table?.items || []).map(([id]) => String(id)));
-      for (const iid of itemIds) {
-        let arr = itemDropMap.get(iid);
-        if (!arr) {
-          arr = [];
-          itemDropMap.set(iid, arr);
-        }
-        arr.push(pin);
-      }
-    }
-
-    currentData = {
-      enemies: enemyPins,
-      gathers: gatheredPins,
-      itemDrops: [...itemDropMap.entries()].map(([iid, pins]) => ({ iid, pins })),
-    };
-
+    spots.reset(indexSpots(meta, craft, state, enemyPins, gatheredPins, vDrops));
     summaryEl.textContent = `当前地图：怪物 ${enemyPins.length} 处${unmappedEnemyCount ? `（另有 ${unmappedEnemyCount} 处无坐标）` : ""} · 采集/宝箱 ${gatheredPins.length} 处`;
-    renderSpotSearch();
 
     if (autoFocusTarget) {
       const targetPin =
@@ -921,203 +897,6 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     if (!pin?.marker) return;
     map.setView([pin.lat, pin.lng], Math.max(map.getZoom(), 0.75), { animate: true });
     pin.marker.openPopup();
-  }
-
-  function renderSpotSearch() {
-    const host = root.querySelector("#spotListHost");
-    const q = foldText(state.spotQuery.trim(), meta.charMap);
-    const minLv = state.lvMin !== "" ? Number(state.lvMin) : null;
-    const maxLv = state.lvMax !== "" ? Number(state.lvMax) : null;
-
-    if (state.rightTab === "enemies") {
-      // Group strictly by (mid, exactLv)
-      const groups = new Map();
-      for (const pin of currentData.enemies) {
-        if (minLv !== null && pin.lv < minLv) continue;
-        if (maxLv !== null && pin.lv > maxLv) continue;
-        const gk = `${pin.mid}|${pin.lv}`;
-        let arr = groups.get(gk);
-        if (!arr) {
-          arr = [];
-          groups.set(gk, arr);
-        }
-        arr.push(pin);
-      }
-
-      const items = [];
-      const hasDropFilter = Boolean(state.highlightDropItem || state.highlightDropTables.size > 0);
-      for (const [gk, pins] of groups.entries()) {
-        const [mid, lvStr] = gk.split("|");
-        const md = monsterDisplayName(meta, mid);
-        if (q && !foldText(`${mid} ${md.label} ${md.zh} ${md.ja} ${md.en}`, meta.charMap).includes(q)) continue;
-        const matchedPins = pins.filter((p) => p.matchesHighlight);
-        const displayPins = hasDropFilter && matchedPins.length > 0 ? matchedPins : pins;
-        items.push({ gk, mid, lv: Number(lvStr), md, pins: displayPins, highlighted: matchedPins.length > 0 });
-      }
-      items.sort((a, b) => Number(b.highlighted) - Number(a.highlighted) || a.lv - b.lv || b.pins.length - a.pins.length);
-
-      host.innerHTML =
-        items.length === 0
-          ? `<div class="empty">当前地图没有匹配的敌人刷点</div>`
-          : items
-              .slice(0, 120)
-              .map((it) => {
-                const idx = pagerIdx.get(it.gk) || 0;
-                const safeIdx = ((idx % it.pins.length) + it.pins.length) % it.pins.length;
-                return `
-                  <div class="spotCard ${it.highlighted ? "on" : ""}" data-spot-group="${esc(it.gk)}">
-                    <div class="spotCardRow">
-                      <b>${esc(it.md.label)}</b>
-                      <span class="tag accent">Lv${it.lv}</span>
-                    </div>
-                    <div class="spotCardRow">
-                      <span class="cardSub">${esc(it.md.ja || it.mid)}</span>
-                      <span class="spotPager">
-                        <button type="button" data-page="-1" data-pg-key="${esc(it.gk)}">◀</button>
-                        <span>${safeIdx + 1}/${it.pins.length}</span>
-                        <button type="button" data-page="1" data-pg-key="${esc(it.gk)}">▶</button>
-                      </span>
-                    </div>
-                  </div>
-                `;
-              })
-              .join("");
-
-      host.querySelectorAll("[data-spot-group]").forEach((card) => {
-        card.addEventListener("click", (ev) => {
-          const pgBtn = ev.target.closest("[data-page]");
-          const gk = card.getAttribute("data-spot-group");
-          const item = items.find((x) => x.gk === gk);
-          if (!item) return;
-          let cur = pagerIdx.get(gk) || 0;
-          if (pgBtn) {
-            cur = (cur + Number(pgBtn.getAttribute("data-page")) + item.pins.length) % item.pins.length;
-            pagerIdx.set(gk, cur);
-            renderSpotSearch();
-          }
-          focusMarker(item.pins[cur % item.pins.length]);
-        });
-      });
-    } else if (state.rightTab === "gather") {
-      const byItem = new Map();
-      for (const pin of currentData.gathers) {
-        for (const it of pin.items) {
-          const iid = String(it[0]);
-          let arr = byItem.get(iid);
-          if (!arr) {
-            arr = [];
-            byItem.set(iid, arr);
-          }
-          arr.push(pin);
-        }
-      }
-      const rows = [];
-      for (const [iid, pins] of byItem.entries()) {
-        const disp = itemDisplay(meta, craft, iid);
-        if (q && !foldText(`${iid} ${disp.zh} ${disp.ja} ${disp.en}`, meta.charMap).includes(q)) continue;
-        rows.push({
-          gk: `g:${iid}`,
-          iid,
-          disp,
-          pins,
-          highlighted: state.highlightGatherItem === iid,
-        });
-      }
-      rows.sort((a, b) => Number(b.highlighted) - Number(a.highlighted) || b.pins.length - a.pins.length);
-
-      host.innerHTML =
-        rows.length === 0
-          ? `<div class="empty">当前地图没有匹配的采集物品</div>`
-          : rows
-              .slice(0, 140)
-              .map((it) => {
-                const idx = pagerIdx.get(it.gk) || 0;
-                const safeIdx = ((idx % it.pins.length) + it.pins.length) % it.pins.length;
-                return `
-                  <div class="spotCard ${it.highlighted ? "on" : ""}" data-spot-group="${esc(it.gk)}">
-                    <div class="spotCardRow">
-                      <b>${esc(it.disp.label)}</b>
-                      <span class="tag ok">${it.pins.length} 处</span>
-                    </div>
-                    <div class="spotCardRow">
-                      <span class="cardSub">${esc(it.disp.jaLabel || `ID ${it.iid}`)}</span>
-                      <span class="spotPager">
-                        <button type="button" data-page="-1" data-pg-key="${esc(it.gk)}">◀</button>
-                        <span>${safeIdx + 1}/${it.pins.length}</span>
-                        <button type="button" data-page="1" data-pg-key="${esc(it.gk)}">▶</button>
-                      </span>
-                    </div>
-                  </div>
-                `;
-              })
-              .join("");
-
-      host.querySelectorAll("[data-spot-group]").forEach((card) => {
-        card.addEventListener("click", (ev) => {
-          const pgBtn = ev.target.closest("[data-page]");
-          const gk = card.getAttribute("data-spot-group");
-          const item = rows.find((x) => x.gk === gk);
-          if (!item) return;
-          let cur = pagerIdx.get(gk) || 0;
-          if (pgBtn) {
-            cur = (cur + Number(pgBtn.getAttribute("data-page")) + item.pins.length) % item.pins.length;
-            pagerIdx.set(gk, cur);
-            renderSpotSearch();
-          }
-          focusMarker(item.pins[cur % item.pins.length]);
-        });
-      });
-    } else {
-      const rows = [];
-      for (const { iid, pins } of currentData.itemDrops) {
-        const disp = itemDisplay(meta, craft, iid);
-        if (q && !foldText(`${iid} ${disp.zh} ${disp.ja} ${disp.en}`, meta.charMap).includes(q)) continue;
-        rows.push({ gk: `d:${iid}`, iid, disp, pins });
-      }
-      rows.sort((a, b) => b.pins.length - a.pins.length);
-      host.innerHTML =
-        rows.length === 0
-          ? `<div class="empty">当前地图没有匹配的掉落物</div>`
-          : rows
-              .slice(0, 140)
-              .map((it) => {
-                const idx = pagerIdx.get(it.gk) || 0;
-                const safeIdx = ((idx % it.pins.length) + it.pins.length) % it.pins.length;
-                return `
-                  <div class="spotCard" data-spot-group="${esc(it.gk)}">
-                    <div class="spotCardRow">
-                      <b>${esc(it.disp.label)}</b>
-                      <span class="tag accent">${it.pins.length} 怪</span>
-                    </div>
-                    <div class="spotCardRow">
-                      <span class="cardSub">${esc(it.disp.jaLabel || `ID ${it.iid}`)}</span>
-                      <span class="spotPager">
-                        <button type="button" data-page="-1" data-pg-key="${esc(it.gk)}">◀</button>
-                        <span>${safeIdx + 1}/${it.pins.length}</span>
-                        <button type="button" data-page="1" data-pg-key="${esc(it.gk)}">▶</button>
-                      </span>
-                    </div>
-                  </div>
-                `;
-              })
-              .join("");
-
-      host.querySelectorAll("[data-spot-group]").forEach((card) => {
-        card.addEventListener("click", (ev) => {
-          const pgBtn = ev.target.closest("[data-page]");
-          const gk = card.getAttribute("data-spot-group");
-          const item = rows.find((x) => x.gk === gk);
-          if (!item) return;
-          let cur = pagerIdx.get(gk) || 0;
-          if (pgBtn) {
-            cur = (cur + Number(pgBtn.getAttribute("data-page")) + item.pins.length) % item.pins.length;
-            pagerIdx.set(gk, cur);
-            renderSpotSearch();
-          }
-          focusMarker(item.pins[cur % item.pins.length]);
-        });
-      });
-    }
   }
 
   // Live cursor grid XY & world coords
@@ -1230,20 +1009,20 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     root.querySelectorAll("#rightTabPills .pill").forEach((b) => {
       b.classList.toggle("on", b.getAttribute("data-rtab") === state.rightTab);
     });
-    renderSpotSearch();
+    spots.render();
   });
 
   root.querySelector("#spotQueryInput")?.addEventListener("input", (ev) => {
     state.spotQuery = ev.target.value;
-    renderSpotSearch();
+    spots.render();
   });
   root.querySelector("#mapLvMin")?.addEventListener("input", (ev) => {
     state.lvMin = ev.target.value;
-    renderSpotSearch();
+    spots.render();
   });
   root.querySelector("#mapLvMax")?.addEventListener("input", (ev) => {
     state.lvMax = ev.target.value;
-    renderSpotSearch();
+    spots.render();
   });
   root.querySelector("#clearHighlightBtn")?.addEventListener("click", (ev) => {
     state.highlightEnemy = "";
