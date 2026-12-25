@@ -14,6 +14,7 @@
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { buildCoordsData } from "./lib/coordinates.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildBuilderData, buildEquipment, buildQuests, buildServerQuestData } from "./lib/catalogues.mjs";
@@ -24,7 +25,6 @@ import {
   FORMAL_STAGE_ZH,
   LEGACY_BASE,
   LEGACY_BOARD_URL,
-  MANUAL_COORDS,
   MAP_BASE,
   REVIVAL_BASE,
   RISING_BASE,
@@ -38,7 +38,6 @@ import {
   fetchTranslations,
   findContainingField,
   formatEnemyId,
-  inMapRange,
   lookupNameEntry,
   mapConcurrent,
   parseCsv,
@@ -870,174 +869,6 @@ function checkMapExports(mapMeta, mapSpawns) {
   if (bytes >= 15_000_000) throw new Error(`Sanity check failed for map-spawns: ${bytes} bytes`);
 }
 
-function buildCoordsData(mapParams, conn, specialConn, landmarks, gatherPoints, spawnPoints, stagesDict, capturedAt) {
-  const jp2sid = new Map();
-  for (const [sid, row] of Object.entries(stagesDict)) {
-    const jp = String(row?.ja || "").trim();
-    if (jp && !jp2sid.has(jp)) jp2sid.set(jp, sid);
-  }
-
-  const stageIdByField = new Map();
-  const stageField = new Map();
-  for (const [field, v] of Object.entries(mapParams || {})) {
-    const m = new Map();
-    for (const [st, sid] of Object.entries(v.stage_ids || {})) {
-      m.set(st, String(sid));
-      if (!stageField.has(String(sid))) stageField.set(String(sid), field);
-    }
-    stageIdByField.set(field, m);
-  }
-
-  const coords = {};
-  const kind = {};
-  const rank = {};
-  const continent = {};
-
-  const setCoord = (sid, gx, gy, v, k, r) => {
-    if (!inMapRange(gx, gy, v)) return false;
-    if (coords[sid] && (rank[sid] || 0) >= r) return false;
-    coords[sid] = [gx, gy];
-    kind[sid] = k;
-    rank[sid] = r;
-    continent[sid] = continentOfArea(v.quest_area_id);
-    return true;
-  };
-
-  // 1) connections.json
-  for (const [field, rows] of Object.entries(conn || {})) {
-    const v = mapParams?.[field];
-    if (!v || !v.scale || !Array.isArray(rows)) continue;
-    for (const it of rows) {
-      let sid = null;
-      const tmap = String(it.to_map || "").trim();
-      if (tmap.startsWith("st")) {
-        sid = stageIdByField.get(field)?.get(tmap) || null;
-      }
-      if (!sid) {
-        const jp = String(it.name_jp || "").trim();
-        sid = jp ? jp2sid.get(jp) || null : null;
-      }
-      if (!sid) continue;
-      const ownEntrance = tmap.startsWith("st");
-      const isHome = stageField.get(sid) === field;
-      if (!ownEntrance && !isHome) continue;
-      const [gx, gy] = toGrid(it.x, it.z, v);
-      setCoord(sid, gx, gy, v, ownEntrance ? "entrance" : "entrance-block", ownEntrance ? 3 : 2);
-    }
-  }
-
-  // 2) specialConnections.json
-  const spList = Array.isArray(specialConn)
-    ? specialConn
-    : specialConn?.connections && typeof specialConn.connections === "object"
-      ? specialConn.connections
-      : {};
-  if (Array.isArray(spList)) {
-    for (const it of spList) {
-      const field = it.from_map || it.field;
-      const v = field ? mapParams?.[field] : null;
-      if (!v || !v.scale || it.x == null || it.z == null) continue;
-      const tmap = String(it.to_map || "").trim();
-      let sid = tmap.startsWith("st") ? stageIdByField.get(field)?.get(tmap) || null : null;
-      if (!sid && it.name_jp) sid = jp2sid.get(String(it.name_jp).trim()) || null;
-      if (!sid) continue;
-      const [gx, gy] = toGrid(it.x, it.z, v);
-      setCoord(sid, gx, gy, v, "special", 1.8);
-    }
-  } else {
-    for (const [field, rows] of Object.entries(spList)) {
-      const v = mapParams?.[field];
-      if (!v || !v.scale || !Array.isArray(rows)) continue;
-      for (const it of rows) {
-        if (it.x == null || it.z == null) continue;
-        const tmap = String(it.to_map || "").trim();
-        let sid = tmap.startsWith("st") ? stageIdByField.get(field)?.get(tmap) || null : null;
-        if (!sid && it.name_jp) sid = jp2sid.get(String(it.name_jp).trim()) || null;
-        if (!sid) continue;
-        const [gx, gy] = toGrid(it.x, it.z, v);
-        setCoord(sid, gx, gy, v, "special", 1.8);
-      }
-    }
-  }
-
-  // 3) landmarks.json
-  let landmarkHits = 0;
-  for (const [field, rows] of Object.entries(landmarks || {})) {
-    const v = mapParams?.[field];
-    if (!v || !v.scale || !Array.isArray(rows)) continue;
-    for (const it of rows) {
-      if (it.x == null || it.z == null) continue;
-      const jp = String(it.name_jp || "").trim();
-      const sid = jp ? jp2sid.get(jp) || null : null;
-      if (!sid || coords[sid]) continue;
-      const [gx, gy] = toGrid(it.x, it.z, v);
-      if (setCoord(sid, gx, gy, v, "landmark", 1.5)) landmarkHits++;
-    }
-  }
-
-  // 4) gatherPoints.json
-  let gatherHits = 0;
-  for (const [sid, pts] of Object.entries(gatherPoints || {})) {
-    if (coords[sid] || !Array.isArray(pts) || pts.length === 0) continue;
-    const field = stageField.get(sid);
-    const v = field ? mapParams?.[field] : null;
-    if (!v || !v.scale) continue;
-    const cx = pts.reduce((acc, p) => acc + Number(p.x || 0), 0) / pts.length;
-    const cz = pts.reduce((acc, p) => acc + Number(p.z || 0), 0) / pts.length;
-    const [gx, gy] = toGrid(cx, cz, v);
-    if (setCoord(sid, gx, gy, v, "gather", 1)) gatherHits++;
-  }
-
-  // 4.5) Legacy quest and caution spawn positions
-  let spawnHits = 0;
-  for (const [sid, pts] of Object.entries(spawnPoints)) {
-    if (coords[sid]) continue;
-    const v = mapParams?.[stageField.get(sid)];
-    if (!v?.scale) continue;
-    const cx = pts.reduce((sum, p) => sum + p.x, 0) / pts.length;
-    const cz = pts.reduce((sum, p) => sum + p.z, 0) / pts.length;
-    const [gx, gy] = toGrid(cx, cz, v);
-    if (setCoord(sid, gx, gy, v, "spawn", 0.8)) spawnHits++;
-  }
-
-  // 5) Manual verified overrides
-  for (const [sid, info] of Object.entries(MANUAL_COORDS)) {
-    coords[sid] = [...info.xy];
-    kind[sid] = "manual";
-    continent[sid] = info.continent;
-  }
-
-  // Verify 5 in-game benchmarks
-  const benchmarks = [
-    ["死王の迷宮", 383, 154],
-    ["いつわりの遺構", 268, 751],
-    ["藤棚の枯井戸", 186, 399],
-    ["王家の隠れ道", 241, 729],
-    ["ピレモス旅人宿", 361, 873],
-  ];
-  const benchResults = benchmarks.map(([jp, wx, wy]) => {
-    const sid = jp2sid.get(jp);
-    const c = sid ? coords[sid] : null;
-    const ok = Boolean(c && Math.abs(c[0] - wx) <= 3 && Math.abs(c[1] - wy) <= 3);
-    return { jp, sid, got: c, want: [wx, wy], ok };
-  });
-
-  return {
-    payload: {
-      capturedAt,
-      source:
-        "edelarrow/ddo-map-viewer-normal-channels（map_params / connections / specialConnections / landmarks / gatherPoints）",
-      legend:
-        "游戏地图右下角 XY 坐标。gx=floor((center_x+worldX*scale)/10)，gy=floor((center_y+worldZ*scale_z)/10)，各大陆独立换算。kind 标明来源：entrance（入口）/ landmark（地标）/ gather（采集均值）/ manual（游戏实测）。",
-      unit: "grid",
-      coords,
-      kind,
-      continent,
-    },
-    stats: { total: Object.keys(coords).length, landmarkHits, gatherHits, spawnHits, benchResults },
-  };
-}
-
 const DEFAULT_REVIVAL_CHANNELS = [
   { slug: "normal", label: "普通", spawnFile: "EnemySpawn.json", gatherFile: "GatheringItem.csv", shopFile: "Shop.json" },
   { slug: "br", label: "Boss Rush", spawnFile: "EnemySpawnBR.json", gatherFile: "GatheringItemBR.csv", shopFile: "ShopBR.json" },
@@ -1572,16 +1403,6 @@ async function main() {
       (legacySpawnPoints[StageId] ??= []).push({ x: Position.x, z: Position.z });
     }
   }
-  const { payload: coordsPayload, stats: coordsStats } = buildCoordsData(
-    data.mapParams,
-    data.connections,
-    data.specialConnections,
-    data.landmarks,
-    data.gatherPoints,
-    legacySpawnPoints,
-    stagesDict,
-    capturedAt
-  );
   for (const { npc } of quests.quests) {
     if (npc.stageId) ensureStage(npc.stageId);
   }
@@ -1589,6 +1410,10 @@ async function main() {
   for (const [sid, { stageNo }] of Object.entries(mapMeta.stageToBlock)) {
     if (FORMAL_STAGE_ZH[stageNo]) stagesDict[sid].zh = FORMAL_STAGE_ZH[stageNo];
   }
+
+  const { payload: coordsPayload, stats: coordsStats } = buildCoordsData(
+    mapMeta, data.specialConnections, data.landmarks, legacySpawnPoints, stagesDict, capturedAt
+  );
 
   // Filter empty dict entries
   const refMonsters = Object.fromEntries(

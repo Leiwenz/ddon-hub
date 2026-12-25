@@ -14,7 +14,7 @@ DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online（Dragon's Dogma Online�
 | **LegacyDDON** | `legacyddon.com/api/{enemyspawn,quest-spawns,caution-spawns}`（普通 / 任务怪 / 警戒怪） | `legacyddon.com/api/{gathering,shops,specialshops}` | **原生合成（2,386 条）** + 强化（Revival 参考） | Worker `/api/legacy`、`/api/news` |
 
 * **合成与强化分类**：28 个武器 / 防具 / 消耗品 / 加工素材 / 家具等中文分类名。
-* **地图坐标**：覆盖 237 个地点、238 个拼接地下城（`pd_pieces` 分段投影），整合 `edelarrow/ddo-map-viewer-normal-channels` 地图入口/地标/采集点、Legacy 任务/警戒怪坐标与游戏实测核对点。
+* **地图坐标**：快照覆盖 456 个地点，支持 238 个拼接地下城（`pd_pieces` 分段投影），整合 `edelarrow/ddo-map-viewer-normal-channels` 地图入口/地标/采集点、Legacy 任务/警戒怪坐标与游戏实测核对点。
 * **中文字典**从 GitHub 汉化提炼怪物、景点、舞台及区域、道具与装备、NPC、技能，并同步工作台术语。页面保留正式汉化字形，搜索可识别简体、繁体和常用日文新字体。
 
 ## 角色配装器与线上配装广场（`#/s/:server/builder`）
@@ -89,13 +89,14 @@ npm test             # 只运行 Node.js 回归测试，需要已有 dist/site
 
 - `web/` 提供首页、服务器总览、互动地图、图鉴和配装器。原生 ES Modules 处理哈希路由与按需加载，服务器顺序为 DDON Revival → DDO Rising → LegacyDDON。
 - `build/make-web.js` 复制静态资源并输出十个 JSON：`meta.json`、`server-revival.json`、`server-rising.json`、`server-legacy.json`、`map-meta.json`、`craft.json`、`skills.json`、`equipment.json`、`quests.json`、`builder.json`。
-- `build/web-check.js` 检查所有前端模块、10 条 Worker 路由（含 `/api/build`、`/api/gallery`、`/api/metrics/ping` 与 `/api/admin/stats`）、三服数据隔离、四处入口坐标基准及十个 JSON 分包。校验五类词库、术语及简繁搜索、装备大图标至少 95% 覆盖、11 职业图标、任务汉化、配装器纹章/能力/技能完整性和 Legacy 地图关联。每个静态文件须小于 15 MiB，任务分包须小于 3.5 MiB。
+- `build/web-check.js` 检查所有前端模块、10 条 Worker 路由（含 `/api/build`、`/api/gallery`、`/api/metrics/ping` 与 `/api/admin/stats`）、三服数据隔离、五处入口投影基准及十个 JSON 分包。校验五类词库、术语及简繁搜索、装备大图标至少 95% 覆盖、11 职业图标、任务汉化、配装器纹章/能力/技能完整性和 Legacy 地图关联。每个静态文件须小于 15 MiB，任务分包须小于 3.5 MiB。
 - `src/servers/map-meta.json` 保存地图分区、舞台映射、入口及采集点坐标。`src/servers/map-spawns.json` 保存每服的 `variants[vk].spawns` 和 `gather`。地图底图、装备与职业图标和刷点坐标从 `/api/map-asset/*` 读取并在边缘缓存 24 小时，客户端可回退到 GitHub Raw。
 
 ### 维护与排故
 
 - 首页的三服摘要、链接和公告快照直接写入 `index.html`。进入资料页才下载完整词典，打开地图才加载 Leaflet。地图侧栏支持分批展开，点击点位箭头只更新对应卡片。
 - 三服实时人数共用校验逻辑。人数缺失、合计异常或频道重复时显示读取失败，真实的 0 人仍正常展示。公告区区分实时请求和构建快照，单一来源失败时保留该来源的旧条目并标注日期。
+- 坐标快照 `src/servers/coords.json` 中的 `sourceBlock` 表示底图，`kind` 表示入口、点位均值或实测覆写等来源。均值只作定位参考。皮雷莫斯旅人宿的资料源入口投影 [357,875] 与历史实测 [361,873] 相差 4 格和 2 格，仍待游戏内复核。
 - 资料页和配装器共用 `web/js/recipes.js` 的合成、强化与材料反查索引。配装计算、分享链接、本地存档分别由 `builder-model.js`、`builder-codec.js` 和 `builder-storage.js` 处理。
 - 浏览量与配装内容写入独立的 KV 键，延迟到达的计数不会覆盖作者的更新或恢复下架内容。广场按更新时间取最近 500 套再供前端筛选。受 [Workers KV 最终一致性](https://developers.cloudflare.com/kv/concepts/how-kv-works/) 影响，访问统计与浏览量取近似值，跨地区更新可能有延迟。
 - Rising 的两个频道优先从同一份 `map-spawns` 归档读取，校验失败时整体切回逐文件同步。GitHub Raw 多次暂时不可用时，脚本会尝试用 [GitHub Contents API](https://docs.github.com/en/rest/repos/contents#get-repository-content) 获取同一分支和路径的原始文件。

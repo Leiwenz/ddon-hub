@@ -169,6 +169,7 @@ function checkMap(mapMeta) {
     ['502', 'いつわりの遺構', 'field005_m00', [268, 751]],
     ['425', '藤棚の枯井戸', 'field004_m00', [186, 398]],
     ['516', '王家の隠れ道', 'field005_m00', [241, 729]],
+    ['511', 'ピレモス旅人宿', 'field005_m00', [357, 875]],
   ]
   for (const [sid, name, parent, expected] of benchmarks) {
     const entrance = connections[parent]?.find((row) => String(row[4]) === sid && row[3] === name)
@@ -422,7 +423,7 @@ function main() {
   const builtModules = fs.readdirSync(path.join(site, 'js')).filter((name) => name.endsWith('.js')).sort()
   for (const name of ['app', 'home', 'store', 'status', 'hub', 'map-view', 'enemies-view', 'materials-view',
     'craft-view', 'skills-view', 'weapons-view', 'armors-view', 'quests-view', 'builder-view', 'builder-model',
-    'builder-storage', 'builder-codec', 'routes', 'ui', 'admin-view', 'news-feed', 'recipes', 'map-spots']) {
+    'builder-storage', 'builder-codec', 'routes', 'ui', 'admin-view', 'news-feed', 'recipes', 'map-spots', 'map-projection']) {
     assert(modules.includes(name + '.js'), 'Missing frontend module: ' + name)
   }
   assert.deepEqual(builtModules, modules, 'Missing or stale frontend modules')
@@ -472,7 +473,7 @@ function main() {
     .filter((name) => /\.m?js$/.test(name)).map((name) => 'worker/' + name)
   for (const file of workers) checkSyntax(path.join(root, file))
   const scan = [
-    'scripts/sync-data.mjs', 'scripts/lib/sources.mjs', 'scripts/lib/catalogues.mjs', 'scripts/lib/translations.mjs',
+    'scripts/sync-data.mjs', 'scripts/lib/coordinates.mjs', 'scripts/lib/sources.mjs', 'scripts/lib/catalogues.mjs', 'scripts/lib/translations.mjs',
     'build/make-web.js', 'build/web-check.js', 'build/fetch-news.js', 'src/news-parser.mjs',
     ...workers, ...modules.map((name) => `web/js/${name}`),
   ]

@@ -34,7 +34,7 @@
 4. **合成与强化**：
    - `craft.json` 同时包含 Revival `craft`（2,809 条）、Legacy `legacyCraft`（2,386 条）、`gradeup`（11,093 步）及 28 个中文分类名 `categoryNames`。
    - 前端按所选服务器动态切换合成表：Revival 与 Legacy 均使用各自原生合成表，Rising 标注 `［Revival 参考］`；强化目前仅 Revival 公开，Rising / Legacy 标注 `［Revival 参考］`。
-5. **互动地图**：`src/servers/map-meta.json` 保存共享地图分区、舞台映射、入口、NPC 和采集位置。`src/servers/map-spawns.json` 按 `servers[sk].variants[vk].spawns` 及 `servers[sk].gather` 保存各服数据。Leaflet 在每个服务器路由独立加载对应的刷点、采集、掉落和频道，支持时段筛选及地图内坐标。坐标校验快照 `coords.json` 覆盖 237 个地点。
+5. **互动地图**：`src/servers/map-meta.json` 保存共享地图分区、舞台映射、入口、NPC 和采集位置。`src/servers/map-spawns.json` 按 `servers[sk].variants[vk].spawns` 及 `servers[sk].gather` 保存各服数据。Leaflet 在每个服务器路由独立加载对应的刷点、采集、掉落和频道，支持时段筛选及地图内坐标。坐标校验快照 `coords.json` 当前覆盖 456 个地点。
 
 ## Phase 2.5 图鉴数据与交互
 
@@ -79,6 +79,8 @@
 - `worker/builds.js` 维护短链与广场。方案仍用 `pub:<服>:<ID>`，浏览量写同前缀的 `!views` 独立键。按键名遍历所有分页，将旧 `meta.v` 与计数取大值，先排序再返回最近 500 套。计数键没有方案时直接忽略。认领用 `GET /api/gallery/:server/:id?verify=1` 和 `X-Build-Token`，只在返回 `verified: true` 后保存密钥。KV 的浏览量、PV 和 UV 均为近似统计。
 - 配装计算、分享格式、存储分别在 `builder-model.js`、`builder-codec.js`、`builder-storage.js`。v2 索引依赖职业和槽位顺序。保持旧版链接、空技能位、自定义零值与旧记录。技能备注按最新存储合并，写入失败时不显示成功。
 - `recipes.js` 统一五处配方选择、材料反查和检索索引。备选配方编号按同一产物的来源顺序。地图点位由 `map-spots.js` 分批显示，120 / 140 是首批大小，所有匹配分组均须可访问。坐标索引按舞台、组号和位置序号缓存，失败可重试。
+- `scripts/lib/coordinates.mjs` 复用地图已解析的目标 StageId，采集点按 `stageToBlock[sid].stageNo` 查，Legacy 刷点按游戏 StageId 查。`coords.json` 增加 `sourceBlock`，大地图入口优先，多入口取同类首个有效点，均值只作参考。四个旧 ID（143、548、575、583）没有匹配的入口或点位，禁止按同名或同号补坐标。
+- 地图页和快照共享 `map-projection.js`。拼接段空隙沿用相邻段投影，不能回落到最深层。逆算无法投回同一像素时，保留网格并隐藏世界坐标。皮雷莫斯旅人宿（StageId 511、st0630）在 `field005_m00` 的入口投影为 [357,875]，实测基准 [361,873] 的原容差仍为 3 格。两者横向差 4 格，同步日志应保留该差异，不将附近村落地标 [361,874] 当成旅人宿入口。
 - `src/news-parser.mjs` 供公告快照、Worker 和任务活动共用。保留原始活动时间、脚本独立 ID 与失败来源的快照时间。翻译优先使用本次工作台归档中的批次、补充 CSV、字形映射和术语，只有辅助文件缺少或不合法时才单独请求 Raw。工作台归档本身不可用时沿用仓库快照。
 - `npm run check` 在静态校验后运行 `npm test`。`web/package.json` 与 `worker/package.json` 仅声明 ES Modules，构建时不发布这些声明。网页图标直接来自 `src/assets/app-256.png`。保留 `dist/site/` 的 Git 跟踪，禁止提交 `.wrangler/` 状态、临时包和日志。
 
