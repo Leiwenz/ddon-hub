@@ -104,7 +104,7 @@ npm test             # 只运行 Node.js 回归测试，需要已有 dist/site
 
 ## 自动同步与部署
 
-* **GitHub Actions**：`.github/workflows/sync-servers.yml` 每 4 小时（`0 */4 * * *`）自动运行 `npm run update`（动态探测 Revival 活跃频道与未知平行大陆地图），也可在 GitHub Actions 页面手动触发。仅当数据有变化且全部校验通过时才会自动提交。
+* **GitHub Actions**：`.github/workflows/sync-servers.yml` 每天北京时间 08:30（`30 0 * * *`）自动运行 `npm run update`（动态探测 Revival 活跃频道与未知平行大陆地图），也可在 GitHub Actions 页面手动触发。仅当数据有变化且全部校验通过时才会自动提交。
 * **Cloudflare Workers Builds**：仓库根目录 `wrangler.jsonc` 指向 `./dist/site`、`worker/index.js` 以及 KV 绑定 `BUILDS`（`ddon-hub-builds`，用于配装短链、配装广场与访问统计）。静态资源优先，Worker 处理三服状态、公告、地图资源、`/api/legacy-boardquests`、`/api/build`、`/api/gallery`、`/api/metrics/ping` 与 `/api/admin/stats`。提交推送后由 Cloudflare 自动发布（Build command 留空，Deploy command 为 `npx wrangler deploy`）。
 * *站长管理*：在 Cloudflare Worker 后台 `Settings → Variables and Secrets` 配置 Secret `ADMIN_KEY` 后，即可通过隐藏路径 `#/admin` 查看仅站长可见的全站 PV/UV、实时在线人数及管理广场违规方案（勿写入代码仓库）。
 

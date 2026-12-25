@@ -15,7 +15,7 @@
 - `build/make-web.js` 重建 `dist/site/`，复制 `web/`，从源图生成两个 PNG 并输出十个 JSON。 `meta.json` 含字典、服务器元信息及 `phase2Counts`。三份 `server-*.json` 各自包含该服完整变体、物品来源、地图刷点和采集。共享包为 `map-meta.json`、`craft.json`、`skills.json`、`equipment.json`、`quests.json` 和 `builder.json`。
 - `build/web-check.js` 校验所有前端 ES Modules、Worker 的 10 条路由（含 `/api/build`、`/api/gallery`、`/api/metrics/ping`、`/api/admin/stats`）、10 个 JSON 与所有静态文件的 15 MiB 上限，以及三服隔离、配方、坐标和本机路径限制。图鉴校验包括 `meta.phase2Counts`、装备星级和至少 95% 大图标覆盖、11 职业图标、任务汉化、NPC、奖励池、本服数据及配装器分包完整性（`builder.json` 至少 900 枚武器纹章、280 枚防具纹章、350 条带 Cost 能力、11 职业自定义技能均 ≥ 6 条）。
 - `worker/index.js` 代理三服状态、公告（含 Revival `card.js` 与活动起止时间）、`/api/legacy-boardquests`、`/api/map-asset/*`、配装短链 `/api/build`、线上配装广场 `/api/gallery`（`?view=1` 计数查看数 `v`），以及静默访客上报 `POST /api/metrics/ping`（返回 204）与仅站长可见的统计接口 `GET /api/admin/stats`（强制 `X-Admin-Key === env.ADMIN_KEY`，前端隐藏路由 `#/admin` 不放公开入口）。
-- `.github/workflows/sync-servers.yml`：每 4 小时（`0 */4 * * *`）+ 手动触发自动运行 `npm run update`，同步脚本动态读取 Revival `js/v2.js` 的 `SPAWN_CHANNELS` 并自动坐标指纹探测未知平行大陆地图；仅在数据有变更且校验全过时自动提交推送。
+- `.github/workflows/sync-servers.yml`：每天北京时间 08:30（`30 0 * * *`）+ 手动触发自动运行 `npm run update`，同步脚本动态读取 Revival `js/v2.js` 的 `SPAWN_CHANNELS` 并自动坐标指纹探测未知平行大陆地图；仅在数据有变更且校验全过时自动提交推送。
 
 ## 三服真实数据源矩阵（已实测可用）
 1. **DDON Revival** (`https://live.ddon.org/datas/`):

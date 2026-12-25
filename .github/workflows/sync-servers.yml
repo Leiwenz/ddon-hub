@@ -2,8 +2,8 @@ name: Sync Three-Server Data
 
 on:
   schedule:
-    # 每 4 小时自动巡检三大私服最新数据与公告（仅在有变更且校验全过时提交部署）
-    - cron: '0 */4 * * *'
+    # 每天北京时间 08:30（UTC 00:30）自动巡检三大私服最新数据与公告（仅在有变更且校验全过时提交部署）
+    - cron: '30 0 * * *'
   workflow_dispatch:
 
 permissions:
