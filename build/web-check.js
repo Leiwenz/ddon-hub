@@ -471,7 +471,7 @@ function main() {
   for (const file of workers) checkSyntax(path.join(root, file))
   const scan = [
     'scripts/sync-data.mjs', 'scripts/lib/sources.mjs', 'scripts/lib/catalogues.mjs', 'scripts/lib/translations.mjs',
-    'build/make-web.js', 'build/web-check.js',
+    'build/make-web.js', 'build/web-check.js', 'build/fetch-news.js', 'src/news-parser.mjs',
     ...workers, ...modules.map((name) => `web/js/${name}`),
   ]
   const coordinateOutput = /(?:\b[xy][ \t]*[:：]|\bXY\b|坐标|\b(?:coords?|toPx|toLatLng)\b|\.xy\b)/iu

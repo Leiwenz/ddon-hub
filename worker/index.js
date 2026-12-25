@@ -17,10 +17,10 @@
  * 其余路径由静态资源 assets.directory 直接响应，不会进入此 Worker。
  */
 
+import { collectNews } from '../src/news-parser.mjs'
 import { failure } from './api.js'
 import { handleBuildCreate, handleBuildGet, handleGallery, handleGalleryItem } from './builds.js'
 import { handleAdminStats, handleMetricsPing } from './metrics.js'
-
 import { normalizeStatus, STATUS_URLS } from '../web/js/status.js'
 
 const LEGACY_BOARD_URL = 'https://legacyddon.com/rpc/light-quests'
@@ -28,11 +28,6 @@ const MAP_ASSET_RAW_BASE = 'https://raw.githubusercontent.com/edelarrow/ddo-map-
 const MAP_ASSET_ALLOW_RE =
   /^(?:images\/maps\/[a-zA-Z0-9_.-]+\.(?:png|webp|jpg)|images\/icons\/(?:large|small)\/ii\d{6}\.png|images\/icon-job_[a-z]+\.png|resources\/(?:enemyPositions\/\d+\.json|poi-icons\/[a-zA-Z0-9_.-]+\.png|[a-zA-Z0-9_.-]+\.json))$/
 const ASSET_TYPES = { png: 'image/png', webp: 'image/webp', jpg: 'image/jpeg', json: 'application/json; charset=utf-8' }
-
-const NEWS_SOURCES = [
-  { id: 'revival', label: 'DDON Revival', url: 'https://live.ddon.org/' },
-  { id: 'legacy', label: 'LegacyDDON', url: 'https://legacyddon.com/' },
-]
 
 const STATUS_CACHE_SECONDS = 20
 const NEWS_CACHE_SECONDS = 300
@@ -47,117 +42,6 @@ function jsonResponse(body, status, maxAge) {
       'cache-control': `public, max-age=${maxAge}`,
     },
   })
-}
-
-function textOf(html) {
-  return String(html ?? '')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#(\d+);/g, (_all, code) => String.fromCodePoint(Number.parseInt(code, 10)))
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function normalizeDate(label) {
-  const raw = textOf(label)
-  const iso = /(\d{4})[/-](\d{1,2})[/-](\d{1,2})/.exec(raw)
-  if (iso !== null) {
-    return `${iso[1]}-${String(iso[2]).padStart(2, '0')}-${String(iso[3]).padStart(2, '0')}`
-  }
-  const dmy = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(raw)
-  if (dmy !== null) {
-    return `${dmy[3]}-${String(dmy[2]).padStart(2, '0')}-${String(dmy[1]).padStart(2, '0')}`
-  }
-  const months = [
-    'january', 'february', 'march', 'april', 'may', 'june',
-    'july', 'august', 'september', 'october', 'november', 'december',
-  ]
-  const en = /([A-Z][a-z]+)\s+(\d{1,2}),\s*(\d{4})/.exec(raw)
-  if (en !== null) {
-    const month = months.indexOf(en[1].toLowerCase())
-    if (month >= 0) {
-      return `${en[3]}-${String(month + 1).padStart(2, '0')}-${String(en[2]).padStart(2, '0')}`
-    }
-  }
-  return ''
-}
-
-function parseNews(html, base, source) {
-  const byUrl = new Map()
-  const structured = new Set()
-  const add = (raw) => {
-    let url
-    try {
-      url = new URL(raw.href, base).toString()
-    } catch {
-      return
-    }
-    const previous = byUrl.get(url)
-    if (previous === undefined || previous.title.length < raw.title.length) {
-      byUrl.set(url, {
-        source: source.id,
-        sourceLabel: source.label,
-        date: raw.date,
-        title: raw.title,
-        summary: raw.summary,
-        url,
-      })
-    }
-  }
-
-  const card = /<a\b[^>]*class\s*=\s*["'][^"']*news-clipping[^"']*["'][^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
-  const cardHrefFirst = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*class\s*=\s*["'][^"']*news-clipping[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi
-  const scanCards = (pattern) => {
-    let match
-    while ((match = pattern.exec(html)) !== null) {
-      const href = match[1]
-      const body = match[2]
-      const time = /<time\b[^>]*datetime\s*=\s*["']([^"']+)["'][^>]*>/i.exec(body)
-      const headline = /<h3\b[^>]*class\s*=\s*["'][^"']*news-headline[^"']*["'][^>]*>([\s\S]*?)<\/h3>/i.exec(body)
-      const summary = /<p\b[^>]*class\s*=\s*["'][^"']*news-body[^"']*["'][^>]*>([\s\S]*?)<\/p>/i.exec(body)
-      const date = time !== null ? normalizeDate(time[1]) : normalizeDate(textOf(body))
-      const title = headline !== null ? textOf(headline[1]) : ''
-      try {
-        structured.add(new URL(href, base).toString())
-      } catch {
-        continue
-      }
-      if (date === '' || title === '') continue
-      add({ href, date, title, summary: summary === null ? '' : textOf(summary[1]) })
-    }
-  }
-  scanCards(card)
-  scanCards(cardHrefFirst)
-
-  const anchor = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
-  let match
-  while ((match = anchor.exec(html)) !== null) {
-    const href = match[1].trim()
-    if (href.startsWith('#')) continue
-    if (!/\/news\/|[?&]news=/i.test(href)) continue
-    let resolved
-    try {
-      resolved = new URL(href, base).toString()
-    } catch {
-      continue
-    }
-    if (structured.has(resolved)) continue
-    const raw = textOf(match[2])
-    const dateMatch = /(\d{4}[/-]\d{1,2}[/-]\d{1,2}|\d{1,2}\/\d{1,2}\/\d{4}|[A-Z][a-z]+\s+\d{1,2},\s*\d{4})/.exec(raw)
-    const date = normalizeDate(dateMatch === null ? '' : dateMatch[1])
-    if (date === '') continue
-    let title = raw.replace(textOf(dateMatch[1]), ' ').replace(/\s+/g, ' ').trim()
-    if (title === '' || title.length > 220) continue
-    const doubled = /^(.{8,}?)\s*\1$/.exec(title)
-    if (doubled !== null) title = doubled[1].trim()
-    add({ href, date, title, summary: doubled === null ? title : '' })
-  }
-
-  return [...byUrl.values()].sort((a, b) => String(b.date).localeCompare(String(a.date)))
 }
 
 async function handleStatus(server) {
@@ -175,171 +59,18 @@ async function handleStatus(server) {
   }
 }
 
-function extractBalancedJson(text, fromIndex) {
-  const start = text.indexOf('{', fromIndex)
-  if (start < 0) return null
-  let depth = 0
-  let inStr = null
-  let escaped = false
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i]
-    if (inStr) {
-      if (escaped) escaped = false
-      else if (ch === '\\') escaped = true
-      else if (ch === inStr) inStr = null
-    } else if (ch === '"' || ch === "'") {
-      inStr = ch
-    } else if (ch === '{') {
-      depth++
-    } else if (ch === '}') {
-      depth--
-      if (depth === 0) return text.slice(start, i + 1)
-    }
-  }
-  return null
-}
-
-function normNewsSlug(raw) {
-  return String(raw || '').toLowerCase().replace(/[^a-z0-9]/g, '')
-}
-
-async function fetchRevivalNews(html, base) {
-  const cardsBySlug = new Map()
-  const scanRe = /<a\b[^>]*class\s*=\s*["'][^"']*news-feature[^"']*["'][^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
-  const scanHrefFirstRe = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*class\s*=\s*["'][^"']*news-feature[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi
-  const collect = (re) => {
-    let m
-    while ((m = re.exec(html)) !== null) {
-      const href = m[1].trim()
-      const body = m[2]
-      const slug = normNewsSlug(href.replace(/^news-?/i, '').replace(/\.html$/i, ''))
-      if (!slug || cardsBySlug.has(slug)) continue
-      const h3 = /<h3\b[^>]*>([\s\S]*?)<\/h3>/i.exec(body)
-      const p = /<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(body)
-      const title = h3 ? textOf(h3[1]) : ''
-      const summary = p ? textOf(p[1]) : ''
-      if (title) cardsBySlug.set(slug, { href, title, summary, date: '' })
-    }
-  }
-  collect(scanHrefFirstRe)
-  collect(scanRe)
-
-  let releaseDate = ''
-  try {
-    const commonRes = await fetch(new URL('news/s31/common.js', base).toString(), {
-      headers: { 'user-agent': UA },
-      cf: { cacheTtl: NEWS_CACHE_SECONDS, cacheEverything: true },
-    })
-    if (commonRes.ok) {
-      const commonJs = await commonRes.text()
-      const dm = /RELEASE\s*=\s*new\s+Date\(['"]([^'"]+)['"]\)/.exec(commonJs)
-      if (dm) releaseDate = normalizeDate(dm[1])
-    }
-  } catch {
-    // optional fallback date
-  }
-
-  const cardScripts = [...new Set(html.match(/news\/[A-Za-z0-9_/-]+\/card\.js/g) || [])]
-  await Promise.all(cardScripts.map(async (scriptPath) => {
-    try {
-      const res = await fetch(new URL(scriptPath, base).toString(), {
-        headers: { 'user-agent': UA },
-        cf: { cacheTtl: NEWS_CACHE_SECONDS, cacheEverything: true },
-      })
-      if (!res.ok) return
-      const js = await res.text()
-      const slug = normNewsSlug(scriptPath.replace(/^news\//, '').replace(/\/card\.js$/, ''))
-      const cardIdx = js.indexOf('CARD:')
-      if (cardIdx < 0) return
-      const objText = extractBalancedJson(js, cardIdx)
-      if (!objText) return
-      const parsed = JSON.parse(objText)
-      const lang = parsed.zh || parsed.en
-      if (!lang?.title) return
-      const startMatch = /START\s*:\s*new\s+Date\(['"]([^'"]+)['"]\)/.exec(js)
-      const endMatch = /END\s*:\s*new\s+Date\(['"]([^'"]+)['"]\)/.exec(js)
-      const date = startMatch ? normalizeDate(startMatch[1]) : ''
-      const prev = cardsBySlug.get(slug)
-      const href = prev?.href || ''
-      cardsBySlug.set(slug, {
-        href,
-        tag: String(lang.tag || prev?.tag || '').trim(),
-        title: String(lang.title).trim(),
-        titleEn: String(parsed.en?.title || prev?.title || '').trim(),
-        summary: String(lang.text || prev?.summary || '').trim(),
-        date: date || prev?.date || '',
-        start: startMatch?.[1] || null,
-        end: endMatch?.[1] || null,
-      })
-    } catch {
-      // skip malformed card
-    }
-  }))
-
-  const out = []
-  for (const [slug, card] of cardsBySlug.entries()) {
-    if (!card.title) continue
-    let url = base
-    if (card.href) {
-      try { url = new URL(card.href, base).toString() } catch { url = base }
-    }
-    const date = card.date || ((slug === 's31' || slug === 's31patch') ? releaseDate : '') || ''
-    out.push({
-      source: 'revival',
-      sourceLabel: 'DDON Revival',
-      id: slug,
-      tag: card.tag || '',
-      date,
-      title: card.title,
-      titleEn: card.titleEn || '',
-      summary: card.summary,
-      start: card.start || (date ? `${date}T00:00:00Z` : null),
-      end: card.end || null,
-      url,
-    })
-  }
-  return out
-}
-
 async function handleNews() {
-  const results = await Promise.all(
-    NEWS_SOURCES.map(async (source) => {
-      try {
-        const res = await fetch(source.url, {
-          headers: { accept: 'text/html,application/xhtml+xml', 'user-agent': UA },
-          cf: { cacheTtl: NEWS_CACHE_SECONDS, cacheEverything: true },
-        })
-        if (!res.ok) return { entries: [], error: `${source.label}: HTTP ${res.status}` }
-        const html = await res.text()
-        const parsed = parseNews(html, source.url, source)
-        if (source.id === 'revival') {
-          const byUrl = new Map(parsed.map((e) => [e.url, e]))
-          const cards = await fetchRevivalNews(html, source.url)
-          for (const c of cards) {
-            if (!byUrl.has(c.url)) byUrl.set(c.url, c)
-          }
-          return { entries: [...byUrl.values()], error: null }
-        }
-        return { entries: parsed, error: null }
-      } catch (err) {
-        return { entries: [], error: `${source.label}: ${String(err?.message || err)}` }
-      }
-    }),
-  )
-
-  const entries = []
-  const errors = []
-  for (const row of results) {
-    for (const e of row.entries) entries.push(e)
-    if (row.error) errors.push(row.error)
-  }
-  entries.sort((a, b) => String(b.date).localeCompare(String(a.date)))
-
-  return jsonResponse(
-    { ok: true, fetchedAt: new Date().toISOString(), entries: entries.slice(0, 12), errors },
-    200,
-    NEWS_CACHE_SECONDS,
-  )
+  const result = await collectNews(async url => {
+    const res = await fetch(url, {
+      headers: { 'user-agent': UA },
+      cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': NEWS_CACHE_SECONDS, '300-599': -1 } },
+      signal: AbortSignal.timeout(8000),
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    return res.text()
+  })
+  if (!result.entries.length) return failure('news_unavailable', 502, result)
+  return jsonResponse({ ok: true, ...result }, 200, result.errors.length ? 30 : NEWS_CACHE_SECONDS)
 }
 
 async function handleLegacyBoard(request) {

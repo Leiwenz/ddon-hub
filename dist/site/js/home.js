@@ -1,3 +1,4 @@
+import { withNewsFallback } from "./news-feed.js";
 import { normalizeStatus, STATUS_URLS } from "./status.js";
 import { esc } from "./ui.js";
 
@@ -73,13 +74,13 @@ export function renderHome(root, meta, navigate) {
   const srvMeta = meta.servers || {};
   const links = meta.links || {};
 
-  const renderNewsHtml = (news) => {
+  const renderNewsHtml = (news, live = false) => {
     const entries = news?.entries || [];
     const header = `
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <span class="serverCardTitle" style="font-size:14px">官方公告</span>
         <span class="spacer"></span>
-        <span class="cardSub">${news?.fetchedAt ? `${new Date(news.fetchedAt).toLocaleString()} 更新` : ""}</span>
+        <span class="cardSub">${news?.fetchedAt ? `${live ? "读取于" : "快照于"} ${new Date(news.fetchedAt).toLocaleString()}` : ""}</span>
       </div>`;
     if (entries.length === 0) {
       return `${header}<div class="cardSub" style="margin-top:6px">暂未拉取到公告条目。</div>`;
@@ -90,7 +91,7 @@ export function renderHome(root, meta, navigate) {
         (e) => `
       <a class="newsItem" href="${esc(e.url)}" target="_blank" rel="noreferrer">
         <span class="newsDate">${esc(e.date || "")}</span>
-        <span class="newsSrc">${esc(e.sourceLabel || "")}</span>
+        <span class="newsSrc">${esc(e.sourceLabel || "")}${e.cachedAt ? `<small> · 快照 ${esc(new Date(e.cachedAt).toLocaleDateString())}</small>` : ""}</span>
         <span class="newsBody2"><b>${esc(e.title || "")}</b>
           ${e.summary && e.summary !== e.title ? `<span class="newsSum">${esc(e.summary)}</span>` : ""}
         </span>
@@ -100,7 +101,8 @@ export function renderHome(root, meta, navigate) {
     const risingTip = links.risingNews
       ? `<div class="chipRow"><span class="tag">Dogma Rising 公告托管于 Discord 实时频道</span><a class="chip" href="${esc(links.risingNews)}" target="_blank" rel="noreferrer">查看 Rising Live News ↗</a></div>`
       : "";
-    return `${header}<div class="newsList">${items}</div>${risingTip}`;
+    const warning = news?.errors?.length ? '<div class="cardSub">部分公告来源暂不可用，保留的旧公告已标注快照日期。</div>' : "";
+    return `${header}${warning}<div class="newsList">${items}</div>${risingTip}`;
   };
 
   root.innerHTML = `
@@ -220,7 +222,7 @@ export function renderHome(root, meta, navigate) {
       if (!root.isConnected) return;
       if (payload?.ok === true && Array.isArray(payload.entries) && payload.entries.length > 0) {
         const box = root.querySelector("#homeNews");
-        if (box) box.innerHTML = renderNewsHtml(payload);
+        if (box) box.innerHTML = renderNewsHtml(withNewsFallback(payload, meta.news), true);
       }
     })
     .catch(() => {});

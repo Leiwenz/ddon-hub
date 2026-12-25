@@ -1,3 +1,4 @@
+import { REVIVAL_HOME, parseRevivalCard, revivalPage } from "../../src/news-parser.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -217,70 +218,14 @@ export async function fetchTranslations(fetchOpts) {
   };
 }
 
-function extractBalancedJsonObject(text, fromIndex) {
-  const start = text.indexOf("{", fromIndex);
-  if (start < 0) return null;
-  let depth = 0;
-  let inStr = false;
-  let escaped = false;
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i];
-    if (inStr) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === inStr) inStr = false;
-    } else if (ch === "\"" || ch === "'") {
-      inStr = ch;
-    } else if (ch === "{") {
-      depth++;
-    } else if (ch === "}") {
-      depth--;
-      if (depth === 0) return text.slice(start, i + 1);
-    }
-  }
-  return null;
-}
-
 export async function fetchRevivalEvents(fetchOpts) {
-  const origin = "https://live.ddon.org/";
-  const html = await fetchText(origin, fetchOpts("revival-home.html", { optional: true, timeoutMs: 20000, retries: 2 }));
+  const html = await fetchText(REVIVAL_HOME, fetchOpts("revival-home.html", { optional: true, timeoutMs: 20000, retries: 2 }));
   if (!html) return [];
-  const hrefs = [...new Set([...html.matchAll(/href="(news[^"]*\.html)"/gi)].map((m) => m[1]))];
-  const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-  const hrefByKey = new Map(hrefs.map((href) => [norm(href.replace(/^news-?/i, "").replace(/\.html$/i, "")), href]));
-  const cardScripts = [...new Set(html.match(/news\/[A-Za-z0-9_/-]+\/card\.js/g) || [])];
-  const cards = await mapConcurrent(cardScripts, 4, async (scriptPath) => {
-    const slug = scriptPath.replace(/^news\//, "").replace(/\/card\.js$/, "");
-    const raw = await fetchText(
-      `${origin}${scriptPath}`,
-      fetchOpts(`revival-card-${slug.replace(/\//g, "-")}.js`, { optional: true, timeoutMs: 15000, retries: 1 })
-    );
-    if (!raw) return null;
-    const cardIdx = raw.indexOf("CARD:");
-    if (cardIdx < 0) return null;
-    const objText = extractBalancedJsonObject(raw, cardIdx);
-    if (!objText) return null;
-    let parsed;
-    try {
-      parsed = JSON.parse(objText);
-    } catch {
-      return null;
-    }
-    const lang = parsed.zh || parsed.en;
-    if (!lang?.title) return null;
-    const start = raw.match(/START:\s*new Date\(['"]([^'"]+)['"]\)/)?.[1] || null;
-    const end = raw.match(/END:\s*new Date\(['"]([^'"]+)['"]\)/)?.[1] || null;
-    const matchedHref = hrefByKey.get(norm(slug));
-    return {
-      id: slug,
-      tag: String(lang.tag || "").trim(),
-      title: String(lang.title || "").trim(),
-      titleEn: String(parsed.en?.title || "").trim(),
-      summary: String(lang.text || "").trim(),
-      start,
-      end,
-      url: matchedHref ? `${origin}${matchedHref}` : origin,
-    };
+  const { scripts } = revivalPage(html);
+  const cards = await mapConcurrent(scripts, 4, async (item) => {
+    const file = "revival-card-" + item.id.replaceAll("/", "-") + ".js";
+    const raw = await fetchText(item.script, fetchOpts(file, { optional: true, timeoutMs: 15000, retries: 1 }));
+    return parseRevivalCard(raw, item);
   });
   return cards.filter(Boolean);
 }
