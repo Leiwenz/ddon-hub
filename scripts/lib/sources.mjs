@@ -111,6 +111,12 @@ export function parseCsvObjects(text) {
   return out;
 }
 
+function githubContentsUrl(url) {
+  const raw = /^https:\/\/raw\.githubusercontent\.com\/([\w.-]+\/[\w.-]+)\/(?:refs\/heads\/)?(main|master|develop)\/([^?#]+)$/.exec(url);
+  if (!raw) return null;
+  return `https://api.github.com/repos/${raw[1]}/contents/${raw[3]}?ref=${raw[2]}`;
+}
+
 async function fetchSource(
   url,
   { cacheDir = null, cacheKey = null, retries = 3, timeoutMs = 60000, optional = false, headers = {} } = {},
@@ -119,31 +125,51 @@ async function fetchSource(
   const cachePath =
     cacheDir && cacheKey ? path.join(cacheDir, cacheKey.replace(/[^a-zA-Z0-9._-]/g, "_")) : null;
   if (cachePath && fs.existsSync(cachePath) && fs.statSync(cachePath).size > 16) {
-    return decode(fs.readFileSync(cachePath));
+    try {
+      return decode(fs.readFileSync(cachePath));
+    } catch {
+      console.warn(`[warn] invalid debug cache for ${cacheKey}, fetching again`);
+    }
   }
 
-  let lastErr = null;
+  async function download(target, requestHeaders) {
+    const res = await fetch(target, {
+      headers: { "user-agent": UA, ...requestHeaders },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw Object.assign(new Error(`HTTP ${res.status} for ${target}`), { status: res.status });
+    }
+    const bytes = Buffer.from(await res.arrayBuffer());
+    const result = decode(bytes);
+    if (cachePath) {
+      fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+      fs.writeFileSync(cachePath, bytes);
+    }
+    return result;
+  }
+
+  let lastErr;
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
-      const res = await fetch(url, {
-        headers: { "user-agent": UA, accept: "*/*", ...headers },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status} for ${url}`);
-      }
-      const bytes = Buffer.from(await res.arrayBuffer());
-      const result = decode(bytes);
-      if (cachePath) {
-        fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-        fs.writeFileSync(cachePath, bytes);
-      }
-      return result;
+      return await download(url, { accept: "*/*", ...headers });
     } catch (err) {
       lastErr = err;
-      if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 1000 * attempt));
-      }
+      if (attempt < retries) await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
+    }
+  }
+
+  // Raw occasionally returns 5xx for an otherwise available file. Keep the
+  // repository, branch and encoded path unchanged and reuse the same decoder.
+  const contentsUrl = githubContentsUrl(url);
+  if (contentsUrl && (lastErr?.status >= 500 || lastErr?.name === "TimeoutError" || lastErr?.cause?.code)) {
+    try {
+      const result = await download(contentsUrl, { accept: "application/vnd.github.raw+json" });
+      console.log(`  ✓ GitHub Contents fallback for ${cacheKey || url}`);
+      return result;
+    } catch (err) {
+      lastErr = new Error(`${lastErr.message}; Contents API: ${err.message}`, { cause: err });
     }
   }
   if (optional) {
@@ -175,6 +201,69 @@ export async function fetchMapAssetTree(fetchOpts) {
     throw new Error("Incomplete map asset file list");
   }
   return { source, tree: listing.paths.map((path) => ({ path })) };
+}
+
+const RISING_ARCHIVE = "https://codeload.github.com/edelarrow/map-spawns/tar.gz/refs/heads/main";
+const RISING_CHANNELS = [
+  ["normal", "Normal Channels", "normal"],
+  ["channel4", "Channel 4", "ch4"],
+];
+const RISING_FILES = {
+  spawn: "EnemySpawn.json",
+  gather: "GatheringItem.csv",
+  shops: "Shop.json",
+  spec: "SpecialShops.json",
+};
+
+function decodeRisingFile(kind, bytes) {
+  const text = textEntry(bytes);
+  if (kind === "gather") {
+    if (!/^#?StageId,LayerNo,GroupId,/.test(text)) throw new Error("Invalid Rising gathering header");
+    return text;
+  }
+  const data = JSON.parse(text);
+  const rows = kind === "spawn" ? data?.enemies : kind === "spec" ? data?.shops : data;
+  if (!Array.isArray(rows) || !rows.length || (kind === "spawn" && !Array.isArray(data.dropsTables))) {
+    throw new Error("Incomplete Rising file: " + RISING_FILES[kind]);
+  }
+  return data;
+}
+
+function readRisingArchive(bytes) {
+  const files = new Map();
+  for (const [path, entry] of readTar(bytes)) {
+    files.set(path.slice(path.indexOf("/") + 1), entry);
+  }
+  const channels = {};
+  for (const [key, folder] of RISING_CHANNELS) {
+    channels[key] = {};
+    for (const [kind, file] of Object.entries(RISING_FILES)) {
+      const path = folder + "/" + file;
+      const entry = files.get(path);
+      if (!entry?.length) throw new Error("Missing Rising file: " + path);
+      channels[key][kind] = decodeRisingFile(kind, entry);
+    }
+  }
+  return channels;
+}
+
+export async function fetchRisingChannels(fetchOpts) {
+  // Fetch both variants at one revision. If the archive fails, use the
+  // existing per-file URLs for all eight files, never a mix of both sources.
+  const archive = await fetchSource(RISING_ARCHIVE,
+    fetchOpts("rising-channels.tar.gz", { optional: true, retries: 2 }), readRisingArchive);
+  if (archive) return archive;
+  const result = {};
+  for (const [key, folder, suffix] of RISING_CHANNELS) {
+    const entries = await Promise.all(Object.entries(RISING_FILES).map(async ([kind, file]) => {
+      const raw = RISING_BASE + encodeURIComponent(folder) + "/" + file;
+      const extension = kind === "gather" ? "csv" : "json";
+      const opts = fetchOpts(`rising-${kind}-${suffix}.${extension}`);
+      return [kind, await fetchSource(raw, opts, bytes => decodeRisingFile(kind, bytes))];
+    }));
+    result[key] = Object.fromEntries(entries);
+  }
+  return result;
 }
 
 function textEntry(bytes) {

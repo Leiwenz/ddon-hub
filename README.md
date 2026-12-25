@@ -98,6 +98,7 @@ npm test             # 只运行 Node.js 回归测试，需要已有 dist/site
 - 三服实时人数共用校验逻辑。人数缺失、合计异常或频道重复时显示读取失败，真实的 0 人仍正常展示。公告区区分实时请求和构建快照，单一来源失败时保留该来源的旧条目并标注日期。
 - 资料页和配装器共用 `web/js/recipes.js` 的合成、强化与材料反查索引。配装计算、分享链接、本地存档分别由 `builder-model.js`、`builder-codec.js` 和 `builder-storage.js` 处理。
 - 浏览量与配装内容写入独立的 KV 键，延迟到达的计数不会覆盖作者的更新或恢复下架内容。广场按更新时间取最近 500 套再供前端筛选。受 [Workers KV 最终一致性](https://developers.cloudflare.com/kv/concepts/how-kv-works/) 影响，访问统计与浏览量取近似值，跨地区更新可能有延迟。
+- Rising 的两个频道优先从同一份 `map-spawns` 归档读取，校验失败时整体切回逐文件同步。GitHub Raw 多次暂时不可用时，脚本会尝试用 [GitHub Contents API](https://docs.github.com/en/rest/repos/contents#get-repository-content) 获取同一分支和路径的原始文件。
 - 工作台的词表、批次、术语和字形映射优先从同一份最新归档读取。缺失的辅助文件可单独获取。完整词库暂不可用时会打印警告，并保留本地翻译快照。
 
 ## 自动同步与部署

@@ -33,6 +33,7 @@ import {
   fetchMapAssetTree,
   fetchReferenceArchive,
   fetchRevivalEvents,
+  fetchRisingChannels,
   fetchText,
   fetchTranslations,
   findContainingField,
@@ -1197,15 +1198,7 @@ async function main() {
     ["revWikiJs", () => fetchText("https://live.ddon.org/js/v2.js", fetchOpts("revival-v2.js", { optional: true }))],
     ["revSpecShops", () => fetchJson(`${REVIVAL_BASE}SpecialShops.json`, fetchOpts("revival-specshops.json"))],
 
-    // Rising spawns & sources (FIXED URL: no duplicate Normal%20Channels/)
-    ["risSpawnNormal", () => fetchJson(`${RISING_BASE}Normal%20Channels/EnemySpawn.json`, fetchOpts("rising-spawn-normal.json"))],
-    ["risGatherNormal", () => fetchText(`${RISING_BASE}Normal%20Channels/GatheringItem.csv`, fetchOpts("rising-gather-normal.csv"))],
-    ["risShopsNormal", () => fetchJson(`${RISING_BASE}Normal%20Channels/Shop.json`, fetchOpts("rising-shops-normal.json"))],
-    ["risSpecNormal", () => fetchJson(`${RISING_BASE}Normal%20Channels/SpecialShops.json`, fetchOpts("rising-spec-normal.json"))],
-    ["risSpawnCh4", () => fetchJson(`${RISING_BASE}Channel%204/EnemySpawn.json`, fetchOpts("rising-spawn-ch4.json"))],
-    ["risGatherCh4", () => fetchText(`${RISING_BASE}Channel%204/GatheringItem.csv`, fetchOpts("rising-gather-ch4.csv"))],
-    ["risShopsCh4", () => fetchJson(`${RISING_BASE}Channel%204/Shop.json`, fetchOpts("rising-shops-ch4.json"))],
-    ["risSpecCh4", () => fetchJson(`${RISING_BASE}Channel%204/SpecialShops.json`, fetchOpts("rising-spec-ch4.json"))],
+    ["rising", () => fetchRisingChannels(fetchOpts)],
 
     // Legacy live APIs (real legacyddon.com endpoints!)
     ["legSpawn", () => fetchJson(`${LEGACY_BASE}enemyspawn`, fetchOpts("legacy-spawn.json"))],
@@ -1341,13 +1334,13 @@ async function main() {
       slug: "normal",
       label: "普通频道",
       source: `${RISING_BASE}Normal%20Channels/EnemySpawn.json`,
-      ...parseSpawn(data.risSpawnNormal, ensureMonster, ensureStage, ensureItem),
+      ...parseSpawn(data.rising.normal.spawn, ensureMonster, ensureStage, ensureItem),
     },
     channel4: {
       slug: "channel4",
       label: "Channel 4",
       source: `${RISING_BASE}Channel%204/EnemySpawn.json`,
-      ...parseSpawn(data.risSpawnCh4, ensureMonster, ensureStage, ensureItem),
+      ...parseSpawn(data.rising.channel4.spawn, ensureMonster, ensureStage, ensureItem),
     },
   };
 
@@ -1441,8 +1434,8 @@ async function main() {
     const rec = revFetched.get(ch.slug);
     revGatherParsed.set(ch.slug, rec.gatherCsv ? parseGatherCsv(rec.gatherCsv) : { sources: new Map(), gather: {} });
   }
-  const risGatherNormal = parseGatherCsv(data.risGatherNormal);
-  const risGatherCh4 = parseGatherCsv(data.risGatherCh4);
+  const risGatherNormal = parseGatherCsv(data.rising.normal.gather);
+  const risGatherCh4 = parseGatherCsv(data.rising.channel4.gather);
   const legGather = parseLegacyGatherJson(data.legGather);
 
   // Build per-server item sources (drop, gather, shop, exchange)
@@ -1491,12 +1484,12 @@ async function main() {
       ["channel4", risGatherCh4.sources],
     ]),
     mergeVariantMaps([
-      ["normal", parseShopsJson(data.risShopsNormal, shopOwner)],
-      ["channel4", parseShopsJson(data.risShopsCh4, shopOwner)],
+      ["normal", parseShopsJson(data.rising.normal.shops, shopOwner)],
+      ["channel4", parseShopsJson(data.rising.channel4.shops, shopOwner)],
     ]),
     mergeVariantMaps([
-      ["normal", parseSpecialShopsJson(data.risSpecNormal)],
-      ["channel4", parseSpecialShopsJson(data.risSpecCh4)],
+      ["normal", parseSpecialShopsJson(data.rising.normal.spec)],
+      ["channel4", parseSpecialShopsJson(data.rising.channel4.spec)],
     ]),
   ]);
 
@@ -1655,8 +1648,8 @@ async function main() {
       },
       rising: {
         variants: {
-          normal: packMapSpawns(data.risSpawnNormal, risVariants.normal.spots),
-          channel4: packMapSpawns(data.risSpawnCh4, risVariants.channel4.spots),
+          normal: packMapSpawns(data.rising.normal.spawn, risVariants.normal.spots),
+          channel4: packMapSpawns(data.rising.channel4.spawn, risVariants.channel4.spots),
         },
         gather: { normal: risGatherNormal.gather, channel4: risGatherCh4.gather },
       },

@@ -23,6 +23,7 @@
    - 独立表：`GatheringItem{,BR,Custom}.csv`（表头带 `#` 需剥离）、`Shop{,BR,Custom}.json`、`SpecialShops.json`、`shops_function.json`、`CraftingRecipes.json`、`CraftingRecipesGradeUp.json`
    - 实时状态：`https://api.ddon.org/api/channel-status`（CORS 限制，走 Worker `/api/revival`）
 2. **DDO Rising** (`https://raw.githubusercontent.com/edelarrow/map-spawns/refs/heads/main/`):
+   - 每次同步优先取 `edelarrow/map-spawns` 的 `main` 归档并校验两个频道共八个文件。若归档不完整，整组回退到逐文件 Raw。路径按频道隔离。公开 GitHub Raw 源多次出现 5xx、超时或网络故障后，`fetchSource` 可用同仓同分支同路径的 GitHub Contents 接口再取一次。必需文件最终失败仍中止同步。
    - 2 个频道变体：`Normal%20Channels/` 与 `Channel%204/`，**各自均有独立的** `EnemySpawn.json`、`GatheringItem.csv`、`Shop.json`、`SpecialShops.json`
    - 实时状态：`https://dogmarising.netlify.app/.netlify/functions/status`（走 Worker `/api/rising`）
    - 公告：`discord-live-news` 是第三方 WidgetBot 嵌入，无静态 HTML 流，公告栏提供直达卡片
