@@ -9,9 +9,9 @@ DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online（Dragon's Dogma Online�
 
 | 服务器 | 怪物生成与掉落 | 采集 / 商店 / 特殊兑换 | 合成与强化 | 实时状态与公告 |
 |---|---|---|---|---|
-| **DDON Revival** | `live.ddon.org/datas/EnemySpawn{,BR,Custom}.json`（3 玩法变体 + 专属「虛空雷斯塔尼亞」`#4697`） | `live.ddon.org/datas/`（含 `BR` / `Custom` 分频道采集与商店） | 原生合成（2,759 条）+ 强化 | Worker `/api/revival`、`/api/news` |
+| **DDON Revival** | `live.ddon.org/datas/EnemySpawn{,BR,Custom}.json`（3 玩法变体 + 专属「虛空雷斯塔尼亞」`#4697`） | `live.ddon.org/datas/`（含 `BR` / `Custom` 分频道采集与商店） | 原生合成（2,809 条）+ 强化 | Worker `/api/revival`、`/api/news` |
 | **DDO Rising** | `edelarrow/map-spawns`（`Normal Channels` & `Channel 4`） | 两个频道各自的 `GatheringItem.csv` / `Shop.json` / `SpecialShops.json` | 合成/强化（标注 Revival 参考） | Worker `/api/rising` + Discord Live News 入口 |
-| **LegacyDDON** | `legacyddon.com/api/{enemyspawn,quest-spawns,caution-spawns}`（普通 / 任务怪 / 警戒怪） | `legacyddon.com/api/{gathering,shops,specialshops}` | **原生合成（2,371 条）** + 强化（Revival 参考） | Worker `/api/legacy`、`/api/news` |
+| **LegacyDDON** | `legacyddon.com/api/{enemyspawn,quest-spawns,caution-spawns}`（普通 / 任务怪 / 警戒怪） | `legacyddon.com/api/{gathering,shops,specialshops}` | **原生合成（2,386 条）** + 强化（Revival 参考） | Worker `/api/legacy`、`/api/news` |
 
 * **合成与强化分类**：28 个武器 / 防具 / 消耗品 / 加工素材 / 家具等中文分类名。
 * **地图坐标**：覆盖 237 个地点、238 个拼接地下城（`pd_pieces` 分段投影），整合 `edelarrow/ddo-map-viewer-normal-channels` 地图入口/地标/采集点、Legacy 任务/警戒怪坐标与游戏实测核对点。
@@ -39,9 +39,9 @@ DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online（Dragon's Dogma Online�
   * 未绑定 KV 或离线时无缝降级为紧凑 v2 + `deflate-raw` 压缩链接 `?b=z....`（体积缩减约 65%），并 100% 向后兼容既有 `?b=eyJ...` 长链接与 `localStorage` 本地多方案（支持改名）。
 * **🌐 线上配装广场、查看数与原作者防篡改**：
   * 无需注册登录，点击「☁️ 发布到广场」即可将配装发布至对应服务器广场，系统自动返回专属 32 位 **作者管理密钥（`editToken`）**；
-  * 每套配装支持 **查看次数统计（`👁️`）与「浏览最多」排序**（单会话去重防刷）；
+  * 每套配装支持 **查看次数统计（`👁️`）与「浏览最多」排序**（当前浏览器会话去重）；
   * 云端 KV 仅保存密钥的 `SHA-256` 哈希（恒定时间校验），**其他玩家只能只读查看或另存为自己的新方案，绝无法修改或删除他人发布的方案**；
-  * 原作者在本机自动拥有「同步更新 / 下架」权限，换设备或清缓存后可通过「我是作者（认领）」输入密钥恢复管理权限；支持按职业、平均 IR、浏览量、关键词筛选及「仅看我的发布」。
+  * 请单独备份作者密钥。换设备或清缓存后可通过「我是作者（认领）」输入密钥，通过服务端校验后恢复管理权限；支持按职业、平均 IR、浏览量、关键词筛选及「仅看我的发布」。
 
 ## 武器、防具与任务图鉴
 
@@ -79,17 +79,26 @@ npm run update       # 拉取三服最新数据 + 公告 -> 构建 dist/site -> 
 npm run sync:data    # 将三服数据、装备、任务与配装数据写入 src/servers/
 npm run sync:news    # 抓取官方公告快照到 src/news.js
 npm run build        # 重建 dist/site/ 的页面、静态资源和十个 JSON 分包
-npm run check        # 静态资源、模块语法、Worker 路由和数据契约校验
+npm run check        # 静态资源、模块语法、Worker 路由、数据契约与离线回归测试
+npm test             # 只运行 Node.js 回归测试，需要已有 dist/site
 ```
 
 同步默认直连上游。可用 `node scripts/sync-data.mjs --cache-dir <目录>` 在本地调试时复用下载的原始数据。
 
 ## 架构与数据校验
 
-- `web/` 提供首页、服务器总览、互动地图、图鉴和配装器。13 个原生 ES Modules 处理哈希路由与按需加载，服务器顺序为 DDON Revival → DDO Rising → LegacyDDON。
+- `web/` 提供首页、服务器总览、互动地图、图鉴和配装器。原生 ES Modules 处理哈希路由与按需加载，服务器顺序为 DDON Revival → DDO Rising → LegacyDDON。
 - `build/make-web.js` 复制静态资源并输出十个 JSON：`meta.json`、`server-revival.json`、`server-rising.json`、`server-legacy.json`、`map-meta.json`、`craft.json`、`skills.json`、`equipment.json`、`quests.json`、`builder.json`。
-- `build/web-check.js` 检查 13 个前端模块、10 条 Worker 路由（含 `/api/build`、`/api/gallery`、`/api/metrics/ping` 与 `/api/admin/stats`）、三服数据隔离、四处入口坐标基准及十个 JSON 分包。校验五类词库、术语及简繁搜索、装备大图标至少 95% 覆盖、11 职业图标、任务汉化、配装器纹章/能力/技能完整性和 Legacy 地图关联。每个静态文件须小于 15 MiB，任务分包须小于 3.5 MiB。
+- `build/web-check.js` 检查所有前端模块、10 条 Worker 路由（含 `/api/build`、`/api/gallery`、`/api/metrics/ping` 与 `/api/admin/stats`）、三服数据隔离、四处入口坐标基准及十个 JSON 分包。校验五类词库、术语及简繁搜索、装备大图标至少 95% 覆盖、11 职业图标、任务汉化、配装器纹章/能力/技能完整性和 Legacy 地图关联。每个静态文件须小于 15 MiB，任务分包须小于 3.5 MiB。
 - `src/servers/map-meta.json` 保存地图分区、舞台映射、入口及采集点坐标。`src/servers/map-spawns.json` 保存每服的 `variants[vk].spawns` 和 `gather`。地图底图、装备与职业图标和刷点坐标从 `/api/map-asset/*` 读取并在边缘缓存 24 小时，客户端可回退到 GitHub Raw。
+
+### 维护与排故
+
+- 首页的三服摘要、链接和公告快照直接写入 `index.html`。进入资料页才下载完整词典，打开地图才加载 Leaflet。地图侧栏支持分批展开，点击点位箭头只更新对应卡片。
+- 三服实时人数共用校验逻辑。人数缺失、合计异常或频道重复时显示读取失败，真实的 0 人仍正常展示。公告区区分实时请求和构建快照，单一来源失败时保留该来源的旧条目并标注日期。
+- 资料页和配装器共用 `web/js/recipes.js` 的合成、强化与材料反查索引。配装计算、分享链接、本地存档分别由 `builder-model.js`、`builder-codec.js` 和 `builder-storage.js` 处理。
+- 浏览量与配装内容写入独立的 KV 键，延迟到达的计数不会覆盖作者的更新或恢复下架内容。广场按更新时间取最近 500 套再供前端筛选。受 [Workers KV 最终一致性](https://developers.cloudflare.com/kv/concepts/how-kv-works/) 影响，访问统计与浏览量取近似值，跨地区更新可能有延迟。
+- 工作台的词表、批次、术语和字形映射优先从同一份最新归档读取。缺失的辅助文件可单独获取。完整词库暂不可用时会打印警告，并保留本地翻译快照。
 
 ## 自动同步与部署
 

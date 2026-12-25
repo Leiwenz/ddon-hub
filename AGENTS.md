@@ -1,19 +1,19 @@
 # ddon-hub 项目共享记忆（Antigravity ↔ Codex）
 
-> 最后同步：2026-12-20
+> 最后同步：2026-12-25
 
 ## 项目定位与当前形态
-- **仓库**：`CHENKEHAN001/ddon-hub`（本地 `E:\gemini\ddon-hub`）
+- **仓库**：`Leiwenz/ddon-hub`（本地 `E:\gemini\ddon-hub`）
 - **正式线上主域名**：`https://ddon-hub.com`（备用地址 `https://ddon-hub.3605369480.workers.dev`）
 - **交付形态**：**仅保留 Cloudflare Workers 网页版**（用户已明确决定删除电脑版 exe、手机离线单文件 HTML 及旧 DSH 插件耦合，切勿重新引入 `esbuild` / `postject` / `rcedit` 或多端分叉页面）。
-- **v3.0 Phase 2.5**：首页、服务器总览和各模块由 `web/js/` 的 13 个原生 ES Modules 处理（新增 `builder-view.js` 角色配装器）。入口为 `web/index.html`，共享样式位于 `web/styles.css`，沿用深炭黑暗色系；`app.js` 在非地图页底部统一渲染含 GitHub 出处（`https://github.com/Leiwenz/ddon-hub`）与一键复制玩家交流 QQ 群 `671957073` 的全局页脚（首页顶栏与页脚同步展示）。路由按需加载分包并复用会话缓存。
+- **v3.0 Phase 2.5**：首页、服务器总览和各模块由 `web/js/` 的原生 ES Modules 处理。入口为 `web/index.html`，共享样式位于 `web/styles.css`，沿用深炭黑暗色系；`app.js` 在非地图页底部统一渲染含 GitHub 出处（`https://github.com/Leiwenz/ddon-hub`）与一键复制玩家交流 QQ 群 `671957073` 的全局页脚（首页顶栏与页脚同步展示）。路由按需加载分包并复用会话缓存。
 - **零外部依赖**：纯 Node.js 20+ 运行，无第三方 npm 依赖。
 
 ## 关键目录与入口
 - `scripts/sync-data.mjs` + `scripts/lib/sources.mjs`：自包含三服实时数据同步管线（默认每次直连拉最新，绝不使用永久 `%TEMP%` 缓存；支持 `--cache-dir` 仅限本地调试）。
-- `data/zh-dict.json` 保存从 GitHub 实时重建的 `enemy`、`spot`、`stage`、`item`、`npc`、`skill`（含 `custom_skill_name_*` / `normal_skill_name_*` / `ability_name` 共 843 条）和术语快照。`data/zh-quests.json` 保存任务、布告栏标题及额外装备和 NPC 译文。两份快照均随每日同步更新，可供翻译上游超时后继续构建。
-- `build/make-web.js` 重建 `dist/site/`，复制 `web/`，解码两个 PNG 并输出十个 JSON。 `meta.json` 含字典、服务器元信息及 `phase2Counts`。三份 `server-*.json` 各自包含该服完整变体、物品来源、地图刷点和采集。共享包为 `map-meta.json`、`craft.json`、`skills.json`、`equipment.json`、`quests.json` 和 `builder.json`。
-- `build/web-check.js` 校验 13 个 ES Modules、Worker 的 10 条路由（含 `/api/build`、`/api/gallery`、`/api/metrics/ping`、`/api/admin/stats`）、10 个 JSON 与所有静态文件的 15 MiB 上限，以及三服隔离、配方、坐标和本机路径限制。图鉴校验包括 `meta.phase2Counts`、装备星级和至少 95% 大图标覆盖、11 职业图标、任务汉化、NPC、奖励池、本服数据及配装器分包完整性（`builder.json` 至少 900 枚武器纹章、280 枚防具纹章、350 条带 Cost 能力、11 职业自定义技能均 ≥ 6 条）。
+- `data/zh-dict.json` 保存从 GitHub 实时重建的 `enemy`、`spot`、`stage`、`item`、`npc`、`skill`（含 `custom_skill_name_*` / `normal_skill_name_*` / `ability_name` 共 843 条）和术语快照。`data/zh-quests.json` 保存任务、布告栏标题及额外装备和 NPC 译文。两份快照均随成功的在线词典同步更新，可供翻译上游超时后继续构建。
+- `build/make-web.js` 重建 `dist/site/`，复制 `web/`，从源图生成两个 PNG 并输出十个 JSON。 `meta.json` 含字典、服务器元信息及 `phase2Counts`。三份 `server-*.json` 各自包含该服完整变体、物品来源、地图刷点和采集。共享包为 `map-meta.json`、`craft.json`、`skills.json`、`equipment.json`、`quests.json` 和 `builder.json`。
+- `build/web-check.js` 校验所有前端 ES Modules、Worker 的 10 条路由（含 `/api/build`、`/api/gallery`、`/api/metrics/ping`、`/api/admin/stats`）、10 个 JSON 与所有静态文件的 15 MiB 上限，以及三服隔离、配方、坐标和本机路径限制。图鉴校验包括 `meta.phase2Counts`、装备星级和至少 95% 大图标覆盖、11 职业图标、任务汉化、NPC、奖励池、本服数据及配装器分包完整性（`builder.json` 至少 900 枚武器纹章、280 枚防具纹章、350 条带 Cost 能力、11 职业自定义技能均 ≥ 6 条）。
 - `worker/index.js` 代理三服状态、公告（含 Revival `card.js` 与活动起止时间）、`/api/legacy-boardquests`、`/api/map-asset/*`、配装短链 `/api/build`、线上配装广场 `/api/gallery`（`?view=1` 计数查看数 `v`），以及静默访客上报 `POST /api/metrics/ping`（返回 204）与仅站长可见的统计接口 `GET /api/admin/stats`（强制 `X-Admin-Key === env.ADMIN_KEY`，前端隐藏路由 `#/admin` 不放公开入口）。
 - `.github/workflows/sync-servers.yml`：每 4 小时（`0 */4 * * *`）+ 手动触发自动运行 `npm run update`，同步脚本动态读取 Revival `js/v2.js` 的 `SPAWN_CHANNELS` 并自动坐标指纹探测未知平行大陆地图；仅在数据有变更且校验全过时自动提交推送。
 
@@ -27,11 +27,11 @@
    - 实时状态：`https://dogmarising.netlify.app/.netlify/functions/status`（走 Worker `/api/rising`）
    - 公告：`discord-live-news` 是第三方 WidgetBot 嵌入，无静态 HTML 流，公告栏提供直达卡片
 3. **LegacyDDON** (`https://legacyddon.com/api/`):
-   - 3 个玩法变体：`enemyspawn`（普通）、`quest-spawns`（任务怪，4,867 条，自带 `enemyDrops` 与坐标）、`caution-spawns`（警戒怪，602 条，自带 `drops` 与坐标）
-   - 独立表：`gathering`（JSON `byStage`）、`shops`、`specialshops`、`recipes?ids=...`（每批 100 ID 批量拉取 **2,371 条 Legacy 原生合成配方** `legacyCraft`）
+   - 3 个玩法变体：`enemyspawn`（普通）、`quest-spawns`（任务怪，4,873 条，自带 `enemyDrops` 与坐标）、`caution-spawns`（警戒怪，602 条，自带 `drops` 与坐标）
+   - 独立表：`gathering`（JSON `byStage`）、`shops`、`specialshops`、`recipes?ids=...`（每批 100 ID 批量拉取 **2,386 条 Legacy 原生合成配方** `legacyCraft`）
    - 实时状态：`https://legacyddon.com/rpc/status`（**仅支持 GET，发 HEAD 会 404**，走 Worker `/api/legacy`）
 4. **合成与强化**：
-   - `craft.json` 同时包含 Revival `craft`（2,759 条）、Legacy `legacyCraft`（2,371 条）、`gradeup`（11,060 步）及 28 个中文分类名 `categoryNames`。
+   - `craft.json` 同时包含 Revival `craft`（2,809 条）、Legacy `legacyCraft`（2,386 条）、`gradeup`（11,093 步）及 28 个中文分类名 `categoryNames`。
    - 前端按所选服务器动态切换合成表：Revival 与 Legacy 均使用各自原生合成表，Rising 标注 `［Revival 参考］`；强化目前仅 Revival 公开，Rising / Legacy 标注 `［Revival 参考］`。
 5. **互动地图**：`src/servers/map-meta.json` 保存共享地图分区、舞台映射、入口、NPC 和采集位置。`src/servers/map-spawns.json` 按 `servers[sk].variants[vk].spawns` 及 `servers[sk].gather` 保存各服数据。Leaflet 在每个服务器路由独立加载对应的刷点、采集、掉落和频道，支持时段筛选及地图内坐标。坐标校验快照 `coords.json` 覆盖 237 个地点。
 
@@ -71,9 +71,20 @@
    - 上游 `ddon-reference` 的 `weapon_type` 枚举有 9 组职业/槽位错位（1,721 款武器）；`scripts/lib/catalogues.mjs` 必须按 `jobs + slot`（`JOB_SLOT_WEAPON_CAT`）规范化武器 `cat`，并由 `build/web-check.js` 全量校验防回归（含 `10366` 龍之魔弓 → `magic_bow` 与盾之贤者大盾/法棒基准断言）。
    - Worker 严禁把 `null`/空数组误报为 `0 人在线`。
 
+## 2026-12-25 维护记录
+
+- 首页在构建时从 `meta.json` 同源字段生成 `index.html` 的 `#home-data`，内嵌 JSON 转义小于号。路由表 `web/js/routes.js` 同时提供导航和按需模块入口。仅资料页加载完整词典，Leaflet 只在地图页加载，路由切换会销毁旧地图、关闭配装弹窗并清理站长轮询。
+- `web/js/status.js` 统一 Worker、浏览器代理和直连回退的校验。人数必须为非负安全整数，频道明细残缺、重复、合计溢出或总数不符均不可显示实时值。刷新只接受最近一次请求的结果。
+- `worker/builds.js` 维护短链与广场。方案仍用 `pub:<服>:<ID>`，浏览量写同前缀的 `!views` 独立键。按键名遍历所有分页，将旧 `meta.v` 与计数取大值，先排序再返回最近 500 套。计数键没有方案时直接忽略。认领用 `GET /api/gallery/:server/:id?verify=1` 和 `X-Build-Token`，只在返回 `verified: true` 后保存密钥。KV 的浏览量、PV 和 UV 均为近似统计。
+- 配装计算、分享格式、存储分别在 `builder-model.js`、`builder-codec.js`、`builder-storage.js`。v2 索引依赖职业和槽位顺序。保持旧版链接、空技能位、自定义零值与旧记录。技能备注按最新存储合并，写入失败时不显示成功。
+- `recipes.js` 统一五处配方选择、材料反查和检索索引。备选配方编号按同一产物的来源顺序。地图点位由 `map-spots.js` 分批显示，120 / 140 是首批大小，所有匹配分组均须可访问。坐标索引按舞台、组号和位置序号缓存，失败可重试。
+- `src/news-parser.mjs` 供公告快照、Worker 和任务活动共用。保留原始活动时间、脚本独立 ID 与失败来源的快照时间。翻译优先使用本次工作台归档中的批次、补充 CSV、字形映射和术语，只有辅助文件缺少或不合法时才单独请求 Raw。工作台归档本身不可用时沿用仓库快照。
+- `npm run check` 在静态校验后运行 `npm test`。`web/package.json` 与 `worker/package.json` 仅声明 ES Modules，构建时不发布这些声明。网页图标直接来自 `src/assets/app-256.png`。保留 `dist/site/` 的 Git 跟踪，禁止提交 `.wrangler/` 状态、临时包和日志。
+
 ## 常用验收命令
 ```powershell
 npm run update   # 拉取三服最新数据 + 公告 -> 构建 dist/site -> 全量校验
 npm run build    # 从本地快照重建静态资源及十个数据包
-npm run check    # 校验静态资源、ES Module、Worker 和数据契约
+npm run check    # 校验静态资源、ES Module、Worker 和数据契约，再运行回归测试
+npm test         # 只运行离线回归测试，依赖已有的 dist/site
 ```
