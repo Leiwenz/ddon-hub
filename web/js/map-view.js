@@ -534,7 +534,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
                       .join("")}</div>`
                   : "";
                 return `
-                  <div class="treeItem ${isActiveBlock && !state.stageFilter ? "on" : ""}" data-select-block="${esc(b.id)}">
+                  <div class="treeItem ${isActiveBlock && (!showSubStages || !state.stageFilter) ? "on" : ""}" data-select-block="${esc(b.id)}">
                     <span>${esc(title)}${b.serverOnly === serverKey ? ` <span class="tag accent" style="font-size:10px;padding:0 5px">專屬</span>` : ""}</span>
                     <span class="treeItemSub">${esc(b.name_en || b.id)} (${stages.length} ${isFieldBlock(b.id) ? "区域" : "独立副本"})</span>
                   </div>

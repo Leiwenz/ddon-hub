@@ -100,6 +100,7 @@ const hubIndex = snapshotIndex((meta, pack, craft, mapMeta, serverKey) => {
     if (voidSt) {
       guides.push({
         vkey: "normal",
+        mapStage: voidSt.sid,
         title: "虛空雷斯塔尼亞（Void Lestania）· Revival 專屬終局地圖",
         badge: `${voidSt.spots} 刷怪点 · Lv.${voidSt.minLv}~${voidSt.maxLv}`,
         accent: "warn",
@@ -252,10 +253,11 @@ export async function renderHub(root, meta, serverKey, navigate) {
 
   const { channelGuides, itemIdx, enemyIdx, placeIdx, jobIdx, craftOnlyIdx } =
     hubIndex(meta, pack, craft, mapMeta, serverKey);
+  const guideMapHref = (variant, stage) => buildHash(`/s/${serverKey}/map`, { variant, stage });
   const renderGuideStageBtn = (vkey, st) => {
     const sd = stageDisplayName(meta, st.sid);
     const lvTag = st.maxLv > 0 ? (st.minLv === st.maxLv ? `Lv${st.maxLv}` : `Lv${st.minLv}~${st.maxLv}`) : "";
-    const href = buildHash(`/s/${serverKey}/map`, { variant: vkey, stage: st.sid });
+    const href = guideMapHref(vkey, st.sid);
     return `<a class="chip" href="${esc(href)}" title="${esc(sd.ja || sd.label)} · ${st.spots} 处刷点">${esc(sd.label)}${lvTag ? ` <b>${esc(lvTag)}</b>` : ""}</a>`;
   };
   const channelGuidesHtml = channelGuides.length
@@ -279,7 +281,7 @@ export async function renderHub(root, meta, serverKey, navigate) {
                 <div class="chipRow">${visible.map((st) => renderGuideStageBtn(g.vkey, st)).join("")}</div>
                 ${extraHtml}
                 <div class="channelGuideFoot">
-                  <a class="mapBtn" href="${esc(buildHash(`/s/${serverKey}/map`, { variant: g.vkey }))}">🗺️ 打开本频道地图</a>
+                  <a class="mapBtn" href="${esc(guideMapHref(g.vkey, g.mapStage))}">🗺️ 打开本频道地图</a>
                   <a class="chip" href="${esc(buildHash(`/s/${serverKey}/enemies`, { variant: g.vkey }))}">👹 本频道敌人</a>
                   <a class="chip" href="${esc(buildHash(`/s/${serverKey}/materials`, { variant: g.vkey, kind: "drop" }))}">🧪 本频道掉落</a>
                   ${g.extraLink ? `<a class="chip" href="${esc(g.extraLink.href)}">${esc(g.extraLink.label)}</a>` : ""}

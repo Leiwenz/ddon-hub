@@ -2,11 +2,74 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { resolveRoute, sections } from "../web/js/routes.js";
-import { clearDataCache, loadBuilder, loadEnemyPositions, loadEquipment, loadServerPack } from "../web/js/store.js";
+import { clearDataCache, loadBuilder, loadEnemyPositions, loadEquipment, loadMapMeta, loadMeta, loadServerPack } from "../web/js/store.js";
+import { renderHub } from "../web/js/hub.js";
 import { loadLeaflet } from "../web/js/map-view.js";
 
 const data = name => readFileSync(new URL("../dist/site/" + name, import.meta.url), "utf8");
 const servers = { revival: {}, rising: {}, legacy: {} };
+
+test("Void Lestania's main map button opens its stage while other guide buttons stay channel-wide", async t => {
+  clearDataCache();
+  t.after(clearDataCache);
+  t.mock.method(globalThis, "fetch", async url => new Response(data(url)));
+  const [meta, map] = await Promise.all([loadMeta(), loadMapMeta()]);
+  const root = { isConnected: true, querySelectorAll: () => [], querySelector: () => ({ addEventListener() {} }) };
+  const route = href => resolveRoute(href.replaceAll("&amp;", "&"), meta.servers);
+  for (const [server, variants] of Object.entries({
+    revival: ["normal", "br", "custom"], rising: ["channel4"], legacy: ["quest", "caution"],
+  })) {
+    await renderHub(root, meta, server, assert.fail);
+    const cards = [...root.innerHTML.matchAll(/<section class="channelGuideCard">([\s\S]*?)<\/section>/g)];
+    const buttons = cards.map(([, card]) => {
+      const link = route(card.match(/<a class="mapBtn" href="([^"]+)"/)[1]);
+      assert.equal(link.serverKey, server);
+      assert.equal(link.name, "map");
+      if (server === "revival" && link.query.get("variant") === "normal") {
+        const chip = route(card.match(/<a class="chip" href="([^"]+)"/)[1]);
+        assert.equal(link.query.get("stage"), "4697");
+        assert.equal(map.stageToBlock[link.query.get("stage")].block, "field000_void");
+        assert.equal(map.blocks.field000_void.serverOnly, server);
+        assert.equal(link.query.toString(), chip.query.toString());
+      } else {
+        assert.equal(link.query.has("stage"), false);
+      }
+      return link.query.get("variant");
+    });
+    assert.deepEqual(buttons, variants);
+  }
+});
+
+test("the Void map selects its parent row, ordinary subregions select only their own row", async t => {
+  // Isolate Leaflet's loader cache from the asset retry test.
+  const { renderMapView } = await import("../web/js/map-view.js?guide");
+  const layer = () => ({ addTo() { return this; }, clearLayers() {}, on() {}, once() {},
+    setMaxBounds() {}, fitBounds() {}, bindPopup() {} });
+  globalThis.window = { L: { map: layer, CRS: {}, layerGroup: layer, circleMarker: layer, imageOverlay: layer } };
+  globalThis.document = { createElement: layer, querySelector: () => null, head: { insertBefore: el => el.onload() } };
+  clearDataCache();
+  t.after(() => { clearDataCache(); delete globalThis.window; delete globalThis.document; });
+  t.mock.method(globalThis, "fetch", async url => url.startsWith("/api/") ? Response.json({}) : new Response(data(url)));
+  const meta = await loadMeta();
+  async function open(stage) {
+    const nodes = new Map();
+    const get = key => {
+      if (!nodes.has(key)) nodes.set(key, { addEventListener() {}, insertAdjacentHTML() {}, querySelector: () => null });
+      return nodes.get(key);
+    };
+    const root = { isConnected: true, querySelector: get, querySelectorAll: () => [] };
+    await renderMapView(root, meta, "revival", new URLSearchParams({ variant: "normal", stage }), assert.fail);
+    assert.equal(get("#mapTitleBadge").textContent, get("#mobBlockTag").textContent);
+    return { title: get("#mapTitleBadge").textContent, tree: get("#continentTreeHost").innerHTML };
+  }
+  const special = await open("4697");
+  assert.equal(special.title, "虛空雷斯塔尼亞");
+  assert.match(special.tree, /class="treeItem on" data-select-block="field000_void"/);
+  assert.match((await open("")).tree, /class="treeItem on" data-select-block="field000_m00"/);
+  const region = await open("1");
+  assert.match(region.tree, /class="treeSubItem on" data-select-block="field000_m00" data-select-stage="1"/);
+  assert.doesNotMatch(region.tree, /class="treeItem on"/);
+});
 
 test("all three hubs and nine lazy views keep server IDs and deep-link parameters", async () => {
   assert.deepEqual(Object.keys(sections), ["map", "enemies", "materials", "craft", "skills", "weapons", "armors", "quests", "builder"]);
