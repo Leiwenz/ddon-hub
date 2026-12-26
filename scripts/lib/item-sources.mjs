@@ -11,6 +11,14 @@ export function normalizeChance(raw) {
   return Number((n <= 1 ? n : Math.min(1, n / 100)).toFixed(4));
 }
 
+// Legacy's map editor multiplies ordinary DropChance by 100 for display.
+// Only quest/caution Rate is already in percent. Clamp outliers after scaling.
+export function legacyDropChance(raw, field) {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Number(Math.min(1, field === "Rate" ? value / 100 : value).toFixed(4));
+}
+
 export function collectDropsForServer(server) {
   const variants = Object.entries(server.variants || {});
   const out = new Map();

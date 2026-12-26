@@ -2,11 +2,13 @@ import { buildMaterialDrops } from "./material-drops.js";
 import { recipeIndex } from "./recipes.js";
 import {
   buildHash,
+  channelHref,
   chanceText,
   equipIconHtml,
   equipmentAttributeLink,
   esc,
   foldText,
+  hasMapPins,
   itemDisplay,
   loadCraft,
   loadEquipment,
@@ -15,11 +17,14 @@ import {
   bindPills,
   compareNames,
   dropQuantity,
+  dropRateNote,
   toggleDetail,
   variantsFor,
   scrollToTableRow,
   snapshotIndex,
   stageDisplayName,
+  stageNotice,
+  syncChannelNav,
   walletLabel,
 } from "./store.js";
 
@@ -59,13 +64,15 @@ function searchText(meta, { id, disp, drop, gather, shop, exchange }) {
   return foldText(parts.join(" "), meta.charMap);
 }
 
-export const materialIndex = snapshotIndex((meta, pack, craft, serverKey, variant) => {
+export const materialIndex = snapshotIndex((meta, pack, craft, serverKey, variant, stage = "") => {
   const server = meta.servers[serverKey];
   const order = Object.keys(server.variants || {});
-  const { products, uses, gradeTargets, craftRefTag, gradeRefTag } = recipeIndex(craft, serverKey);
-  const items = pack.itemSources?.items || {};
-  const drops = buildMaterialDrops(pack.server, order, variant, server.defaultVariant || order[0] || "normal");
-  const ids = new Set([...Object.keys(items), ...drops.keys(), ...products.keys(), ...gradeTargets.keys()]);
+  // A stage guide describes only what drops here. Unrelated acquisition
+  // methods must not affect counts, ranking, search or expanded details.
+  const { products, uses, gradeTargets, craftRefTag, gradeRefTag } = stage ? {} : recipeIndex(craft, serverKey);
+  const items = stage ? {} : pack.itemSources?.items || {};
+  const drops = buildMaterialDrops(pack.server, order, variant, server.defaultVariant || order[0] || "normal", stage);
+  const ids = stage ? drops.keys() : new Set([...Object.keys(items), ...drops.keys(), ...products.keys(), ...gradeTargets.keys()]);
   const list = [];
   const byId = new Map();
   function makeEntry(id, fallback) {
@@ -77,8 +84,8 @@ export const materialIndex = snapshotIndex((meta, pack, craft, serverKey, varian
     }
     const drop = drops.get(id) || EMPTY;
     const { gather = EMPTY, shop = EMPTY, exchange = EMPTY } = source;
-    const recipes = products.get(id) || EMPTY;
-    const gradeup = gradeTargets.get(id) || EMPTY;
+    const recipes = products?.get(id) || EMPTY;
+    const gradeup = gradeTargets?.get(id) || EMPTY;
     const counts = {
       drop: drop.length, gather: gather.length, shop: shop.length, exchange: exchange.length,
       craft: recipes.length, gradeup: gradeup.length,
@@ -89,7 +96,7 @@ export const materialIndex = snapshotIndex((meta, pack, craft, serverKey, varian
     if (fallback && disp.label === id) disp.label = fallback;
     return {
       id, disp, kinds, counts, totalCount: kinds.reduce((sum, k) => sum + counts[k], 0),
-      drop, gather, shop, exchange, craft: recipes, usedInCraft: uses.get(id) || EMPTY,
+      drop, gather, shop, exchange, craft: recipes, usedInCraft: uses?.get(id) || EMPTY,
       gradeup, craftRefTag, gradeRefTag, searchText: null,
     };
   }
@@ -104,6 +111,7 @@ export const materialIndex = snapshotIndex((meta, pack, craft, serverKey, varian
   return function rowsFor(open, label) {
     if (!open) return list;
     const row = byId.get(open);
+    if (stage && !row) return list;
     if (row && (row.disp.label !== open || !label)) return list;
     const linked = makeEntry(open, label || "");
     if (!row) return [...list, linked];
@@ -128,10 +136,12 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
 
   const variant = query.get("variant");
   const kind = query.get("kind");
+  const stage = query.get("stage") || "";
   const deepLinkId = query.get("open") || "";
   const state = {
     variant: Object.hasOwn(variants, variant) ? variant : "all",
-    kind: Object.hasOwn(KIND_LABELS, kind) ? kind : "all",
+    stage,
+    kind: stage ? "drop" : Object.hasOwn(KIND_LABELS, kind) ? kind : "all",
     q: query.get("q") || "",
     open: deepLinkId,
     deepLink: Boolean(deepLinkId),
@@ -150,7 +160,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
   }
 
   const buildItemsIndex = () =>
-    materialIndex(meta, pack, craft, serverKey, state.variant)(deepLinkId, query.get("q"));
+    materialIndex(meta, pack, craft, serverKey, state.variant, stage)(deepLinkId, query.get("q"));
   let index = buildItemsIndex();
 
   root.innerHTML = `
@@ -159,7 +169,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         <div style="font-size:17px;font-weight:700">${esc(srvInfo.label)} · 素材与物品来源</div>
         <span class="tag accent">掉落与采集点可直跳互动地图</span>
         <span class="spacer"></span>
-        <a class="mapBtn" href="${esc(buildHash(`/s/${serverKey}/map`))}">🗺️ 打开本服互动地图</a>
+        <a class="mapBtn" id="matMapLink" href="${esc(channelHref(serverKey, "map", state))}">🗺️ 打开本服互动地图</a>
       </div>
 
       ${
@@ -177,7 +187,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
           : ""
       }
 
-      <div class="pills" id="matKinds">
+      ${stage ? stageNotice(meta, serverKey, "materials", state) : `<div class="pills" id="matKinds">
         <span class="tag">来源类型</span>
         ${Object.entries(KIND_LABELS)
           .map(
@@ -185,11 +195,12 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
               `<button type="button" class="pill ${state.kind === k ? "on" : ""}" data-kind="${esc(k)}">${esc(lbl)}</button>`
           )
           .join("")}
-      </div>
+      </div>`}
 
       <div class="searchRow">
         <input class="searchInput" id="matQuery" value="${esc(state.q)}" placeholder="搜索物品名、日文名、ID、怪物名、采集地或 NPC（支持简体）">
       </div>
+      ${dropRateNote(serverKey)}
       <div style="margin-bottom:8px"><span class="tag" id="matMeta"></span></div>
 
       <div class="tableWrap">
@@ -214,6 +225,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
   const metaEl = root.querySelector("#matMeta");
   const moreEl = root.querySelector("#matMoreRow");
   const sourcePages = new Map();
+  syncChannelNav(root, serverKey, state);
 
   function sourcePageLabel({ label, shown, offset, items }) {
     return `显示更多${label}（已显示 ${shown + offset} / ${items.length + offset}）`;
@@ -251,7 +263,10 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
             <span class="tag accent">Lv${loc.lv}</span>
             <b>${esc(chanceText(loc.c))}</b>${esc(qty)}
             ${hasVariants && state.variant === "all" ? `<span class="cardSub">${esc(variantLabel(loc.vkey))}</span>` : ""}
-            <a class="mapBtn" href="${esc(mapHref)}" style="padding:1px 6px;font-size:11px">📍 地图</a>
+            ${hasMapPins(pack, loc.vkey, loc.sid, mid, loc.lv, loc.tids)
+              ? `<a class="mapBtn" href="${esc(mapHref)}" style="padding:1px 6px;font-size:11px">📍 地图</a>`
+              : '<span class="cardSub">暂无可定位点</span>'}
+            ${loc.repeated ? '<span class="cardSub">同表重复项，合并展示</span>' : ""}
           </span>`;
       };
 
@@ -263,6 +278,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
           open: d.m,
           item: entry.id,
           variant: targetVar,
+          stage,
         });
         const headLocs = d.locs.slice(0, 8).map((loc) => renderLocChip(d.m, loc)).join("");
         const extraLocs = d.locs.length > 8
@@ -345,7 +361,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
           const mats = (rc.m || [])
             .map((m) => {
               const md = itemDisplay(meta, craft, m[0]);
-              return `<a class="chip" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: md.label, open: m[0] }))}">${esc(md.label)}×${esc(m[1])}</a>`;
+              return `<a class="chip" href="${esc(channelHref(serverKey, "materials", state, { q: md.label, open: m[0] }))}">${esc(md.label)}×${esc(m[1])}</a>`;
             })
             .join(" ");
           return `<div class="chipRow" style="margin:2px 0;align-items:center">${mats || `<span class="chip">无材料</span>`}<span class="cardSub">（产出×${rc.n || 1}${rc.cost ? `，${rc.cost} ${walletLabel(1)}` : ""}）${esc(entry.craftRefTag)}</span></div>`;
@@ -483,14 +499,22 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
   }
 
   function filter(key, value) {
+    if (key === "variant" && value === state.variant) return;
+    if (stage && key === "variant") {
+      return navigate(channelHref(serverKey, "materials", { variant: value }, { kind: "drop" }));
+    }
     state.deepLink = false;
     state[key] = value;
-    if (key === "variant") index = buildItemsIndex();
+    if (key === "variant") {
+      root.querySelector("#matMapLink").href = channelHref(serverKey, "map", state);
+      syncChannelNav(root, serverKey, state);
+      index = buildItemsIndex();
+    }
     state.limit = 240;
     renderRows();
   }
   bindPills(root, "#matVariants", "data-var", value => filter("variant", value));
-  bindPills(root, "#matKinds", "data-kind", value => filter("kind", value));
+  if (!stage) bindPills(root, "#matKinds", "data-kind", value => filter("kind", value));
   root.querySelector("#matQuery")?.addEventListener("input", ev => filter("q", ev.target.value));
 
   tbody.addEventListener("click", (ev) => {

@@ -2,8 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  collectDropsForServer, mergeVariantMaps, parseGatherCsv, parseLegacyGatherJson, parseShopsJson, parseSpecialShopsJson,
+  collectDropsForServer, legacyDropChance, mergeVariantMaps, parseGatherCsv, parseLegacyGatherJson, parseShopsJson, parseSpecialShopsJson,
 } from "../scripts/lib/item-sources.mjs";
+
+test("Legacy ordinary DropChance is a fraction and extra spawn Rate is percent even at the unit boundary", () => {
+  for (const [raw, fraction, percent] of [[0.25, .25, .0025], [1, 1, .01], [2, 1, .02],
+    [100, 1, 1], [200, 1, 1], [10000, 1, 1], [-1, 0, 0], [undefined, 0, 0]]) {
+    assert.equal(legacyDropChance(raw), fraction);
+    assert.equal(legacyDropChance(raw, "Rate"), percent);
+  }
+});
 
 test("the sync pipeline reproduces every published drop tuple in channel order", () => {
   for (const serverKey of ["revival", "rising", "legacy"]) {

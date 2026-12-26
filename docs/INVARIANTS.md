@@ -2,6 +2,28 @@
 
 2026-12-26，以 `f94e5ea` 的三服数据为基线。这里区分由算法给出的等式、有限输入检查、离线界面替身与待真机验证的行为。所有自动测试均可使用本仓快照运行。
 
+## 2026-12-26 三服频道与地图
+
+按 [Revival 频道声明](https://live.ddon.org/js/v2.js)、[Rising 两份同版本原表](https://github.com/edelarrow/map-spawns/tree/e84b693534adb503dcfb0ca252556d5555a742e6)及 Legacy 的[普通](https://legacyddon.com/api/enemyspawn)、[任务](https://legacyddon.com/api/quest-spawns)、[警戒](https://legacyddon.com/api/caution-spawns)数据核对。下表是此次公开配置的快照，后续同步可变化。敌人按各表内编号去重，地点按舞台编号统计，刷怪记录包含重复出现的同种敌人。
+
+| 服与数据表 | 刷怪记录 | 敌人种类 | 与该服普通表共有的种类 | 可投影记录 |
+| --- | ---: | ---: | ---: | ---: |
+| Revival 普通 | 10,000 | 353 | 353 | 9,995 |
+| Revival Boss Rush | 501 | 178 | 129 | 498 |
+| Revival 自定义 | 8,661 | 334 | 332 | 8,656 |
+| Rising 普通 | 11,133 | 393 | 393 | 11,128 |
+| Rising 第 4 频道 | 10,164 | 414 | 376 | 10,161 |
+| Legacy 普通 | 9,823 | 376 | 376 | 9,822 |
+| Legacy 任务 | 4,873 | 329 | 283 | 4,664 |
+| Legacy 警戒 | 602 | 149 | 144 | 598 |
+
+1. [虚空敌人](https://ddon-hub.com/#/s/revival/enemies?variant=normal&stage=4697)和[虚空掉落](https://ddon-hub.com/#/s/revival/materials?variant=normal&stage=4697&kind=drop)先筛选 [Revival 普通表](https://live.ddon.org/datas/EnemySpawn.json)的舞台 4697，再统计等级、来源和最高概率。617 个刷点均可投影，137 种敌人，42 张引用表，38 种掉落物。11 条无表记录留在敌人页。即使手工加入外部物品 ID，空来源也不能挤入限定列表。
+2. 频道差异用每个舞台的敌人编号、等级、掉落物品编号、最小量、最大量、概率和重复次数比较，不以表号判断。该比较不涉及经验、采集、商店、具体位置或实服准入条件。[自定义](https://live.ddon.org/datas/EnemySpawnCustom.json)有 172 处不同，63 处相同。例 591 的表 24 中物品 11408 在普通为 50%，自定义为 70%。Rising 第 4 频道与普通共有 260 处，其中 235 处不同、25 处相同，另有 9 处普通没有。524 与 526 的表号变化而内容相同。621 的表 341 同号但数量、概率和重复条目有变化。重复项合并显示并标记，不叠加概率。[Boss Rush](https://live.ddon.org/datas/EnemySpawnBR.json)保留 11 处，包括低等级记录 1 和 461。
+3. 按[地图资源版本](https://github.com/edelarrow/ddo-map-viewer-normal-channels/tree/041f692247981fa3af67598831eaf65edda56c8f/resources/enemyPositions)核对 309 份坐标文件。22 行缺组内位置，另有 213 行缺 Legacy 直传坐标。保留原图鉴记录，不借其他地点或表号补点。[同步核验](../scripts/lib/position-coverage.mjs)只在同一文件版本和相同所需键集合下复用结果。缓存保存缺失键，重新按各频道当前行序下发缺失索引。取数失败不标记整张地图无点。
+4. [Legacy 地图脚本](https://legacyddon.com/map/map.js)对普通表的 DropChance 乘 100 展示，任务、警戒的 Rate 为百分数。普通表 81、82、297 中各有一个原值 2，按比例超出界面上限，不能显示成 2%。界面归一后最高为 100%，不代表实测概率。
+
+运行 `npm run build` 和 `npm run check`。另可用 `node --test test/channel-guides.test.mjs test/position-coverage.test.mjs` 检查频道、作用范围、同号异表、改号同表、失效坐标及缓存更新。以上验证使用公开配置和 Node 页面模拟，不包含游戏内试刷。
+
 ## 关键属性与推导
 
 1. **缓存的状态边界**。设 `K=(meta,pack,…,server,variant)`，所用分量逐项严格相等且长度相同才命中。空表满足键互异和容量上限。命中时只将该项移到首位，未命中才计算、插入并截尾，故每次操作后两条性质仍成立。构造失败在插入前抛出。清缓存后换新映射。前提为已解析快照不原地修改。查询、焦点、别名、默认选中行及配装草稿不在键或共享状态中。异步加载只允许原请求移除自己的失败记录。

@@ -121,6 +121,18 @@ test("a failed GitHub Raw file is retried via Contents on the same encoded path 
   assert.equal(mock.mock.callCount(), 2);
 });
 
+test("the coordinate fallback cannot switch away from the indexed Git revision", async t => {
+  const ref = "b".repeat(40);
+  const path = "resources/enemyPositions/100.json";
+  const url = `https://raw.githubusercontent.com/edelarrow/ddo-map-viewer-normal-channels/${ref}/${path}`;
+  t.mock.method(globalThis, "fetch", async target => {
+    if (target === url) return new Response("Unavailable", { status: 503 });
+    assert.equal(target, `https://api.github.com/repos/edelarrow/ddo-map-viewer-normal-channels/contents/${path}?ref=${ref}`);
+    return Response.json({ group: 12 });
+  });
+  assert.deepEqual(await fetchJson(url, { retries: 1 }), { group: 12 });
+});
+
 test("a missing file or a non-GitHub service cannot silently fall back to unrelated input", async t => {
   const mock = t.mock.method(globalThis, "fetch", async url => new Response("unavailable", {
     status: url.startsWith(RISING_BASE) ? 404 : 503,

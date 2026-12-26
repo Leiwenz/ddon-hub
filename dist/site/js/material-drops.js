@@ -6,7 +6,7 @@ function probability(raw) {
 
 // Keep each drop tuple intact. The monster heading alone shows a maximum.
 // The location's table IDs let the map restrict pins to matching sources.
-export function buildMaterialDrops(server, order, variant, defaultVariant) {
+export function buildMaterialDrops(server, order, variant, defaultVariant, stageFilter = "") {
   const variants = server?.variants || {};
   const rank = new Map(order.map((key, i) => [key, i]));
   const selected = variant === "all" && order.length
@@ -26,6 +26,7 @@ export function buildMaterialDrops(server, order, variant, defaultVariant) {
     const visited = new Map();
     for (const [m, stage, level, , , , ids] of data.spots) {
       const sid = String(stage);
+      if (stageFilter && sid !== stageFilter) continue;
       const lv = Number(level || 0);
       if (!ids?.length) continue;
       if (!visited.has(m)) visited.set(m, new Set());
@@ -52,6 +53,9 @@ export function buildMaterialDrops(server, order, variant, defaultVariant) {
             loc = { vkey, sid, lv, c, min, max, tids: new Set() };
             monster.groups.set(key, loc);
           }
+          // This (spawn, table) is visited only once. Keep duplicate rules
+          // visible without inventing extra locations or adding their rates.
+          if (loc.tids.has(tid)) loc.repeated = true;
           loc.tids.add(tid);
         }
       }

@@ -2,6 +2,7 @@ import { fromPx, toPx } from "./map-projection.js";
 import { bindSpotList, indexSpots } from "./map-spots.js";
 import {
   buildHash,
+  channelHref,
   bindPills,
   chanceText,
   dropChip,
@@ -17,6 +18,8 @@ import {
   mapImageUrls,
   monsterDisplayName,
   stageDisplayName,
+  syncChannelNav,
+  VOID_GUIDE,
   walletLabel,
 } from "./store.js";
 
@@ -231,6 +234,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
 
   const availableBlock = (bid) => Object.hasOwn(blocks, bid) && isMapBlockAvailable(blocks[bid], serverKey);
   const stageBlock = (sid) => stageToBlock[sid]?.block;
+  const voidBlock = serverKey === "revival" ? stageBlock(VOID_GUIDE.stage) : null;
   const requestedStageUnavailable = qStage && !availableBlock(stageBlock(qStage));
   const requestedBlockUnavailable = qBlock && !availableBlock(qBlock);
   if (requestedStageUnavailable || requestedBlockUnavailable) {
@@ -273,6 +277,16 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
   const targetStage = qStage || spawnStage || "";
   const initBlock = qBlock || stageBlock(targetStage) ||
     (availableBlock("field000_m00") ? "field000_m00" : Object.keys(blocks).find(availableBlock));
+  const hasVoid = variant => pack.mapSpawns?.[variant]?.spawns?.some(row => String(row[1]) === VOID_GUIDE.stage);
+  if (initBlock === voidBlock && !hasVoid(initVariant)) {
+    const label = variants[initVariant]?.label || initVariant;
+    root.innerHTML = `<div class="wrap"><div class="card" id="mapUnavailable">
+      <b>${esc(label)} 没有虛空雷斯塔尼亞的刷怪记录</b>
+      <div class="chipRow"><a class="mapBtn" href="${esc(channelHref(serverKey, "map", VOID_GUIDE))}">查看普通频道的虚空地图</a>
+      <a class="chip" href="${esc(channelHref(serverKey, "map", { variant: initVariant }))}">返回当前频道地图</a></div>
+    </div></div>`;
+    return;
+  }
 
   function defaultStageFilterForBlock(bid, preferredSid = "") {
     const blk = blocks[bid];
@@ -395,9 +409,9 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
           <input id="spotQueryInput" value="${esc(state.spotQuery)}" placeholder="在本图搜怪物 / 素材…">
           <div style="display:flex;align-items:center;gap:6px">
             <span class="tag">等级</span>
-            <input class="lvInput" id="mapLvMin" type="number" min="1" max="200" value="${esc(state.lvMin)}" placeholder="最低" style="width:70px;padding:3px 6px">
+            <input class="lvInput" id="mapLvMin" type="number" min="1" value="${esc(state.lvMin)}" placeholder="最低" style="width:70px;padding:3px 6px">
             <span class="cardSub">~</span>
-            <input class="lvInput" id="mapLvMax" type="number" min="1" max="200" value="${esc(state.lvMax)}" placeholder="最高" style="width:70px;padding:3px 6px">
+            <input class="lvInput" id="mapLvMax" type="number" min="1" value="${esc(state.lvMax)}" placeholder="最高" style="width:70px;padding:3px 6px">
           </div>
         </div>
         <div class="mapPaneBody" id="spotListHost"></div>
@@ -453,7 +467,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
       </select>`;
     host.querySelector("#mapStageSel")?.addEventListener("change", (ev) => {
       state.stageFilter = ev.target.value;
-      state.highlightStage = state.stageFilter;
+      clearHighlights(state.stageFilter);
       renderTree();
       loadAndRenderBlock(false);
     });
@@ -554,13 +568,13 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
       Number(String(b[0]) === target) - Number(String(a[0]) === target)) : items;
   }
 
-  function buildDropHtml(dropTableId, dropsDict) {
+  function buildDropHtml(dropTableId, dropsDict, stage) {
     if (!dropTableId) return "";
     const table = dropsDict?.[String(dropTableId)];
     if (!table || !table.items?.length) return "";
     const target = state.highlightDropItem;
     const chips = priorityItems(table.items, target).slice(0, 14)
-      .map(it => dropChip(meta, craft, serverKey, state.variant, it, String(it[0]) === target)).join("");
+      .map(it => dropChip(meta, craft, serverKey, state.variant, it, String(it[0]) === target, stage)).join("");
     return `<div style="margin-top:6px"><div class="cardSub" style="margin-bottom:4px">掉落物（点击查素材来源）：</div><div class="chipRow" style="margin:0">${chips}</div></div>`;
   }
 
@@ -569,6 +583,8 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     const block = blocks[state.blockId];
     if (!block) return;
 
+    const scope = { variant: state.variant, stage: state.blockId === voidBlock ? VOID_GUIDE.stage : "" };
+    syncChannelNav(root, serverKey, scope);
     renderStageSelector();
     renderFilterNote();
 
@@ -759,9 +775,9 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
             <div class="cardSub">${esc(md.ja || md.en || "")} · ${esc(pin.mid)}</div>
             <div class="cardSub" style="margin-top:3px">区域：${esc(sd.label)} · 坐标 (${pin.gx}, ${pin.gy})${pin.spawnTime ? ` · 时段 ${esc(pin.spawnTime)}` : ""}</div>
             ${pin.extraLabel ? `<div class="cardSub">任务/点位：${esc(pin.extraLabel)}</div>` : ""}
-            ${buildDropHtml(pin.tid, vDrops)}
+            ${buildDropHtml(pin.tid, vDrops, scope.stage)}
             <div style="margin-top:8px">
-              <a class="mapBtn" href="${esc(buildHash(`/s/${serverKey}/enemies`, { q: md.label, open: pin.mid, variant: state.variant }))}">在敌人图鉴查看全部地点 →</a>
+              <a class="mapBtn" href="${esc(channelHref(serverKey, "enemies", scope, { q: md.label, open: pin.mid }))}">${scope.stage ? "查看虚空敌人详情" : "在敌人图鉴查看全部地点"} →</a>
             </div>
           </div>
         `);
@@ -801,7 +817,24 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     cursorWorldEl.textContent = world ? `(${Math.round(world[0])}, ${Math.round(world[1])})` : "—";
   });
 
-  function clearHighlights(stage = "") {
+  const filters = { spotQueryInput: "spotQuery", mapLvMin: "lvMin", mapLvMax: "lvMax" };
+  const preset = new Set(Object.values(filters).filter(key => state[key]));
+  let autoGatherTab = Boolean(qGatherItem);
+
+  function clearHighlights(stage = "", clearAll = false) {
+    // Drop only values supplied by the previous link, not manual searches.
+    for (const [id, key] of Object.entries(filters)) {
+      if (clearAll || preset.has(key)) state[key] = root.querySelector("#" + id).value = "";
+    }
+    preset.clear();
+    if (autoGatherTab && !clearAll) {
+      state.rightTab = "enemies";
+      for (const tab of root.querySelectorAll("#rightTabPills [data-rtab]")) {
+        tab.classList.toggle("on", tab.dataset.rtab === state.rightTab);
+      }
+    }
+    autoGatherTab = false;
+    root.querySelector("#clearHighlightBtn")?.remove();
     state.highlightEnemy = state.highlightQuest = "";
     state.highlightLv = null;
     state.highlightGatherItem = state.highlightDropItem = "";
@@ -810,6 +843,9 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
   }
 
   function selectBlock(block, stage) {
+    if (block === voidBlock && !hasVoid(state.variant)) {
+      return navigate(channelHref(serverKey, "map", VOID_GUIDE));
+    }
     state.blockId = block;
     state.stageFilter = defaultStageFilterForBlock(block, stage || "");
     clearHighlights(state.stageFilter);
@@ -829,7 +865,11 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
   });
 
   root.querySelector("#mapVarSel")?.addEventListener("change", (ev) => {
+    if (state.blockId === voidBlock && !hasVoid(ev.target.value)) {
+      return navigate(channelHref(serverKey, "map", { variant: ev.target.value }));
+    }
     state.variant = ev.target.value;
+    clearHighlights(state.stageFilter);
     loadAndRenderBlock(false);
   });
 
@@ -866,21 +906,20 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     loadAndRenderBlock(false);
   });
   bindPills(root, "#rightTabPills", "data-rtab", value => {
+    autoGatherTab = false;
     state.rightTab = value;
     state.spotQuery = root.querySelector("#spotQueryInput").value = "";
     spots.render();
   });
-  const filters = { spotQueryInput: "spotQuery", mapLvMin: "lvMin", mapLvMax: "lvMax" };
   for (const [id, key] of Object.entries(filters)) {
     root.querySelector("#" + id)?.addEventListener("input", ev => {
+      preset.delete(key);
       state[key] = ev.target.value;
       spots.render();
     });
   }
-  root.querySelector("#clearHighlightBtn")?.addEventListener("click", ev => {
-    clearHighlights();
-    for (const [id, key] of Object.entries(filters)) state[key] = root.querySelector("#" + id).value = "";
-    ev.currentTarget.remove();
+  root.querySelector("#clearHighlightBtn")?.addEventListener("click", () => {
+    clearHighlights("", true);
     loadAndRenderBlock(false);
   });
 

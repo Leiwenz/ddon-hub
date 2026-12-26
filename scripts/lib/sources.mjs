@@ -112,7 +112,7 @@ export function parseCsvObjects(text) {
 }
 
 function githubContentsUrl(url) {
-  const raw = /^https:\/\/raw\.githubusercontent\.com\/([\w.-]+\/[\w.-]+)\/(?:refs\/heads\/)?(main|master|develop)\/([^?#]+)$/.exec(url);
+  const raw = /^https:\/\/raw\.githubusercontent\.com\/([\w.-]+\/[\w.-]+)\/(?:refs\/heads\/)?(main|master|develop|[a-f0-9]{40})\/([^?#]+)$/.exec(url);
   if (!raw) return null;
   return `https://api.github.com/repos/${raw[1]}/contents/${raw[3]}?ref=${raw[2]}`;
 }

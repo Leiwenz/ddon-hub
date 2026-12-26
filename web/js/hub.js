@@ -1,11 +1,14 @@
 import { CRAFT_WEAPON_MAP, recipeSource } from "./recipes.js";
 import {
   buildHash,
+  channelHref,
+  dropTableKeys,
   equipmentDisplay,
   equipmentHash,
   equipmentSearchText,
   esc,
   foldText,
+  hasMapPins,
   itemDisplay,
   isMapBlockAvailable,
   loadCraft,
@@ -16,6 +19,7 @@ import {
   monsterDisplayName,
   snapshotIndex,
   stageDisplayName,
+  VOID_GUIDE,
 } from "./store.js";
 
 const SERVER_ORDER = ["revival", "rising", "legacy"];
@@ -24,31 +28,26 @@ const channels = {
   revival: [
     {
       vkey: "br", title: "Boss Rush · 首領連戰地下城", accent: "warn", maxVisible: 12,
-      badge: "仅限 Boss Rush 频道",
-      desc: "终局连战地下城，仅可通过 Boss Rush 频道进入。以下副本自动同步自本服 EnemySpawnBR.json，点击直达对应副本地图查看 Boss 与掉落。",
+      desc: "按 Revival 的 Boss Rush 刷怪表列出全部有记录的地点。点击地点查看该频道的敌人和掉落。",
     },
     {
-      vkey: "custom", title: "自定义频道专属改动（Custom）", accent: "accent", maxVisible: 10,
-      changes: " 处与普通频道不同",
-      desc: "包含服务器自定义刷怪、奖励迷宫等改动配置，仅在自定义频道生效。点击下方按钮直达对应改动副本。",
+      vkey: "custom", title: "自定义频道（Custom）", accent: "accent", maxVisible: 10, compare: true,
     },
   ],
   rising: [
     {
-      vkey: "channel4", title: "Channel 4 · 独立高难频道", accent: "warn", maxVisible: 12,
-      changes: " 个区域有独立改动",
-      desc: "DDO Rising 的独立高难改版频道，拥有独立的怪物等级、掉落表、采集点与商店配置。以下按高难副本优先列出部分核心区域。",
+      vkey: "channel4", title: "Channel 4 · 第 4 频道", accent: "warn", maxVisible: 12, compare: true,
     },
   ],
   legacy: [
     {
       vkey: "quest", title: "任务怪分布（Quest Spawns）", accent: "accent", maxVisible: 10,
-      extraLink: { label: "📜 任务图鉴", href: buildHash("/s/legacy/quests") },
-      desc: "仅在接取对应世界任务后出现的专属任务怪，带独立任务掉落表与实时坐标。也可前往「任务图鉴」按具体任务直跳点位。",
+      extraLink: { label: "📜 已匹配点位的世界任务", href: buildHash("/s/legacy/quests", { variant: "quest" }) },
+      desc: "收录本服任务怪表中的世界任务、教程、极限任务和支线任务记录。任务图鉴仅链接编号和区域都匹配的世界任务。",
     },
     {
       vkey: "caution", title: "警戒怪分布（Caution Spawns）", accent: "warn", maxVisible: 10,
-      desc: "各地图特定点位刷新的强力警戒怪，拥有独立掉落表与坐标。点击下方区域直接查看本服警戒怪点位。",
+      desc: "按 LegacyDDON 警戒怪表展示敌人和掉落。点击地点查看有坐标的记录。",
     },
   ],
 };
@@ -57,7 +56,9 @@ const hubIndex = snapshotIndex((meta, pack, craft, mapMeta, serverKey) => {
   const { rows: activeCraft } = recipeSource(craft, serverKey);
   const stageToBlock = mapMeta.stageToBlock || {};
   const hasServerMap = (sid) => isMapBlockAvailable(mapMeta.blocks?.[stageToBlock[sid]?.block], serverKey);
-  function stageStatsForVariant(vd) {
+  const signatures = new Map();
+  function stageStatsForVariant(vd, compare = false) {
+    const tableKeys = compare && dropTableKeys(vd?.drops, signatures);
     const byStage = new Map();
     for (const sp of vd?.spots || []) {
       const sid = String(sp[1]);
@@ -73,7 +74,10 @@ const hubIndex = snapshotIndex((meta, pack, craft, mapMeta, serverKey) => {
         if (lv < st.minLv) st.minLv = lv;
         if (lv > st.maxLv) st.maxLv = lv;
       }
-      st.sigs.push(`${sp[0]}:${lv}:${(sp[6] || []).join(",")}`);
+      if (compare) {
+        const tables = (sp[6] || []).map(id => tableKeys.get(String(id)) || "").sort().join(",");
+        st.sigs.push(`${sp[0]}:${lv}:${tables}`);
+      }
     }
     for (const st of byStage.values()) {
       if (!Number.isFinite(st.minLv)) st.minLv = 0;
@@ -85,7 +89,7 @@ const hubIndex = snapshotIndex((meta, pack, craft, mapMeta, serverKey) => {
 
   function buildChannelGuides() {
     const srvVars = pack.server?.variants || {};
-    const normalMap = serverKey !== "legacy" && stageStatsForVariant(srvVars.normal);
+    const normalMap = serverKey !== "legacy" && stageStatsForVariant(srvVars.normal, true);
     const isFieldStage = (sid) => /^field/i.test(stageToBlock[sid]?.block || "");
     const sortDungeonFirst = (list) =>
       list.sort(
@@ -96,19 +100,22 @@ const hubIndex = snapshotIndex((meta, pack, craft, mapMeta, serverKey) => {
       );
 
     const guides = [];
-    const voidSt = serverKey === "revival" && normalMap.get("4697");
+    const voidSt = serverKey === "revival" && normalMap.get(VOID_GUIDE.stage);
     if (voidSt) {
+      const rows = srvVars.normal.spots.filter(row => String(row[1]) === voidSt.sid);
+      const tables = new Set(rows.flatMap(row => row[6] || []));
+      const weapons = new Set(activeCraft.filter(r => CRAFT_WEAPON_MAP[r.c] &&
+        r.m?.some(([id]) => String(id) === "25791" || String(id) === "25792")).map(r => r.id));
       guides.push({
-        vkey: "normal",
-        mapStage: voidSt.sid,
+        scope: VOID_GUIDE,
         title: "虛空雷斯塔尼亞（Void Lestania）· Revival 專屬終局地圖",
         badge: `${voidSt.spots} 刷怪点 · Lv.${voidSt.minLv}~${voidSt.maxLv}`,
         accent: "warn",
-        desc: "Revival 原创终局平行世界地图（普通频道舞台 #4697），复用雷斯塔尼亚大陆坐标，包含 42 张专属虚空掉落表。掉落的虛空結晶 / 高濃度虛空結晶可在制作室直接合成 13 把虛空（遺物）武器。",
+        desc: `普通频道舞台 #${voidSt.sid}，与雷斯塔尼亚大陆共用底图。该舞台有 ${new Set(rows.map(row => row[0])).size} 种敌人，关联 ${tables.size} 张掉落表。虛空結晶和高濃度虛空結晶可用于制作 ${weapons.size} 把武器。`,
         stages: [voidSt],
         maxVisible: 1,
         extraLinks: [
-          { label: "💎 查虛空結晶掉落", href: buildHash("/s/revival/materials", { q: "虛空結晶" }) },
+          { label: "💎 查虛空結晶掉落", href: channelHref(serverKey, "materials", VOID_GUIDE, { q: "虛空結晶" }) },
           { label: "⚔️ 查虛空武器配方", href: buildHash("/s/revival/craft", { q: "虛空" }) },
         ],
       });
@@ -116,15 +123,26 @@ const hubIndex = snapshotIndex((meta, pack, craft, mapMeta, serverKey) => {
     for (const guide of channels[serverKey] || []) {
       const { vkey } = guide;
       if (!srvVars[vkey]) continue;
-      let stages = [...stageStatsForVariant(srvVars[vkey]).values()];
-      if (guide.changes) stages = stages.filter(s => normalMap.get(s.sid)?.sig !== s.sig);
-      if (vkey === "br") {
-        const primary = stages.filter(s => !isFieldStage(s.sid) && s.maxLv >= 90);
-        if (primary.length) stages = primary;
+      const feed = srvVars[vkey];
+      const all = sortDungeonFirst([...stageStatsForVariant(feed, guide.compare).values()]);
+      const stages = [], shared = [];
+      let additional = 0;
+      for (const st of all) {
+        if (guide.compare && normalMap.get(st.sid)?.sig === st.sig) shared.push(st);
+        else {
+          if (guide.compare && !normalMap.has(st.sid)) additional++;
+          stages.push(st);
+        }
       }
-      const badge = guide.changes ? stages.length + guide.changes
-        : guide.badge || `覆盖 ${stages.length} 个副本/区域`;
-      guides.push({ ...guide, badge, stages: sortDungeonFirst(stages) });
+      let desc = guide.desc;
+      if (guide.compare) {
+        desc = `按地点核对怪物编号、等级、刷点数和掉落物品、数量、概率。与普通频道相比，${stages.length - additional} 处有变化，${shared.length} 处相同。`;
+        if (additional) desc += `另有 ${additional} 处在普通频道没有记录。`;
+      }
+      const pins = pack.mapSpawns?.[vkey];
+      const missing = pins ? feed.spots.length - pins.spawns.length + (pins.unmapped?.length || 0) : 0;
+      if (missing > 0) desc += `其中 ${missing} 条刷怪记录缺少坐标，图鉴仍收录。`;
+      guides.push({ ...guide, scope: { variant: vkey }, badge: `${all.length} 个地点`, desc, stages, shared });
     }
     return guides;
   }
@@ -253,11 +271,11 @@ export async function renderHub(root, meta, serverKey, navigate) {
 
   const { channelGuides, itemIdx, enemyIdx, placeIdx, jobIdx, craftOnlyIdx } =
     hubIndex(meta, pack, craft, mapMeta, serverKey);
-  const guideMapHref = (variant, stage) => buildHash(`/s/${serverKey}/map`, { variant, stage });
   const renderGuideStageBtn = (vkey, st) => {
     const sd = stageDisplayName(meta, st.sid);
     const lvTag = st.maxLv > 0 ? (st.minLv === st.maxLv ? `Lv${st.maxLv}` : `Lv${st.minLv}~${st.maxLv}`) : "";
-    const href = guideMapHref(vkey, st.sid);
+    if (!hasMapPins(pack, vkey, st.sid)) return `<span class="chip">${esc(sd.label)} ${lvTag} · 暂无坐标</span>`;
+    const href = channelHref(serverKey, "map", { variant: vkey, stage: st.sid });
     return `<a class="chip" href="${esc(href)}" title="${esc(sd.ja || sd.label)} · ${st.spots} 处刷点">${esc(sd.label)}${lvTag ? ` <b>${esc(lvTag)}</b>` : ""}</a>`;
   };
   const channelGuidesHtml = channelGuides.length
@@ -266,10 +284,11 @@ export async function renderHub(root, meta, serverKey, navigate) {
       <div class="channelGuideGrid">
         ${channelGuides
           .map((g) => {
+            const stageButton = st => renderGuideStageBtn(g.scope.variant, st);
             const visible = g.stages.slice(0, g.maxVisible);
             const rest = g.stages.slice(g.maxVisible);
-            const extraHtml = rest.length
-              ? `<details class="dropMoreLocs" style="margin-top:4px"><summary>展开其余 ${rest.length} 处副本/区域</summary><div class="chipRow">${rest.map((st) => renderGuideStageBtn(g.vkey, st)).join("")}</div></details>`
+            const more = (items, title) => items?.length
+              ? `<details class="dropMoreLocs" style="margin-top:4px"><summary>${title}（${items.length}）</summary><div class="chipRow">${items.map(stageButton).join("")}</div></details>`
               : "";
             return `
               <section class="channelGuideCard">
@@ -278,12 +297,13 @@ export async function renderHub(root, meta, serverKey, navigate) {
                   <span class="tag ${esc(g.accent)}">${esc(g.badge)}</span>
                 </div>
                 <p class="channelGuideDesc">${esc(g.desc)}</p>
-                <div class="chipRow">${visible.map((st) => renderGuideStageBtn(g.vkey, st)).join("")}</div>
-                ${extraHtml}
+                <div class="chipRow">${visible.map(stageButton).join("")}</div>
+                ${more(rest, "展开其余地点")}
+                ${more(g.shared, "与普通频道刷怪和掉落相同的地点")}
                 <div class="channelGuideFoot">
-                  <a class="mapBtn" href="${esc(guideMapHref(g.vkey, g.mapStage))}">🗺️ 打开本频道地图</a>
-                  <a class="chip" href="${esc(buildHash(`/s/${serverKey}/enemies`, { variant: g.vkey }))}">👹 本频道敌人</a>
-                  <a class="chip" href="${esc(buildHash(`/s/${serverKey}/materials`, { variant: g.vkey, kind: "drop" }))}">🧪 本频道掉落</a>
+                  <a class="mapBtn" href="${esc(channelHref(serverKey, "map", g.scope))}">🗺️ 打开本频道地图</a>
+                  <a class="chip" href="${esc(channelHref(serverKey, "enemies", g.scope))}">👹 本频道敌人</a>
+                  <a class="chip" href="${esc(channelHref(serverKey, "materials", g.scope, { kind: "drop" }))}">🧪 本频道掉落</a>
                   ${g.extraLink ? `<a class="chip" href="${esc(g.extraLink.href)}">${esc(g.extraLink.label)}</a>` : ""}
                   ${(g.extraLinks || []).map((lk) => `<a class="chip" href="${esc(lk.href)}">${esc(lk.label)}</a>`).join("")}
                 </div>

@@ -402,10 +402,11 @@ export async function renderQuestsView(root, meta, serverKey, query) {
   const candidates = questById.get(query.get("open")) || [];
   const target = candidates.find((quest) => quest.group === query.get("group")) || candidates[0];
   const startingGroup = query.get("group");
+  const withLegacySpawns = serverKey === "legacy" && query.get("variant") === "quest";
   let type = query.get("custom") && serverKey === "revival"
     ? "native"
     : target?.type || quests.find((quest) => quest.group === startingGroup)?.type ||
-      (query.get("q") ? "all" : "native");
+      (withLegacySpawns ? "world" : query.get("q") ? "all" : "native");
   root.innerHTML = `<div class="wrap catalogue">
     <h2>${esc(meta.servers[serverKey].label)} · 任务图鉴</h2>
     <div class="pills catalogueTabs" role="group" aria-label="任务类型">${Object.entries(types).map(([key, label]) =>
@@ -555,6 +556,7 @@ export async function renderQuestsView(root, meta, serverKey, query) {
     }
   });
   updateGroups();
+  if (withLegacySpawns) form.elements.legacySpawn.checked = true;
   if (query.get("group") && Object.hasOwn(groupLabels, query.get("group"))) form.elements.group.value = query.get("group");
   form.elements.q.value = query.get("q") || "";
   form.addEventListener("submit", (event) => event.preventDefault());

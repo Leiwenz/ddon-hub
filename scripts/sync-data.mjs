@@ -14,12 +14,13 @@
  */
 import { createHash } from "node:crypto";
 import {
-  collectDropsForServer, mergeVariantMaps, normalizeChance, parseGatherCsv,
+  collectDropsForServer, legacyDropChance, mergeVariantMaps, normalizeChance, parseGatherCsv,
   parseLegacyGatherJson, parseShopsJson, parseSpecialShopsJson,
 } from "./lib/item-sources.mjs";
-import { packSnapshots } from "../build/snapshots.js";
+import { packSnapshots, readSnapshot } from "../build/snapshots.js";
 import fs from "node:fs";
 import { buildCoordsData } from "./lib/coordinates.mjs";
+import { refreshPositionCoverage } from "./lib/position-coverage.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildBuilderData, buildEquipment, buildQuests, buildServerQuestData } from "./lib/catalogues.mjs";
@@ -78,7 +79,7 @@ function parseArgs(argv) {
   return { cacheDir };
 }
 
-function parseSpawn(spawn, ensureMonster, ensureStage, ensureItem) {
+function parseSpawn(spawn, ensureMonster, ensureStage, ensureItem, chance = normalizeChance) {
   const cols = spawn?.schemas?.enemies;
   if (!Array.isArray(cols) || !Array.isArray(spawn?.enemies)) {
     throw new Error("Invalid EnemySpawn schema");
@@ -126,7 +127,7 @@ function parseSpawn(spawn, ensureMonster, ensureStage, ensureItem) {
         const iid = String(it[0]);
         ensureItem(iid);
         usedItems.add(iid);
-        items.push([iid, it[1], it[2], normalizeChance(it[5])]);
+        items.push([iid, it[1], it[2], chance(it[5])]);
       }
       usedTables[key] = { name: t.name || "", items };
     }
@@ -175,7 +176,7 @@ function parseLegacyExtraSpawns(payload, dropKey, idPrefix, ensureMonster, ensur
           max = Number(range[2]);
         }
       }
-      const rate = Number(Math.min(1, Math.max(0, Number(d.Rate || 0) / 100)).toFixed(4));
+      const rate = legacyDropChance(d.Rate, "Rate");
       items.push([iid, min, max, rate]);
       usedItems.add(iid);
       ensureItem(iid);
@@ -909,7 +910,7 @@ async function main() {
       slug: "normal",
       label: "普通",
       source: `${LEGACY_BASE}enemyspawn`,
-      ...parseSpawn(data.legSpawn, ensureMonster, ensureStage, ensureItem),
+      ...parseSpawn(data.legSpawn, ensureMonster, ensureStage, ensureItem, legacyDropChance),
     },
     quest: {
       slug: "quest",
@@ -1218,6 +1219,16 @@ async function main() {
       },
     },
   };
+  // Recheck only changed files or changed sets of requested map positions.
+  const previous = fs.existsSync(path.join(OUT_DIR, "map-spawns.json.br"))
+    ? JSON.parse(readSnapshot("map-spawns.json")).positionCoverage : undefined;
+  const revision = data.assetTree.sha || "main";
+  const positionBase = MAP_BASE.replace("/main/", `/${revision}/`);
+  const coverage = await refreshPositionCoverage(mapSpawns, mapMeta, data.assetTree, previous, stageNo =>
+    fetchJson(`${positionBase}enemyPositions/${stageNo}.json`,
+      fetchOpts(`positions-${revision}-${stageNo}.json`, { optional: true, retries: 2, timeoutMs: 12000 }))
+  );
+  console.log("[sync] Map position coverage", coverage);
   quests.serverData = buildServerQuestData(
     data, quests, translations, mapMeta, mapSpawns.servers.legacy.variants.quest.spawns,
     { monsters: refMonsters, items: refItems, stages: stagesDict }, canonicalize, capturedAt

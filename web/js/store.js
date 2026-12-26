@@ -342,6 +342,76 @@ export function buildHash(route, query = {}) {
   return `#${route}${qs ? `?${qs}` : ""}`;
 }
 
+export const VOID_GUIDE = Object.freeze({ variant: "normal", stage: "4697" });
+
+// Table numbers are local to a feed. Compare the item multisets, including
+// repeated entries, but keep the original table IDs for map links.
+export function dropTableKeys(drops, signatures = new Map()) {
+  const keys = new Map();
+  for (const [tid, table] of Object.entries(drops || {})) {
+    const sig = (table.items || []).map(([id, lo, hi, c]) => `${id}:${lo}:${hi}:${c}`).sort().join("|");
+    if (sig && !signatures.has(sig)) signatures.set(sig, String(signatures.size + 1));
+    keys.set(tid, signatures.get(sig) || "");
+  }
+  return keys;
+}
+
+// A stage-specific guide is a subset of a channel. Never forward a page's
+// unrelated search, open row or highlighted enemy into another catalogue.
+export function channelHref(serverKey, page, { variant, stage }, params) {
+  return buildHash(`/s/${serverKey}/${page}`, {
+    variant: variant === "all" ? "" : variant, stage,
+    kind: stage && page === "materials" ? "drop" : "", ...params,
+  });
+}
+
+export function syncChannelNav(root, serverKey, scope) {
+  const nav = root.closest?.("#app")?.querySelector(".topbar");
+  if (!nav) return;
+  for (const page of ["map", "enemies", "materials"]) {
+    const link = nav.querySelector(`[data-section="${page}"]`);
+    if (link) link.href = channelHref(serverKey, page, scope);
+  }
+}
+
+export function stageNotice(meta, serverKey, page, { variant, stage }) {
+  if (!stage) return "";
+  const target = channelHref(serverKey, page, { variant }, page === "materials" ? { kind: "drop" } : {});
+  return `<div class="filterNotice">
+    <span>仅显示 <b>${esc(stageDisplayName(meta, stage).label)}</b> 的${page === "materials" ? "掉落" : "敌人"}</span>
+    <a class="chip" href="${esc(target)}">取消地点限制</a>
+  </div>`;
+}
+
+// Legacy omits rows with no direct location. Indexed maps can also lack the
+// referenced group or position. Never substitute another level or table.
+const mappedPins = snapshotIndex(({ spawns, unmapped }) => {
+  const stages = new Map();
+  const skip = new Set(unmapped);
+  for (const [index, [mid, sid, lv, tid]] of spawns.entries()) {
+    if (skip.has(index)) continue;
+    const stage = String(sid);
+    if (!stages.has(stage)) stages.set(stage, new Set());
+    stages.get(stage).add(`${mid}|${lv}|${tid}`);
+  }
+  return stages;
+}, 2);
+
+export function hasMapPins(pack, variant, sid, mid, lv, tids) {
+  const feed = pack.mapSpawns?.[variant];
+  if (!feed?.spawns || (!feed.unmapped?.length && variant !== "quest" && variant !== "caution")) return true;
+  const pins = mappedPins(feed).get(String(sid));
+  if (!pins || mid == null) return Boolean(pins);
+  for (const tid of tids) if (pins.has(`${mid}|${lv}|${tid}`)) return true;
+  return false;
+}
+
+export function dropRateNote(serverKey) {
+  return serverKey === "legacy"
+    ? '<p class="cardSub">Legacy 普通表按比例、任务怪和警戒怪表按百分数读取。超过 100% 的原值按上限展示，实际掉率未验证。</p>'
+    : "";
+}
+
 // These controls share one contract across the map and catalogues.
 export function bindPills(root, selector, attribute, select) {
   root.querySelector(selector)?.addEventListener("click", ({ target }) => {
@@ -379,9 +449,9 @@ export function dropQuantity(min, max) {
   return min !== max ? ` ×${min}-${max}` : max !== 1 ? ` ×${max}` : "";
 }
 
-export function dropChip(meta, craft, serverKey, variant, [id, min, max, rate], highlight) {
+export function dropChip(meta, craft, serverKey, variant, [id, min, max, rate], highlight, stage) {
   const info = itemDisplay(meta, craft, id);
-  const href = buildHash(`/s/${serverKey}/materials`, { q: info.label, open: id, variant });
+  const href = channelHref(serverKey, "materials", { variant, stage }, { q: info.label, open: id });
   return `<a class="chip${highlight ? " hl" : ""}" href="${esc(href)}">${esc(info.label)} <b>${esc(chanceText(rate))}</b>${esc(dropQuantity(min, max))}</a>`;
 }
 

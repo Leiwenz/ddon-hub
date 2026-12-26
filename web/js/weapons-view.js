@@ -1,7 +1,7 @@
 import { CRAFT_WEAPON_MAP, recipeIndex } from "./recipes.js";
 import {
   bindCatalogueTable, buildHash, catalogueOption, cataloguePager, catalogueRange, chanceText, equipIconHtml, equipmentDisplay, equipmentSearchText, esc, jobIconHtml,
-  foldText, inCatalogueRange, itemDisplay, loadCraft, loadEquipment, loadMapMeta, loadServerPack,
+  foldText, hasMapPins, inCatalogueRange, itemDisplay, loadCraft, loadEquipment, loadMapMeta, loadServerPack,
   monsterDisplayName, snapshotIndex, stageDisplayName, variantsFor, starLabel, valueRange, walletLabel,
 } from "./store.js";
 
@@ -12,7 +12,7 @@ const LEGACY_STATS = { ir: "IR", atk: "物攻", matk: "魔攻", def: "物防", m
 
 // A drop detail uses the first mapped spot with maximum probability per
 // (channel, monster, item). Build once on demand and retain only equipment.
-export const equipmentDropSpots = snapshotIndex((server, equipment, mapMeta) => {
+export const equipmentDropSpots = snapshotIndex((server, equipment, mapMeta, pack) => {
   const spots = new Map();
   for (const [variant, data] of Object.entries(server.variants || {})) {
     const tables = new Map();
@@ -25,7 +25,7 @@ export const equipmentDropSpots = snapshotIndex((server, equipment, mapMeta) => 
       if (!mapMeta.stageToBlock[stage]) continue;
       for (const id of ids || []) {
         const items = tables.get(String(id));
-        if (!items) continue;
+        if (!items || (pack && !hasMapPins(pack, variant, stage, monster, lv, [id]))) continue;
         for (const [item, , , rate] of items) {
           const key = [variant, monster, item].join("|");
           const chance = Number(rate || 0);
@@ -167,14 +167,14 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
     let text;
     let links = "";
     if (source.k === "drop") {
-      const dropSpots = equipmentDropSpots(pack.server, equipment, mapMeta);
+      const dropSpots = equipmentDropSpots(pack.server, equipment, mapMeta, pack);
       const spot = (orderedVars.length ? orderedVars : variantOrder)
         .map((vk) => dropSpots.get(`${vk}|${source.m}|${source.id}`)).find(Boolean);
       const stageLabel = spot ? ` · ${stageDisplayName(meta, spot.stage).label} Lv${spot.lv}` : "";
       text = `${monsterDisplayName(meta, source.m).label} · ${chanceText(spot?.chance ?? source.c)}${stageLabel}`;
-      links = mapLink(spot
-        ? { stage: spot.stage, enemy: source.m, lv: spot.lv, variant: spot.variant, dropItem: source.id }
-        : { enemy: source.m, variant, dropItem: source.id });
+      links = spot
+        ? mapLink({ stage: spot.stage, enemy: source.m, lv: spot.lv, variant: spot.variant, dropItem: source.id })
+        : '<span class="cardSub">暂无可定位点</span>';
     } else if (source.k === "shop") {
       const owners = [...new Set((source.o || []).map((owner) => owner.npc))];
       text = `${owners.join(" / ") || `商店 #${source.id}`} · ${source.p ?? "—"} ${walletLabel(source.w)}`;

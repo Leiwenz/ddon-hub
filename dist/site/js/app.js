@@ -64,7 +64,7 @@ function renderTopbar(meta, serverKey, section) {
           ? `<div class="pills" style="margin:0">
               <a class="pill ${!section ? "on" : ""}" href="#/s/${esc(serverKey)}">总览</a>
               ${Object.entries(sections).map(([key, page]) =>
-                `<a class="pill ${section === key ? "on" : ""}" href="#/s/${esc(serverKey)}/${key}">${esc(page.label)}</a>`
+                `<a class="pill ${section === key ? "on" : ""}" data-section="${key}" href="#/s/${esc(serverKey)}/${key}">${esc(page.label)}</a>`
               ).join("")}
             </div>`
           : `<div class="pills" style="margin:0;align-items:center">
