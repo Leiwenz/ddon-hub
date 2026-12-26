@@ -1,5 +1,6 @@
+import { exchangeText, offerConditions, shopLinks, shopText } from "./shop-offers.js";
 import { buildMaterialDrops } from "./material-drops.js";
-import { recipeIndex } from "./recipes.js";
+import { legacyUpgradeLink, recipeFlags, recipeIndex } from "./recipes.js";
 import {
   buildHash,
   channelHref,
@@ -12,6 +13,7 @@ import {
   itemDisplay,
   loadCraft,
   loadEquipment,
+  loadMapMeta,
   loadServerPack,
   monsterDisplayName,
   bindPills,
@@ -55,12 +57,18 @@ function searchText(meta, { id, disp, drop, gather, shop, exchange }) {
     parts.push(m.zh, m.ja, m.en);
     for (const loc of row.locs) addStage(loc.sid);
   }
-  for (const row of gather) addStage(row.s);
+  for (const row of gather) {
+    addStage(row.s);
+    for (const location of row.locations || EMPTY) parts.push(location.name);
+  }
   for (const row of shop) {
-    parts.push(walletLabel(row.w));
+    parts.push(walletLabel(row.w), "#" + row.id);
     for (const owner of row.o || EMPTY) parts.push(owner.npc);
   }
-  for (const row of exchange) parts.push(row.t || "", row.r || "");
+  for (const row of exchange) {
+    parts.push(row.t, row.c, row.r, row.name);
+    for (const cost of row.cost || EMPTY) parts.push(cost.id, cost.name);
+  }
   return foldText(parts.join(" "), meta.charMap);
 }
 
@@ -69,7 +77,7 @@ export const materialIndex = snapshotIndex((meta, pack, craft, serverKey, varian
   const order = Object.keys(server.variants || {});
   // A stage guide describes only what drops here. Unrelated acquisition
   // methods must not affect counts, ranking, search or expanded details.
-  const { products, uses, gradeTargets, craftRefTag, gradeRefTag } = stage ? {} : recipeIndex(craft, serverKey);
+  const { products, uses, gradeTargets, gradeUses, craftRefTag, gradeRefTag } = stage ? {} : recipeIndex(craft, serverKey);
   const items = stage ? {} : pack.itemSources?.items || {};
   const drops = buildMaterialDrops(pack.server, order, variant, server.defaultVariant || order[0] || "normal", stage);
   const ids = stage ? drops.keys() : new Set([...Object.keys(items), ...drops.keys(), ...products.keys(), ...gradeTargets.keys()]);
@@ -97,7 +105,7 @@ export const materialIndex = snapshotIndex((meta, pack, craft, serverKey, varian
     return {
       id, disp, kinds, counts, totalCount: kinds.reduce((sum, k) => sum + counts[k], 0),
       drop, gather, shop, exchange, craft: recipes, usedInCraft: uses?.get(id) || EMPTY,
-      gradeup, craftRefTag, gradeRefTag, searchText: null,
+      gradeup, usedInGrades: gradeUses?.get(id) || EMPTY, craftRefTag, gradeRefTag, searchText: null,
     };
   }
   for (const id of ids) {
@@ -126,7 +134,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     return;
   }
 
-  const [pack, craft, equipment] = await Promise.all([loadServerPack(serverKey), loadCraft(), loadEquipment()]);
+  const [pack, craft, equipment, mapMeta] = await Promise.all([loadServerPack(serverKey), loadCraft(serverKey), loadEquipment(), loadMapMeta()]);
   if (!root.isConnected) return;
   const gearIcon = (id) => equipment.byId.has(id) ? equipIconHtml(equipment.byId.get(id), 24) : "";
   const { variants, orderVariants, pickVariant } = variantsFor(srvInfo);
@@ -311,6 +319,10 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         const sd = stageDisplayName(meta, g.s);
         const qty = g.q ? (g.q[0] === g.q[1] ? `×${g.q[0]}` : `×${g.q[0]}-${g.q[1]}`) : "";
         const vtag = formatVariantTags(g.v);
+        const locations = (g.locations || EMPTY).map(({ name, pin, rank }) => {
+          const qualifier = pin === "none" && g.pin !== "none" ? "（该地点未定位）" : "";
+          return name + qualifier + (rank ? `（区域等级 ≥ ${rank}）` : "");
+        });
         const mapHref = buildHash(`/s/${serverKey}/map`, {
           stage: g.s,
           gatherItem: entry.id,
@@ -318,9 +330,12 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         });
         return `
           <span class="chip">
-            <span>${esc(sd.label)} ${qty ? `<b>${esc(qty)}</b>` : ""} (${g.n || 1}组)</span>
+            <span>${esc(sd.label)} ${qty ? `<b>${esc(qty)}</b>` : ""} (${g.n}${serverKey === "legacy" ? "条" : "组"})</span>
+            ${g.hiddenRows ? `<span class="tag warn">原表标记隐藏 ${g.hiddenRows} 条</span>` : ""}
+            ${locations.length ? `<span class="cardSub">${esc(locations.join(" / "))}</span>` : ""}
             ${vtag ? `<span class="cardSub">${esc(vtag)}</span>` : ""}
-            <a class="mapBtn" href="${esc(mapHref)}" style="padding:1px 6px;font-size:11px">📍 地图</a>
+            ${g.pin === "none" ? '<span class="cardSub">暂无可定位点</span>' :
+              `<a class="mapBtn" href="${esc(mapHref)}" style="padding:1px 6px;font-size:11px">📍 ${g.pin === "area" ? "区域参考" : "地图"}</a>`}
           </span>`;
       }, { key: "gather", label: "采集点", step: 50 });
       sections.push(
@@ -330,12 +345,10 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
 
     if ((want === "all" || want === "shop") && entry.shop.length > 0) {
       const chips = pagedSources(entry.shop, (sh) => {
-        const owners = [...new Set((sh.o || []).map((o) => o.npc).filter(Boolean))];
-        const where = owners.length
-          ? owners.join(" / ") + (sh.on && sh.on > owners.length ? ` 等 ${sh.on} 处` : "")
-          : `商店 #${sh.id}`;
-        const vtag = formatVariantTags(sh.v);
-        return `<span class="chip" data-shop-id="${esc(sh.id)}">${esc(where)}：<b>${esc(String(sh.p ?? "?"))} ${esc(walletLabel(sh.w))}</b> · 库存 ${sh.st == null ? "不限" : esc(sh.st)}${vtag ? ` (${esc(vtag)})` : ""}</span>`;
+        const vtag = sh.v?.length ? formatVariantTags(sh.v) || "全部频道" : "本服表未分频道";
+        return `<div class="chip" style="flex-wrap:wrap" data-shop-id="${esc(sh.id)}">
+          <span>${esc(shopText(sh, serverKey))}${vtag ? ` (${esc(vtag)})` : ""}</span>
+          ${offerConditions(sh)}${shopLinks(meta, mapMeta, serverKey, channel(sh.v), sh)}</div>`;
       }, { key: "shop", label: "商店" });
       sections.push(
         `<div class="itemSourceGroup"><span class="itemSourceKind">商店 (${entry.shop.length})</span>${chips}</div>`
@@ -344,11 +357,10 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
 
     if ((want === "all" || want === "exchange") && entry.exchange.length > 0) {
       const chips = pagedSources(entry.exchange, (ex) => {
-        const cost = (ex.cost || [])
-          .map((c) => `${itemDisplay(meta, craft, c.id).label}×${c.n}`)
-          .join(" + ");
-        const vtag = formatVariantTags(ex.v);
-        return `<span class="chip">【${esc(ex.t || "")}】${esc(ex.r || "")}${cost ? ` ← ${esc(cost)}` : ""}${vtag ? ` (${esc(vtag)})` : ""}</span>`;
+        const vtag = ex.v?.length ? formatVariantTags(ex.v) || "全部频道" : "本服表未分频道";
+        return `<div class="chip" style="flex-wrap:wrap">
+          <span>${esc(exchangeText(meta, craft, ex))}${vtag ? ` (${esc(vtag)})` : ""}</span>
+          ${offerConditions(ex)}${shopLinks(meta, mapMeta, serverKey, channel(ex.v), ex)}</div>`;
       }, { key: "exchange", label: "兑换记录" });
       sections.push(
         `<div class="itemSourceGroup"><span class="itemSourceKind">兑换 (${entry.exchange.length})</span>${chips}</div>`
@@ -357,14 +369,17 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
 
     if ((want === "all" || want === "craft") && entry.craft.length > 0) {
       const chips = entry.craft
-        .map((rc) => {
+        .map((rc, index) => {
+          const recipe = entry.craft.length > 1 ? index + 1 : undefined;
+          const href = buildHash(`/s/${serverKey}/craft`, { open: entry.id, recipe });
+          const flags = recipeFlags(rc);
           const mats = (rc.m || [])
             .map((m) => {
               const md = itemDisplay(meta, craft, m[0]);
               return `<a class="chip" href="${esc(channelHref(serverKey, "materials", state, { q: md.label, open: m[0] }))}">${esc(md.label)}×${esc(m[1])}</a>`;
             })
             .join(" ");
-          return `<div class="chipRow" style="margin:2px 0;align-items:center">${mats || `<span class="chip">无材料</span>`}<span class="cardSub">（产出×${rc.n || 1}${rc.cost ? `，${rc.cost} ${walletLabel(1)}` : ""}）${esc(entry.craftRefTag)}</span></div>`;
+          return `<div class="chipRow" style="margin:2px 0;align-items:center"><a class="chip" href="${esc(href)}">配方${recipe ? " " + recipe : ""}</a>${mats || `<span class="chip">无材料</span>`}<span class="cardSub">（产出×${rc.n ?? 1}${rc.cost != null ? `，${rc.cost} ${walletLabel(1)}` : ""}）${esc(flags)}${esc(entry.craftRefTag)}</span></div>`;
         })
         .join("");
       sections.push(
@@ -388,6 +403,17 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
       );
     }
 
+    const gradeHref = row => buildHash(`/s/${serverKey}/craft`, { tab: "gradeup", from: row.f, open: row.t });
+    if (entry.usedInGrades.length) {
+      const chips = pagedSources(entry.usedInGrades, ({ row, qty }) => {
+        const target = itemDisplay(meta, craft, row.t).label;
+        return `<a class="chip" href="${esc(gradeHref(row))}">${esc(target)}（需×${esc(qty)}）</a>`;
+      }, { key: "usedInGrades", label: "强化配方" });
+      sections.push(
+        `<div class="itemSourceGroup"><span class="itemSourceKind">用途：可强化 (${entry.usedInGrades.length})${esc(entry.gradeRefTag)}</span>${chips}</div>`
+      );
+    }
+
     if ((want === "all" || want === "gradeup") && entry.gradeup.length > 0) {
       const chips = entry.gradeup
         .map((rg) => {
@@ -395,7 +421,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
             .map((m) => `${itemDisplay(meta, craft, m[0]).label}×${m[1]}`)
             .join(" + ");
           const from = itemDisplay(meta, craft, rg.f).label;
-          return `<span class="chip">由 ${esc(from)} 强化而来${mats ? ` ← ${esc(mats)}` : ""}${rg.cost ? `（${rg.cost} ${walletLabel(1)}）` : ""}${esc(entry.gradeRefTag)}</span>`;
+          return `<a class="chip" href="${esc(gradeHref(rg))}">由 ${esc(from)} 强化而来${mats ? ` ← ${esc(mats)}` : ""}${rg.cost != null ? `（${rg.cost} ${walletLabel(1)}）` : ""}${esc(entry.gradeRefTag)}</a>${legacyUpgradeLink(serverKey, rg.f)}`;
         })
         .join("");
       sections.push(
@@ -448,7 +474,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
       const open = state.open === e.id;
       const activeCount = want === "all" ? e.totalCount : e.counts[want] || 0;
       const kindTags = (want === "all" ? e.kinds : [want])
-        .map((k) => `${KIND_LABELS[k]} ${e.counts[k]}`)
+        .map((k) => `${KIND_LABELS[k]} ${e.counts[k]}${k === "craft" ? e.craftRefTag : k === "gradeup" ? e.gradeRefTag : ""}`)
         .join(" · ");
 
       let preview = "";
@@ -466,10 +492,10 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
         preview = `商店：${sh.o?.[0]?.npc || `#${sh.id}`} (${sh.p} ${walletLabel(sh.w)})`;
       } else if ((want === "all" || want === "exchange") && e.exchange[0]) {
         preview = `兑换：${e.exchange[0].r || e.exchange[0].t}`;
-      } else if (e.craft[0]) {
-        preview = `合成配方`;
-      } else if (e.gradeup[0]) {
-        preview = `强化升级`;
+      } else if ((want === "all" || want === "craft") && e.craft[0]) {
+        preview = "合成配方" + e.craftRefTag;
+      } else if ((want === "all" || want === "gradeup") && e.gradeup[0]) {
+        preview = "强化升级" + e.gradeRefTag;
       }
 
       html += `

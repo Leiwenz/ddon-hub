@@ -69,7 +69,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
     loadEquipment(),
     loadBuilder(),
     loadServerPack(serverKey),
-    loadCraft(),
+    loadCraft(serverKey),
   ]);
   if (!root.isConnected) return;
 
@@ -458,7 +458,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
     const defAuthor = (canUpdate && (activePublished?.meta?.a || localRec?.author)) || loadLastAuthor();
     const defNote = (canUpdate && (activePublished?.meta?.d || localRec?.note)) || "";
     const mainEq = resolveSlot("main");
-    const mainName = mainEq ? slotItemDisplay(mainEq.item, mainEq.tier).label : "";
+    const mainName = mainEq && !mainEq.unavailable ? slotItemDisplay(mainEq.item, mainEq.tier).label : "";
     const skillCount = state.skills.slice(0, 8).filter(Boolean).length;
     const gearCount = totals.usedGearList.length;
 
@@ -786,7 +786,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
           },
           row({ item, names, maxTier }) {
             const st = tierStats(maxTier, item);
-            const statLine = item.kind === "weapon"
+            const statLine = st.missingStats ? `IR ${st.ir} · 基础攻防缺数据，未计入 · 重 ${st.w}` : item.kind === "weapon"
               ? `IR ${st.ir} · 物攻 ${st.atk} · 魔攻 ${st.matk} · 槽 ${maxTier.crest ?? 0}`
               : item.slot === "jewelry"
                 ? `IR ${st.ir}${st.atk ? ` · 物攻 +${st.atk}` : ""}${st.matk ? ` · 魔攻 +${st.matk}` : ""} · 物防 ${st.def} · 魔防 ${st.mdef} · 重 ${st.w}`
@@ -796,7 +796,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
               <button type="button" class="builderPickItem${curEq ? " on" : ""}" data-pick-item="${esc(item.id)}" data-pick-tier="${esc(maxTier.id)}">
                 ${equipIconHtml(item, 36)}
                 <span class="builderPickMain">
-                  <b>${esc(names.label)} <span class="tag accent">${esc(starLabel(maxTier.q))}</span></b>
+                  <b>${esc(names.label)} <span class="tag accent">${esc(starLabel(st.q))}</span></b>
                   <span class="cardSub">${esc(statLine)}</span>
                 </span>
               </button>`;
@@ -1339,7 +1339,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
       if (slotKey === "emblem") {
         const isSelected = selectedSlot === "emblem";
         const embItem = currentEmblemItem();
-        const embName = embItem ? equipmentDisplay(meta, embItem).label : `${jobLabels[state.job] || state.job} 徽章石`;
+        const embName = embItem ? equipmentDisplay(meta, embItem, undefined, serverKey).label : `${jobLabels[state.job] || state.job} 徽章石`;
         const gemList = state.emblem?.gems || [];
         const hasAnyStat = Object.values(state.emblem?.stats || {}).some((v) => Number(v) !== 0);
         const gemCount = gemList.filter(Boolean).length;
@@ -1373,6 +1373,11 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
             <span class="dollSlotPlus">+</span>
           </button>`;
       }
+      if (eq.unavailable) {
+        return `<button type="button" class="dollSlot filled${isSelected ? " active" : ""}" data-doll-slot="${esc(slotKey)}" title="仅有 Legacy 数据，未计入">
+          <span class="dollSlotLabel">#${esc(eq.tier.id)}</span><span class="dollSlotSub">未计入</span>
+        </button>`;
+      }
       const { item, tier, crestCount, plus, crests, rolls, bonuses, innate, isCustom } = eq;
       const disp = slotItemDisplay(item, tier);
       const filledCrests = crests.filter(Boolean);
@@ -1405,7 +1410,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
         <button type="button" class="dollSlot filled${isSelected ? " active" : ""}" data-doll-slot="${esc(slotKey)}" title="${esc(def.label)}：${esc(disp.label)}${plus > 0 ? `+${plus}` : ""}${isCustom ? "（自訂裝備）" : ""}（单击查看/編輯，双击更换）">
           ${equipIconHtml(item, 48)}
           ${crestDots}
-          <span class="dollStarBar">${esc(starText(tier.q))}${rightTag}</span>
+          <span class="dollStarBar">${esc(starText(eq.stats.q))}${rightTag}</span>
         </button>`;
     };
 
@@ -1413,7 +1418,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
       if (selectedSlot === "emblem") {
         const jobName = jobLabels[state.job] || state.job;
         const embItem = currentEmblemItem();
-        const embDisp = embItem ? equipmentDisplay(meta, embItem) : { label: `${jobName}紋章石` };
+        const embDisp = embItem ? equipmentDisplay(meta, embItem, undefined, serverKey) : { label: `${jobName}紋章石` };
         const emStats = state.emblem?.stats || {};
         const emGems = state.emblem?.gems || [null, null, null, null];
         const gemCount = emGems.filter(Boolean).length;
@@ -1514,7 +1519,22 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
           </div>`;
       }
 
+      if (eq.unavailable) {
+        const restore = buildHash("/s/legacy/builder", { b: encodeBuild(state) });
+        return `<div class="ddonInspect emptyInspect">
+          <div class="inspectEmptyBody">
+            <b>${esc(def.label)} · #${esc(eq.tier.id)}</b>
+            <p>此装备仅有 Legacy 数据。已保留原方案，装备和附加效果未计入本服数值。</p>
+            <div class="chipRow">
+              <a class="chip" href="${esc(restore)}">在 Legacy 恢复整套方案</a>
+              <button type="button" data-open-gear="${esc(def.key)}">更换</button>
+              <button type="button" data-clear-gear="${esc(def.key)}">卸下</button>
+            </div>
+          </div>
+        </div>`;
+      }
       const { item, tier, stats, crestCount, baseCrest, plus, maxPlus, crests, rolls, bonuses, innate, isCustom } = eq;
+      const sell = serverKey === "legacy" ? tier.legacySell ?? item.legacySell ?? item.sell : tier.sell ?? item.sell;
       const disp = slotItemDisplay(item, tier);
       const isWeapon = item.kind === "weapon";
 
@@ -1534,9 +1554,12 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
 
       const tierControl = item.tiers.length > 1
         ? `<select class="inspectTierSel" data-change-tier="${esc(def.key)}" aria-label="星级">
-            ${item.tiers.map((t) => `<option value="${esc(t.id)}" ${t.id === tier.id ? "selected" : ""}>${esc(starLabel(t.q))} (IR${tierStats(t, item).ir})</option>`).join("")}
+            ${item.tiers.map((t) => {
+              const effective = tierStats(t, item);
+              return `<option value="${esc(t.id)}" ${t.id === tier.id ? "selected" : ""}>${esc(starLabel(effective.q))} (IR${effective.ir})</option>`;
+            }).join("")}
           </select>`
-        : `<span class="inspectStars">${esc(starText(tier.q))}</span>`;
+        : `<span class="inspectStars">${esc(starText(stats.q))}</span>`;
       const plusControl = !isCustom && maxPlus > 0
         ? `<select class="inspectTierSel" data-change-plus="${esc(def.key)}" aria-label="品質強化擴槽" title="品質強化（擴充紋章槽上限至 4 槽）">
             ${Array.from({ length: maxPlus + 1 }, (_, p) => `<option value="${p}" ${p === plus ? "selected" : ""}>+${p} (${baseCrest + p}槽)</option>`).join("")}
@@ -1558,7 +1581,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
         if (Number(stats.atk || 0) > 0) detailRows.push(["物理攻擊力", `+${stats.atk}`]);
         if (Number(stats.matk || 0) > 0) detailRows.push(["魔法攻擊力", `+${stats.matk}`]);
       }
-      const paramList = tier.params || [];
+      const paramList = stats.params || [];
       let blowS = 0, blowB = 0;
       for (const [pk, pvRaw] of paramList) {
         const pv = Array.isArray(pvRaw) ? Number(pvRaw[0] || 0) : Number(pvRaw || 0);
@@ -1696,10 +1719,10 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
           </div>
 
           <div class="inspectBigStats">
-            ${isWeapon
+            ${stats.missingStats ? '<div class="cardSub">首饰基础攻防缺数据，未计入。已知附加属性照常计算。</div>' : isWeapon
               ? primaryStat(`物理攻擊力 ${physTag}`, stats.atk, itemCrestAtk)
               : primaryStat("物理防禦力", stats.def, itemCrestDef)}
-            ${isWeapon
+            ${stats.missingStats ? "" : isWeapon
               ? primaryStat(`魔法攻擊力 ${eleTag}`, stats.matk, itemCrestMatk)
               : primaryStat("魔法防禦力", stats.mdef, itemCrestMdef)}
           </div>
@@ -1726,7 +1749,7 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
 
           <div class="inspectFoot">
             <span>集市 <b style="color:${item.bazaar ? "var(--ok)" : "var(--err)"}">${item.bazaar ? "OK" : "NG"}</b></span>
-            ${item.sell ? `<span>出售 <b>${Number(item.sell).toLocaleString()} G</b></span>` : ""}
+            ${!isCustom && sell != null ? `<span>出售 <b>${Number(sell).toLocaleString()} G</b></span>` : ""}
             <span class="spacer"></span>
             ${isCustom ? `<span class="cardSub">自訂裝備 · 隨分享連結保存</span>` : `${craftHref ? `<a class="chip" href="${esc(craftHref)}">⚒️ 配方</a>` : ""}<a class="chip" href="${esc(matHref)}">🧪 来源</a>`}
           </div>
@@ -2141,6 +2164,11 @@ export async function renderBuilderView(root, meta, serverKey, query, navigate, 
         </div>
 
         ${pubBannerHtml}
+        <div class="cardSub" style="margin-top:8px">
+          装备以共享资料为基础${serverKey === "legacy" ? "，有 Legacy 记录时采用本服覆盖值" : ""}。纹章参考 Legacy，能力消耗参考 Arrowgene。自填数值仅用于模拟。
+          ${totals.usedGearList.some(row => row.stats.missingStats) ? "<b>所选首饰基础攻防缺数据，未计入。</b>" : ""}
+          ${totals.unavailableGear.length ? `<b>仅有 Legacy 数据，未计入本服数值：${totals.unavailableGear.map(row => esc(row.slotLabel + " #" + row.id)).join("、")}。点击装备格可恢复或卸下。</b>` : ""}
+        </div>
 
         <div class="ddonSheet">
           <div class="ddonTabs" id="bMainTabs" role="tablist">

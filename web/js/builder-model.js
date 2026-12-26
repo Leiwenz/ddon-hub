@@ -301,9 +301,37 @@ const catalogueFor = snapshotIndex((meta, equipment, builder) => {
   };
 });
 
+// The shared search index is immutable. Apply server-specific availability
+// and star ordering without changing other tabs or the saved tier ID.
+function highestTier(item, legacy) {
+  if (!legacy) return item.tiers[item.tiers.length - 1];
+  return item.tiers.reduce((best, next) =>
+    (next.legacy?.q ?? next.q) >= (best.legacy?.q ?? best.q) ? next : best);
+}
+
+const serverOptions = snapshotIndex((slots, legacy) => {
+  const out = new Map();
+  let changed = false;
+  for (const [key, entries] of slots) {
+    const options = [];
+    for (const entry of entries) {
+      if (!legacy && entry.item.legacyOnly) {
+        changed = true;
+        continue;
+      }
+      const maxTier = highestTier(entry.item, legacy);
+      if (maxTier !== entry.maxTier) changed = true;
+      options.push(maxTier === entry.maxTier ? entry : { ...entry, maxTier });
+    }
+    out.set(key, options);
+  }
+  return changed ? out : slots;
+}, 2);
+
 export function createBuildModel(state, meta, serverKey, equipment, builder) {
   const catalogue = catalogueFor(meta, equipment, builder);
-  const { equipBySlot, jobsWithSub, jobLabels, paramLabels, crestParamLabels } = catalogue;
+  const { jobsWithSub, jobLabels, paramLabels, crestParamLabels } = catalogue;
+  const equipBySlot = serverOptions(catalogue.equipBySlot, serverKey === "legacy");
 
   function currentEmblemItem() {
     return equipment.byId.get(JOB_EMBLEM_IDS[state.job]) || null;
@@ -321,22 +349,17 @@ export function createBuildModel(state, meta, serverKey, equipment, builder) {
       const stars = q === 5 ? "★★★★+" : q > 0 ? "★".repeat(Math.min(q, 4)) : "";
       return { label: `${item.nameZh || "自訂裝備"}${stars}`, sub: "自訂 / 私服裝備", zh: item.nameZh || "自訂裝備", ja: "", en: "" };
     }
-    return equipmentDisplay(meta, item, tier?.id);
+    return equipmentDisplay(meta, item, tier?.id, serverKey);
   }
 
   function tierStats(tier, item) {
-    if (!tier?.legacy) return tier;
-    if (serverKey === "legacy") {
-      return { ...tier, ...tier.legacy };
+    if (serverKey !== "legacy" && item?.legacyOnly) return null;
+    if (serverKey !== "legacy" || !tier?.legacy) return tier;
+    const stats = { ...tier, ...tier.legacy };
+    if (tier.missingStats) {
+      stats.missingStats = ["atk", "matk", "def", "mdef"].some(k => tier.legacy[k] == null);
     }
-    if (item?.slot === "jewelry") {
-      const merged = { ...tier };
-      for (const key of ["atk", "matk", "def", "mdef"]) {
-        if (!merged[key] && tier.legacy[key]) merged[key] = tier.legacy[key];
-      }
-      return merged;
-    }
-    return tier;
+    return stats;
   }
 
   function resolveSlot(slotKey) {
@@ -391,8 +414,9 @@ export function createBuildModel(state, meta, serverKey, equipment, builder) {
     }
     const item = equipment.byId.get(g.id);
     if (!item) return null;
-    const tier = item.tiers.find((t) => t.id === g.tierId) || item.tiers[item.tiers.length - 1];
+    const tier = item.tiers.find((t) => t.id === g.tierId) || highestTier(item, serverKey === "legacy");
     const stats = tierStats(tier, item);
+    if (!stats) return { item, tier, unavailable: true, crestCount: 0, crests: [] };
     const canSocketCrest = item.slot !== "jewelry" && item.slot !== "accessory";
     const baseCrest = canSocketCrest ? Math.max(0, Number(tier.crest || 0)) : 0;
     const maxPlus = PLUS_UPGRADE_SLOTS.has(item.slot) && baseCrest < 4 ? Math.min(3, 4 - baseCrest) : 0;
@@ -422,7 +446,7 @@ export function createBuildModel(state, meta, serverKey, equipment, builder) {
     const slayers = new Map();
     const inflicts = new Map();
     const extraEffects = new Map();
-    const usedGearList = [];
+    const usedGearList = [], unavailableGear = [];
     const usedCrestCounts = new Map();
     const bonusAbilities = [];
     const emblemRedGems = [];
@@ -455,6 +479,10 @@ export function createBuildModel(state, meta, serverKey, equipment, builder) {
       if (def.key === "sub" && !jobsWithSub.has(state.job)) continue;
       const eq = resolveSlot(def.key);
       if (!eq) continue;
+      if (eq.unavailable) {
+        unavailableGear.push({ slotLabel: def.label, id: eq.tier.id });
+        continue;
+      }
       const { item, tier, stats, crests, rolls, bonuses, innate, isCustom, plus } = eq;
       const disp = slotItemDisplay(item, tier);
       usedGearList.push({ slotLabel: def.label, item, tier, stats, isCustom, plus });
@@ -469,7 +497,7 @@ export function createBuildModel(state, meta, serverKey, equipment, builder) {
       const rawW = Number(stats.w || 0);
       let itemWeightPct = 0;
 
-      for (const [pk, pvRaw] of tier.params || []) {
+      for (const [pk, pvRaw] of stats.params || []) {
         const pv = Array.isArray(pvRaw) ? Number(pvRaw[0] || 0) : Number(pvRaw || 0);
         applyParam(pk, pv);
       }
@@ -551,7 +579,7 @@ export function createBuildModel(state, meta, serverKey, equipment, builder) {
     maxSt += Number(emS.st || 0);
 
     const embItem = currentEmblemItem();
-    const embName = embItem ? equipmentDisplay(meta, embItem).label : `${jobLabels[state.job] || state.job} 徽章石`;
+    const embName = embItem ? equipmentDisplay(meta, embItem, undefined, serverKey).label : `${jobLabels[state.job] || state.job} 徽章石`;
     for (const g of state.emblem?.gems || []) {
       if (!g) continue;
       if (g.t === "ab" && g.id) {
@@ -579,12 +607,12 @@ export function createBuildModel(state, meta, serverKey, equipment, builder) {
       endurance, healing, guard, maxHp, maxSt,
       weight, crestWeightDown, netWeight,
       elemResists, ailmentResists, slayers, inflicts, extraEffects,
-      usedGearList, usedCrestCounts, totalCost: abilityCost(),
+      usedGearList, unavailableGear, usedCrestCounts, totalCost: abilityCost(),
       bonusAbilities, emblemRedGems,
     };
   }
 
   return {
-    ...catalogue, currentEmblemItem, defaultIconForSlot, slotItemDisplay, tierStats, resolveSlot, abilityCost, computeTotals,
+    ...catalogue, equipBySlot, currentEmblemItem, defaultIconForSlot, slotItemDisplay, tierStats, resolveSlot, abilityCost, computeTotals,
   };
 }

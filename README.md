@@ -11,7 +11,7 @@ DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online（Dragon's Dogma Online�
 |---|---|---|---|---|
 | **DDON Revival** | `live.ddon.org/datas/EnemySpawn{,BR,Custom}.json`（3 玩法变体 + 专属「虛空雷斯塔尼亞」`#4697`） | `live.ddon.org/datas/`（含 `BR` / `Custom` 分频道采集与商店） | 原生合成（2,809 条）+ 强化 | Worker `/api/revival`、`/api/news` |
 | **DDO Rising** | `edelarrow/map-spawns`（`Normal Channels` & `Channel 4`） | 两个频道各自的 `GatheringItem.csv` / `Shop.json` / `SpecialShops.json` | 合成/强化（标注 Revival 参考） | Worker `/api/rising` + Discord Live News 入口 |
-| **LegacyDDON** | `legacyddon.com/api/{enemyspawn,quest-spawns,caution-spawns}`（普通 / 任务怪 / 警戒怪） | `legacyddon.com/api/{gathering,shops,specialshops}` | **原生合成（2,386 条）** + 强化（Revival 参考） | Worker `/api/legacy`、`/api/news` |
+| **LegacyDDON** | `legacyddon.com/api/{enemyspawn,quest-spawns,caution-spawns}`（普通 / 任务怪 / 警戒怪） | `legacyddon.com/api/{gathering,shops,specialshops}` | **原生合成（2,478 条）** + 强化（Revival 参考，可跳至 Legacy 官网核对单件） | Worker `/api/legacy`、`/api/news` |
 
 * **合成与强化分类**：28 个武器 / 防具 / 消耗品 / 加工素材 / 家具等中文分类名。
 * **地图坐标**：快照覆盖 456 个地点，支持 238 个拼接地下城（`pd_pieces` 分段投影），整合 `edelarrow/ddo-map-viewer-normal-channels` 地图入口/地标/采集点、Legacy 任务/警戒怪坐标与游戏实测核对点。
@@ -51,7 +51,7 @@ DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online（Dragon's Dogma Online�
 | 防具与首饰 | `#/s/:server/armors` | 防具、内衬、披风、首饰与时装，带游戏图标，可查看纹章槽及抗性 |
 | 任务图鉴 | `#/s/:server/quests` | 默认显示本服专属页签（含 Revival 官网活动与限时任务），也可筛选全季 819 条主线、世界及个人任务 |
 
-装备与任务档案从 [ddon-reference 的 master 归档](https://codeload.github.com/pacampbell/ddon-reference/tar.gz/refs/heads/master) 读取。装备按 `craft.starBase` 聚合，星级取源表实际属性。可选的 [LegacyDDON 物品接口](https://legacyddon.com/api/items) 提供物理类型、额外装备以及 Legacy 属性差异。在装备详情查看所选服的取得来源，地图链接使用已知位置。
+装备与任务档案从 [ddon-reference 的 master 归档](https://codeload.github.com/pacampbell/ddon-reference/tar.gz/refs/heads/master) 读取。装备按 `craft.starBase` 聚合，星级取源表实际属性。[LegacyDDON 物品接口](https://legacyddon.com/api/items) 提供本服属性、额外装备及合成查询所需的物品目录。其他服缺少首饰数值时会注明未计入。技能倍率来自共用研究资料，不能据此断言各服数值相同。
 
 三个路由均支持 `?open=<ID>`，装备支持基础和星级 ID，同 ID 的两地任务用 `group` 区分。可从 Hub 快搜直达图鉴，从奖励、素材和合成强化页按物品 ID 互跳。任务 NPC 和 Legacy 任务怪在有对应地图记录时提供地图入口。
 
@@ -60,6 +60,7 @@ DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online（Dragon's Dogma Online�
 | DDON Revival 活动与布告栏 | 官网活动卡片、专属限时/联动/自定义任务及 96 组布告栏生成规则 | [LightQuests.json](https://live.ddon.org/datas/LightQuests.json) |
 | DDO Rising 解锁 Flag | 按季筛选，保留原始 QuestNo、FlagNo 和舞台编号。精确 ID 匹配时链接任务，赛季匹配时链接主线章节 | [worldQuestFlags.json](https://raw.githubusercontent.com/edelarrow/ddo-map-viewer-normal-channels/main/resources/worldQuestFlags.json) |
 | LegacyDDON 实时布告栏 | 打开页签会查询当前轮换，可手动刷新。共享图鉴按任务 ID 和区域标记本服有坐标的世界任务怪 | [light-quests](https://legacyddon.com/rpc/light-quests) |
+| [Legacy 任务怪与奖励](https://ddon-hub.com/#/s/legacy/quests?tab=spawns) | 单独显示任务类型、原始变体、等级、奖励及可用的任务怪点位。奖励池与其他服和共用参考分开 | [quest-spawns](https://legacyddon.com/api/quest-spawns) |
 
 五类词库和任务汉化均按 GMD 路径、读取序号及原文标识匹配。工作台批次补充异动和缺项，`gmd_supplement.csv` 优先覆盖同键。任务标题、简介和步骤优先显示中文，保留原英文。上游汉化暂不可用时，继续使用仓库内的 `data/zh-dict.json` 和 `data/zh-quests.json`。[DDON-translation](https://github.com/Sapphiratelaemara/DDON-translation) · [ddon-zh-hant-workbench](https://github.com/Leiwenz/ddon-zh-hant-workbench)
 
@@ -77,6 +78,7 @@ npm run update       # 拉取三服最新数据 + 公告 -> 构建 dist/site -> 
 
 ```bash
 npm run sync:data    # 将三服数据、装备、任务与配装数据写入 src/servers/
+node scripts/sync-data.mjs --keep-translations  # 仅更新服务器资料，保留现有词库
 npm run sync:news    # 抓取官方公告快照到 src/news.js
 npm run build        # 重建 dist/site/ 的页面、静态资源和十个 JSON 分包
 npm run check        # 静态资源、模块语法、Worker 路由、数据契约与离线回归测试

@@ -20,6 +20,17 @@ const recipesByList = new WeakMap();
 const gradesByList = new WeakMap();
 const reference = " ［Revival 参考］";
 
+export function recipeFlags(row) {
+  return [row.hidden ? "原表标记隐藏" : "", row.unlockId ? `解锁编号 ${row.unlockId}` : ""]
+    .filter(Boolean).join(" · ");
+}
+
+// The Legacy item page is authoritative for this item, not the shared costs.
+export function legacyUpgradeLink(serverKey, id) {
+  return serverKey === "legacy" && /^\d+$/.test(id)
+    ? `<a class="chip" href="https://legacyddon.com/itemsearch/${id}" target="_blank" rel="noopener noreferrer">本服官网核对强化 ↗</a>` : "";
+}
+
 export function recipeSource(craft, serverKey) {
   const legacy = serverKey === "legacy" && Array.isArray(craft.legacyCraft) && craft.legacyCraft.length > 0;
   return {
@@ -35,6 +46,15 @@ function append(map, id, value) {
   return map.get(id).push(value);
 }
 
+function quantitiesFor(row) {
+  const quantities = new Map();
+  for (const [item, amount] of row.m || []) {
+    const key = String(item);
+    quantities.set(key, (quantities.get(key) || 0) + Number(amount));
+  }
+  return quantities;
+}
+
 function indexRecipes(rows) {
   if (recipesByList.has(rows)) return recipesByList.get(rows);
   const products = new Map();
@@ -43,12 +63,7 @@ function indexRecipes(rows) {
     const id = String(row.id);
     // Alternate recipe numbers follow the source order for this product.
     const recipe = append(products, id, row);
-    const quantities = new Map();
-    for (const [item, amount] of row.m || []) {
-      const key = String(item);
-      quantities.set(key, (quantities.get(key) || 0) + Number(amount));
-    }
-    for (const [item, qty] of quantities) {
+    for (const [item, qty] of quantitiesFor(row)) {
       append(uses, item, { id, c: Number(row.c), qty, recipe });
     }
   }
@@ -65,12 +80,14 @@ function indexGrades(rows) {
   if (gradesByList.has(rows)) return gradesByList.get(rows);
   const upgrades = new Set();
   const gradeTargets = new Map();
+  const gradeUses = new Map();
   for (const row of rows) {
     upgrades.add(String(row.f));
     upgrades.add(String(row.t));
     append(gradeTargets, String(row.t), row);
+    for (const [id, qty] of quantitiesFor(row)) append(gradeUses, id, { row, qty });
   }
-  const index = { upgrades, gradeTargets };
+  const index = { upgrades, gradeTargets, gradeUses };
   gradesByList.set(rows, index);
   return index;
 }

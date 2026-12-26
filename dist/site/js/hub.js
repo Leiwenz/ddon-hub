@@ -42,8 +42,11 @@ const channels = {
   legacy: [
     {
       vkey: "quest", title: "任务怪分布（Quest Spawns）", accent: "accent", maxVisible: 10,
-      extraLink: { label: "📜 已匹配点位的世界任务", href: buildHash("/s/legacy/quests", { variant: "quest" }) },
-      desc: "收录本服任务怪表中的世界任务、教程、极限任务和支线任务记录。任务图鉴仅链接编号和区域都匹配的世界任务。",
+      extraLinks: [
+        { label: "📜 本服任务怪与奖励", href: buildHash("/s/legacy/quests", { variant: "quest", tab: "spawns" }) },
+        { label: "已匹配点位的世界任务", href: buildHash("/s/legacy/quests", { variant: "quest" }) },
+      ],
+      desc: "收录本服任务怪表中的世界任务、教程、极限任务和支线任务。任务奖励按本服记录展示，另可对照编号与区域都匹配的世界任务。",
     },
     {
       vkey: "caution", title: "警戒怪分布（Caution Spawns）", accent: "warn", maxVisible: 10,
@@ -205,8 +208,8 @@ const hubIndex = snapshotIndex((meta, pack, craft, mapMeta, serverKey) => {
   return { channelGuides: buildChannelGuides(), itemIdx, enemyIdx, placeIdx, jobIdx, craftOnlyIdx };
 });
 
-const extendedIndex = snapshotIndex((meta, craft, equipment, quests, craftOnlyIdx, serverKey, questHash, questIndex) => {
-  const gear = equipment.items.map((item) => ({
+const extendedIndex = snapshotIndex((meta, craft, equipment, quests, craftOnlyIdx, serverKey, questHash, questIndex, serverQuestHits) => {
+  const gear = equipment.items.filter(item => serverKey === "legacy" || !item.legacyOnly).map((item) => ({
     item, label: `${item.kind === "weapon" ? "⚔️" : "🛡️"} ${equipmentDisplay(meta, item).label}`,
     ids: new Set([item.id, ...item.tiers.map((tier) => tier.id)]), hay: equipmentSearchText(meta, item),
   }));
@@ -232,6 +235,7 @@ const extendedIndex = snapshotIndex((meta, craft, equipment, quests, craftOnlyId
         };
       }),
     customQuests,
+    serverQuestHits(meta, craft, equipment, quests, serverKey),
     questIndex(meta, craft, quests, equipment).entries.map(({ quest, hay }) => ({
       label: `📜 ${quest.nameZh || quest.name} · ${quest.groupLabel}`, href: questHash(serverKey, quest),
       ids: new Set([quest.id]), hay,
@@ -258,9 +262,10 @@ export async function renderHub(root, meta, serverKey, navigate) {
     return;
   }
 
-  const [pack, craft, mapMeta] = await Promise.all([loadServerPack(serverKey), loadCraft(), loadMapMeta()]);
+  const [pack, craft, mapMeta] = await Promise.all([loadServerPack(serverKey), loadCraft(serverKey), loadMapMeta()]);
   if (!root.isConnected) return;
   const srcStats = pack.itemSources?.stats || {};
+  const counts = srvInfo.stats?.catalogue || {};
   const variants = srvInfo.variants ? Object.entries(srvInfo.variants) : [];
   const totalSpots = variants.length
     ? variants.reduce((s, [, v]) => s + (v.stats?.spots || 0), 0)
@@ -318,7 +323,7 @@ export async function renderHub(root, meta, serverKey, navigate) {
       id: "map",
       icon: "🗺️",
       title: "互动地图",
-      badge: `${srvInfo.stats?.locations || 0} 地点`,
+      badge: `${counts.locations ?? srvInfo.stats?.locations ?? 0} 地点`,
       desc: "基于本服数据渲染 Leaflet 高清地图，悬停实时查看 (X, Y) 网格坐标，支持按敌人、等级区间、采集点与时间筛选定位。",
       foot: "打开交互式地图 →",
       route: `/s/${serverKey}/map`,
@@ -327,8 +332,8 @@ export async function renderHub(root, meta, serverKey, navigate) {
       id: "enemies",
       icon: "👹",
       title: "敌人图鉴",
-      badge: `${srvInfo.stats?.monsters || 0} 种怪物`,
-      desc: "按频道玩法与等级段严格区分怪物分布与掉落表，点击任意刷新点即可直接跳转到互动地图高亮定位。",
+      badge: `${counts.monsters ?? enemyIdx.length} 种怪物`,
+      desc: "按频道、舞台与等级区分怪物和掉落表，有可用位置的记录可跳转到互动地图。",
       foot: "查看敌人与掉落 →",
       route: `/s/${serverKey}/enemies`,
     },
@@ -336,7 +341,7 @@ export async function renderHub(root, meta, serverKey, navigate) {
       id: "materials",
       icon: "🧪",
       title: "素材与物品",
-      badge: `${srcStats.items || 0} 种来源`,
+      badge: `${counts.items ?? srcStats.items ?? 0} 种物品`,
       desc: "整合本服独立掉落、采集、商店 NPC、特殊兑换与制作强化来源；点击掉落怪或采集点直接跳转地图定位。",
       foot: "检索素材来源 →",
       route: `/s/${serverKey}/materials`,
@@ -366,7 +371,7 @@ export async function renderHub(root, meta, serverKey, navigate) {
       id: "weapons",
       icon: "⚔️",
       title: "武器图鉴",
-      badge: `${meta.phase2Counts?.weapons || 0} 款武器`,
+      badge: `${counts.weapons ?? meta.phase2Counts?.weapons ?? 0} 款武器`,
       desc: "按职业、类别与 IR 查询主副武器，比较星级属性并查阅本服获取来源。",
       foot: "查看武器 →",
       route: `/s/${serverKey}/weapons`,
@@ -375,7 +380,7 @@ export async function renderHub(root, meta, serverKey, navigate) {
       id: "armors",
       icon: "🛡️",
       title: "防具与首饰",
-      badge: `${meta.phase2Counts?.armors || 0} 款防具`,
+      badge: `${counts.armors ?? meta.phase2Counts?.armors ?? 0} 款防具`,
       desc: "浏览防具、披风、首饰和时装，比较物防、魔防、耐性与纹章槽。",
       foot: "查看防具与首饰 →",
       route: `/s/${serverKey}/armors`,
@@ -384,8 +389,8 @@ export async function renderHub(root, meta, serverKey, navigate) {
       id: "quests",
       icon: "📜",
       title: "任务图鉴",
-      badge: `${meta.phase2Counts?.quests || 0} 个任务`,
-      desc: "查阅主线、世界和个人任务的接取地点、前后置任务与各等级奖励。",
+      badge: `${meta.phase2Counts?.quests || 0} 个共用参考任务`,
+      desc: "分开查阅本服公开记录与共用参考中的主线、世界和个人任务。",
       foot: "查看任务 →",
       route: `/s/${serverKey}/quests`,
     },
@@ -494,8 +499,8 @@ export async function renderHub(root, meta, serverKey, navigate) {
     if (!phase2Index) {
       draw(basicHits, "正在搜索装备和任务…");
       phase2Index = Promise.all([loadEquipment(), loadQuests(), import("./quests-view.js")])
-        .then(([equipment, quests, { questHash, questIndex }]) => {
-          return extendedIndex(meta, craft, equipment, quests, craftOnlyIdx, serverKey, questHash, questIndex);
+        .then(([equipment, quests, { questHash, questIndex, serverQuestHits }]) => {
+          return extendedIndex(meta, craft, equipment, quests, craftOnlyIdx, serverKey, questHash, questIndex, serverQuestHits);
         }).catch((error) => {
           phase2Index = null;
           throw error;

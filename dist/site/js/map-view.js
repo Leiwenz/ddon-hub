@@ -1,4 +1,6 @@
+import { matchesShopTarget, shopPinNote, shopPinVisible } from "./shop-offers.js";
 import { fromPx, toPx } from "./map-projection.js";
+import { gatherNodes } from "./gathering.js";
 import { bindSpotList, indexSpots } from "./map-spots.js";
 import {
   buildHash,
@@ -174,12 +176,14 @@ export async function collectEnemyPins(rows, stages, block, drops, state, direct
     if (!point) { unmappedEnemyCount++; continue; }
     const [lat, lng, gx, gy] = point;
     const quest = direct && highlightQuest && variant === "quest" && String(row[8]) === highlightQuest &&
-      (!area || normalizeArea(row[9]) === area);
+      (!area || normalizeArea(row[9]) === area) &&
+      (!state.questRecord || row[10] === state.questRecord);
     const enemy = highlightEnemy ? mid === highlightEnemy && (highlightLv === null || lv === highlightLv)
       : (!direct || !highlightQuest) && (item || tables.size);
     const matchesHighlight = (!highlightStage || sid === highlightStage) &&
       (quest || (enemy && (!tables.size || tables.has(String(tid))) && (!item || tableHasItem(tid, drops, item))));
     enemyPins.push({ mid, sid, lv, tid, flags: row[direct ? 6 : 7], spawnTime, extraLabel: direct ? row[7] : "",
+      questRecord: direct && variant === "quest" ? row[10] : undefined,
       lat, lng, gx, gy, wx, wz, matchesHighlight: Boolean(matchesHighlight) });
   }
   return { enemyPins, unmappedEnemyCount };
@@ -195,7 +199,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
   const [mapMeta, pack, craft, L] = await Promise.all([
     loadMapMeta(),
     loadServerPack(serverKey),
-    loadCraft(),
+    loadCraft(serverKey),
     loadLeaflet(),
   ]);
   if (!root.isConnected || signal?.aborted) return;
@@ -221,7 +225,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
       .filter(Boolean)
   );
   const qBlock = query.get("block") || "";
-  const qShop = query.get("shop") || "";
+  let targetOffer = query.has("shop") || query.has("exchange");
   const qVar = query.get("variant") || "";
   const qQuest = serverKey === "legacy" && qVar === "quest" ? query.get("quest") || "" : "";
   const qQuestArea = qQuest ? normalizeArea(query.get("area")) : "";
@@ -314,6 +318,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     lvMax: qLv !== null && Number.isFinite(qLv) ? String(qLv) : "",
     highlightEnemy: qEnemy,
     highlightQuest: qQuest,
+    questRecord: qQuest ? query.get("record") || "" : "",
     highlightLv: qLv,
     highlightGatherItem: qGatherItem,
     highlightDropItem: qDropItem,
@@ -661,45 +666,37 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     if (state.layers.shops) {
       let targetShop;
       for (const sh of mapMeta.shops || []) {
-        if (sh[0] !== state.blockId) continue;
+        if (sh[0] !== state.blockId || !blockStages.has(sh[5]) || !shopPinVisible(sh, serverKey, state.variant)) continue;
         const [, wx, wz, npc, shopId] = sh;
+        const special = sh[8] === "exchange";
+        const color = special ? "#c084fc" : "#e0b153";
         const [lat, lng, gx, gy] = toLatLng(wx, wz, block);
         const marker = L.circleMarker([lat, lng], {
           radius: 5,
-          color: "#e0b153",
-          fillColor: "#e0b153",
+          color,
+          fillColor: color,
           fillOpacity: 0.85,
           weight: 1.5,
         }).addTo(layerGroups.shops);
         marker.bindPopup(
-          `<div><b>商店 NPC：${esc(npc)}</b><div class="cardSub">Shop #${esc(String(shopId))} · 坐标 (${gx}, ${gy})</div></div>`
+          `<div><b>${special ? "兑换" : "商店"} NPC：${esc(npc)}</b><div class="cardSub">${special ? "兑换类型 " : "Shop #"}${esc(String(shopId))} · 坐标 (${gx}, ${gy})${shopPinNote(sh)}</div></div>`
         );
-        if (!targetShop && String(shopId) === qShop) targetShop = marker;
+        if (targetOffer && !targetShop && matchesShopTarget(sh, query)) targetShop = marker;
       }
-      targetShop?.openPopup();
+      if (targetShop) {
+        map.setView(targetShop.getLatLng(), Math.max(map.getZoom(), 0.75), { animate: false });
+        targetShop.openPopup();
+        targetOffer = false;
+      }
     }
 
     // 2. Gather points in this block
-    const serverGatherAll = pack.mapGather || {};
-    const serverGatherVar =
-      serverKey === "legacy"
-        ? serverGatherAll
-        : serverGatherAll[state.variant] || serverGatherAll.normal || {};
-
+    const legacy = serverKey === "legacy";
+    const gather = legacy ? pack.mapGather : pack.mapGather?.[state.variant];
     const gatheredPins = [];
-    for (const [sid, info] of blockStages.entries()) {
-      if (!info.stageNo) continue;
-      const pts = mapMeta.gatherPoints?.[info.stageNo] || [];
-      const stageData = serverGatherVar[sid];
-      for (const pt of pts) {
+    for (const sid of blockStages.keys()) {
+      for (const { pt, items } of gatherNodes(mapMeta, gather, sid, legacy)) {
         const [gtype, gid, posId, wx, wz] = pt;
-        let items = [];
-        if (serverKey === "legacy") {
-          items = Array.isArray(stageData) ? stageData : [];
-        } else if (stageData && typeof stageData === "object") {
-          items = stageData[`${gid}:${posId}`] || [];
-        }
-        if (items.length === 0) continue;
         const [lat, lng, gx, gy] = toLatLng(wx, wz, block);
         const matchesHighlight =
           state.highlightGatherItem &&
@@ -719,13 +716,17 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
 
           const stDisp = stageDisplayName(meta, sid);
           const itemRows = priorityItems(items, state.highlightGatherItem)
-            .slice(0, 16)
             .map((it) => {
               const idisp = itemDisplay(meta, craft, it[0]);
-              const qty = serverKey === "legacy" ? `×${it[1]}-${it[2]}` : it[1] !== it[2] ? `×${it[1]}-${it[2]}` : `×${it[1]}`;
+              const qty = it[1] !== it[2] ? `×${it[1]}-${it[2]}` : `×${it[1]}`;
+              const origin = legacy ? (it[4] ? " · 指定点" : " · 区域参考") : "";
+              const rank = legacy && it[7] ? ` · 区域等级 ≥ ${esc(it[7])}` : "";
+              const quality = legacy ? it[8] : it[4];
+              const flags = (quality ? ` · Quality ${esc(quality)}` : "") +
+                (!legacy && it[5] ? " · 原表标记隐藏" : "");
               const prob = serverKey !== "legacy" && it[3] != null ? ` <b>${esc(chanceText(it[3]))}</b>` : "";
               const isHl = Boolean(state.highlightGatherItem && String(it[0]) === String(state.highlightGatherItem));
-              return `<a class="chip${isHl ? " hl" : ""}" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: idisp.label, open: it[0], variant: state.variant }))}">${esc(idisp.label)} ${qty}${prob}</a>`;
+              return `<a class="chip${isHl ? " hl" : ""}" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: idisp.label, open: it[0], variant: state.variant }))}">${esc(idisp.label)} ${qty}${prob}${origin}${rank}${flags}</a>`;
             })
             .join("");
 
@@ -733,8 +734,8 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
             <div>
               <b>${esc(gatherTypeLabel(gtype))}</b> <span class="tag">${esc(stDisp.label)}</span>
               <div class="cardSub">坐标 (${gx}, ${gy}) · Group ${gid} / Pos ${posId}</div>
-              ${serverKey === "legacy" ? `<div class="cardSub">Legacy 本服仅提供本区域采集汇总（共 ${items.length} 项，未细分单点）</div>` : ""}
-              <div class="chipRow" style="margin-top:6px">${itemRows}</div>
+              ${legacy && items.some(row => !row[4]) ? '<div class="cardSub">区域参考按 Legacy 地图的采集类型和区域筛选，未指定单点。</div>' : ""}
+              <div class="chipRow" style="margin-top:6px;max-height:40vh;overflow:auto">${itemRows}</div>
             </div>
           `);
           gatheredPins[gatheredPins.length - 1].marker = marker;
@@ -775,6 +776,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
             <div class="cardSub">${esc(md.ja || md.en || "")} · ${esc(pin.mid)}</div>
             <div class="cardSub" style="margin-top:3px">区域：${esc(sd.label)} · 坐标 (${pin.gx}, ${pin.gy})${pin.spawnTime ? ` · 时段 ${esc(pin.spawnTime)}` : ""}</div>
             ${pin.extraLabel ? `<div class="cardSub">任务/点位：${esc(pin.extraLabel)}</div>` : ""}
+            ${pin.questRecord ? `<a class="chip" href="${esc(buildHash("/s/legacy/quests", { tab: "spawns", record: pin.questRecord }))}">查看本服任务与奖励</a>` : ""}
             ${buildDropHtml(pin.tid, vDrops, scope.stage)}
             <div style="margin-top:8px">
               <a class="mapBtn" href="${esc(channelHref(serverKey, "enemies", scope, { q: md.label, open: pin.mid }))}">${scope.stage ? "查看虚空敌人详情" : "在敌人图鉴查看全部地点"} →</a>
@@ -786,7 +788,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     }
 
     spots.reset(indexSpots(meta, craft, state, enemyPins, gatheredPins, vDrops));
-    summaryEl.textContent = `当前地图：怪物 ${enemyPins.length} 处${unmappedEnemyCount ? `（另有 ${unmappedEnemyCount} 处无坐标）` : ""} · 采集/宝箱 ${gatheredPins.length} 处`;
+    summaryEl.textContent = `当前地图：怪物 ${enemyPins.length} 处${unmappedEnemyCount ? `（另有 ${unmappedEnemyCount} 处无坐标）` : ""} · 采集/宝箱 ${gatheredPins.length} 处${legacy && gatheredPins.some(pin => pin.items.some(row => !row[4])) ? "（含区域参考）" : ""}`;
 
     if (autoFocusTarget) {
       const targetPin =
@@ -822,6 +824,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
   let autoGatherTab = Boolean(qGatherItem);
 
   function clearHighlights(stage = "", clearAll = false) {
+    targetOffer = false;
     // Drop only values supplied by the previous link, not manual searches.
     for (const [id, key] of Object.entries(filters)) {
       if (clearAll || preset.has(key)) state[key] = root.querySelector("#" + id).value = "";
@@ -835,7 +838,7 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     }
     autoGatherTab = false;
     root.querySelector("#clearHighlightBtn")?.remove();
-    state.highlightEnemy = state.highlightQuest = "";
+    state.highlightEnemy = state.highlightQuest = state.questRecord = "";
     state.highlightLv = null;
     state.highlightGatherItem = state.highlightDropItem = "";
     state.highlightDropTables = new Set();

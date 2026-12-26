@@ -56,7 +56,13 @@ function loadData(name, index = data => data) {
 
 export const loadMeta = () => loadData("meta", prepareMeta);
 export const loadMapMeta = () => loadData("map-meta");
-export const loadCraft = () => loadData("craft");
+const legacyCraftView = snapshotIndex(craft => ({
+  ...craft, displayStars: { ...craft.displayStars, ...craft.legacyStars }, localNames: craft.legacyNames,
+}));
+export async function loadCraft(serverKey) {
+  const craft = await loadData("craft");
+  return serverKey === "legacy" ? legacyCraftView(craft) : craft;
+}
 export const loadSkills = () => loadData("skills");
 export const loadQuests = () => loadData("quests");
 export const loadServerPack = serverKey => loadData(`server-${serverKey}`);
@@ -228,10 +234,11 @@ export function itemDisplay(meta, craft, iid) {
   const starBase = craft?.starBase || {};
   const starOf = craft?.starOf || {};
   const baseId = starBase[key] || key;
-  const star = starOf[key] || 0;
+  const star = craft?.displayStars?.[key] ?? starOf[key] ?? 0;
   const stars = starMarks(star);
   const row = meta?.itemNames?.[baseId] || meta?.itemNames?.[key] || {};
-  const name = row.zh || row.ja || row.en || key;
+  const en = row.en || craft?.localNames?.[key] || "";
+  const name = row.zh || row.ja || en || key;
   const ja = row.ja ? row.ja + stars : "";
   return {
     id: key,
@@ -239,15 +246,15 @@ export function itemDisplay(meta, craft, iid) {
     jaLabel: ja,
     zh: row.zh ? row.zh + stars : "",
     ja,
-    en: row.en ? row.en + stars : "",
+    en: en ? en + stars : "",
     star,
   };
 }
 
-export function equipmentDisplay(meta, item, id) {
+export function equipmentDisplay(meta, item, id, serverKey) {
   const tier = id == null ? null : item.tiers.find((entry) => entry.id === String(id));
   const row = meta.itemNames[item.id] || meta.itemNames[id] || meta.itemNames[item.tiers[0].id] || {};
-  const stars = starMarks(tier?.q);
+  const stars = starMarks(serverKey === "legacy" ? tier?.legacy?.q ?? tier?.q : tier?.q);
   const nameZh = item.nameZh || row.zh;
   const zh = nameZh ? nameZh + stars : "";
   const ja = row.ja ? row.ja + stars : "";
@@ -269,7 +276,7 @@ export function equipmentHash(serverKey, item, id = item.id) {
 
 export function equipmentAttributeLink(equipment, serverKey, id) {
   const item = equipment?.byId.get(String(id));
-  if (!item) return "";
+  if (!item || (item.legacyOnly && serverKey !== "legacy")) return "";
   const label = item.kind === "weapon" ? "⚔️ 武器属性" : "🛡️ 防具属性";
   return `<a class="chip" href="${esc(equipmentHash(serverKey, item, id))}">${label}</a>`;
 }
@@ -322,7 +329,11 @@ const WALLET_LABELS = {
   1: "金幣",
   2: "R點 (RP)",
   3: "血珠 (BO)",
+  4: "Silver Tickets",
+  6: "Rental Points (RP)",
   9: "高階血珠 (HO)",
+  11: "Adventure Pass Points (BP)",
+  14: "金龍印",
   15: "銀龍印",
   16: "紅龍印",
 };

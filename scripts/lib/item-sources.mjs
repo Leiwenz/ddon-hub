@@ -1,3 +1,4 @@
+import { gatherNodes } from "../../web/js/gathering.js";
 import { parseCsvObjects } from "./sources.mjs";
 
 function bucket(map, key, Type = Map) {
@@ -54,7 +55,7 @@ export function collectDropsForServer(server) {
   return out;
 }
 
-// CSV counts a group once (last quantity wins), Legacy counts every row.
+// CSV counts each group once, Legacy counts every row.
 // Both keep individual map points and report the per-stage quantity envelope.
 function addGather(items, iid, sid, lo, hi) {
   const stages = bucket(items, iid);
@@ -63,15 +64,34 @@ function addGather(items, iid, sid, lo, hi) {
   row.n++;
   row.q[0] = Math.min(row.q[0], lo);
   row.q[1] = Math.max(row.q[1], hi);
+  return row;
 }
 
-function gathering(items, gather) {
+function gathering(items, gather, map, locations) {
+  const legacy = Boolean(locations);
+  if (map) {
+    for (const stages of items.values()) {
+      for (const source of stages.values()) source.pin = "none";
+    }
+    for (const sid of Object.keys(gather)) {
+      for (const { items: matches } of gatherNodes(map, gather, sid, legacy)) {
+        for (const node of matches) {
+          const [iid, , , , spot] = node;
+          const source = items.get(iid).get(sid);
+          const location = locations?.get(node);
+          if (location) location.pin = spot ? "exact" : "area";
+          if (!legacy || spot) delete source.pin;
+          else if (source.pin) source.pin = "area";
+        }
+      }
+    }
+  }
   const sources = new Map();
   for (const [iid, stages] of items) sources.set(iid, [...stages.values()]);
   return { sources, gather };
 }
 
-export function parseGatherCsv(text) {
+export function parseGatherCsv(text, map) {
   const groups = new Map(), items = new Map(), gather = {};
   for (const row of parseCsvObjects(text)) {
     const iid = row.ItemId?.trim();
@@ -81,21 +101,35 @@ export function parseGatherCsv(text) {
     const pos = row.PosId?.trim();
     const lo = Number.parseInt(row.ItemNum, 10) || 0;
     const hi = Number.parseInt(row.MaxItemNum, 10) || 0;
+    const quality = Number(row.Quality || 0);
+    const hidden = /^true$/i.test(row.IsHidden?.trim());
     if (sid && gid && pos) {
       const nodes = gather[sid] ??= {};
       const chance = Math.round(Number(row.DropChance) * 100) / 100;
-      (nodes[gid + ":" + pos] ??= []).push([iid, lo, hi, chance]);
+      const node = [iid, lo, hi, chance];
+      if (quality || hidden) node.push(quality, hidden);
+      (nodes[gid + ":" + pos] ??= []).push(node);
     }
-    bucket(groups, iid).set(sid + "|" + gid, [sid, lo, hi]);
+    const spots = bucket(groups, iid);
+    const key = sid + "|" + gid;
+    const range = spots.get(key);
+    if (range) {
+      range[1] = Math.min(range[1], lo);
+      range[2] = Math.max(range[2], hi);
+      if (hidden) range[3]++;
+    } else spots.set(key, [sid, lo, hi, Number(hidden)]);
   }
   for (const [iid, spots] of groups) {
-    for (const [sid, lo, hi] of spots.values()) addGather(items, iid, sid, lo, hi);
+    for (const [sid, lo, hi, hidden] of spots.values()) {
+      const source = addGather(items, iid, sid, lo, hi);
+      if (hidden) source.hiddenRows = (source.hiddenRows || 0) + hidden;
+    }
   }
-  return gathering(items, gather);
+  return gathering(items, gather, map);
 }
 
-export function parseLegacyGatherJson(data) {
-  const items = new Map(), gather = {};
+export function parseLegacyGatherJson(data, map) {
+  const items = new Map(), gather = {}, locations = new Map();
   for (const [stage, rows] of Object.entries(data?.byStage || {})) {
     if (!Array.isArray(rows)) continue;
     for (const row of rows) {
@@ -105,11 +139,32 @@ export function parseLegacyGatherJson(data) {
       const lo = Number.parseInt(row.min_amount, 10) || 1;
       const max = Number.parseInt(row.max_amount, 10);
       const hi = max > 0 ? Math.max(lo, max) : lo;
-      (gather[sid] ??= []).push([iid, lo, hi, row.type || "", row.is_spot ? 1 : 0]);
-      addGather(items, iid, sid, lo, hi);
+      const layout = row.spot_stage_layout_id;
+      const node = [iid, lo, hi, row.type || "", row.is_spot ? 1 : 0];
+      if (row.is_spot) node.push(layout?.group_id ?? null, row.spot_pos_id ?? null);
+      else if (row.area != null) node.push(row.area);
+      const rank = row.area_rank_minimum || 0;
+      if (rank > 0 || row.quality) {
+        while (node.length < 7) node.push(null);
+        node.push(rank);
+        if (row.quality) node.push(row.quality);
+      }
+      (gather[sid] ??= []).push(node);
+      const source = addGather(items, iid, sid, lo, hi);
+      if (row.location) {
+        const names = source.locations ??= [];
+        let location = names.find(entry => entry.name === row.location && (entry.rank || 0) === rank);
+        if (!location) {
+          location = { name: row.location, pin: "none" };
+          if (rank > 0) location.rank = rank;
+          names.push(location);
+        }
+        locations.set(node, location);
+      }
     }
   }
-  return gathering(items, gather);
+  if (data?.lestaniaGatheringGroupToArea) gather.lestaniaGatheringGroupToArea = data.lestaniaGatheringGroupToArea;
+  return gathering(items, gather, map, locations);
 }
 
 export function parseShopsJson(shops, owners) {
@@ -119,6 +174,9 @@ export function parseShopsJson(shops, owners) {
     const owner = owners.get(id);
     for (const good of data?.GoodsParamList || []) {
       const entry = { k: "shop", id, w: data.WalletType, p: good.Price, st: good.Stock, sn: sizes.get(id) };
+      if (good.Requirements?.length) entry.req = good.Requirements;
+      if (good.HideIfReqsUnmet) entry.hide = true;
+      if (good.SalesPeriodStart || good.SalesPeriodEnd) entry.sale = [good.SalesPeriodStart, good.SalesPeriodEnd];
       if (owner?.length) {
         entry.o = owner.slice(0, 4).map(({ npc, xy, conti }) => ({ npc, ...(xy && { xy }), ...(conti && { conti }) }));
         entry.on = owner.length;
@@ -134,9 +192,17 @@ export function parseSpecialShopsJson(data) {
   for (const shop of data?.shops || []) {
     for (const cat of shop.categories || []) {
       for (const appr of cat.appraisals || []) {
-        const cost = (appr.base_items || []).map(b => ({ id: String(b.item_id), n: b.amount }));
-        for (const p of appr.pool || []) {
-          bucket(out, String(p.item_id), Array).push({ k: "exchange", t: shop.shop_type, c: cat.label, r: appr.label, cost });
+        const cost = (appr.base_items || []).map(b => ({ id: String(b.item_id), n: b.amount, ...(b.name && { name: b.name }) }));
+        const pool = appr.pool || [];
+        for (const [index, p] of pool.entries()) {
+          const entry = { k: "exchange", t: shop.shop_type, c: cat.label, r: appr.label, cost };
+          if (p.amount != null) entry.n = p.amount;
+          if (p.name) entry.name = p.name;
+          if (p.crests?.length) entry.crests = p.crests;
+          // A pool can contain the same item more than once. The slot preserves
+          // each occurrence when identical channel offers are combined.
+          if (pool.length > 1) entry.pool = [index + 1, pool.length];
+          bucket(out, String(p.item_id), Array).push(entry);
         }
       }
     }

@@ -7,20 +7,23 @@
  *   - DDO Rising   (edelarrow/map-spawns: Normal Channels + Channel 4)
  *   - LegacyDDON   (legacyddon.com/api: enemyspawn, quest-spawns, caution-spawns, gathering, shops, specialshops, recipes)
  *   - Map coords   (edelarrow/ddo-map-viewer-normal-channels)
- *   - Equipment and quests (pacampbell/ddon-reference, optional Legacy items)
+ *   - Equipment and quests (pacampbell/ddon-reference, Legacy items)
  *
  * Uses repo-local `data/zh-dict.json` (no external ~/Downloads or ~/.dsh paths).
  * Always fetches fresh live data by default. Pass `--cache-dir <dir>` only for local debugging.
  */
-import { createHash } from "node:crypto";
+import { buildCraftData, fetchLegacyCraft } from "./lib/craft.mjs";
 import {
   collectDropsForServer, legacyDropChance, mergeVariantMaps, normalizeChance, parseGatherCsv,
-  parseLegacyGatherJson, parseShopsJson, parseSpecialShopsJson,
+  parseLegacyGatherJson,
 } from "./lib/item-sources.mjs";
+import { buildShopSources } from "./lib/shop-sources.mjs";
 import { packSnapshots, readSnapshot } from "../build/snapshots.js";
 import fs from "node:fs";
 import { buildCoordsData } from "./lib/coordinates.mjs";
 import { refreshPositionCoverage } from "./lib/position-coverage.mjs";
+import { legacyQuestRecords } from "./lib/legacy-quests.mjs";
+import { attachItemQuality, legacyItemNames } from "./lib/item-quality.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildBuilderData, buildEquipment, buildQuests, buildServerQuestData } from "./lib/catalogues.mjs";
@@ -42,7 +45,6 @@ import {
   fetchRisingChannels,
   fetchText,
   fetchTranslations,
-  findContainingField,
   formatEnemyId,
   lookupNameEntry,
   mapConcurrent,
@@ -50,7 +52,6 @@ import {
   parseCsvObjects,
   resolveMonsterZh,
   resolveStageZh,
-  toGrid,
   writeJsonAtomic,
 } from "./lib/sources.mjs";
 
@@ -59,14 +60,6 @@ const ROOT = path.resolve(__dirname, "..");
 const OUT_DIR = path.join(ROOT, "src", "servers");
 const ZH_DICT_PATH = path.join(ROOT, "data", "zh-dict.json");
 const ZH_QUESTS_PATH = path.join(ROOT, "data", "zh-quests.json");
-const CRAFT_CATEGORY_NAMES = {
-  "1": "单手剑", "2": "盾牌", "3": "弓", "4": "法杖", "5": "大盾", "6": "法棒",
-  "7": "匕首", "8": "大杖", "9": "魔弓", "10": "双手剑", "11": "炼金护手", "12": "灵枪",
-  "13": "头部防具", "14": "胴部防具", "15": "腕部防具", "16": "脚部防具",
-  "17": "胴部内衬", "18": "脚部内衬", "19": "披风", "20": "饰品", "21": "提灯",
-  "22": "套装外观", "23": "消耗品", "24": "特殊箭矢", "25": "加工素材", "26": "特殊制作",
-  "27": "家具与家居", "28": "魔剑",
-};
 
 function parseArgs(argv) {
   let cacheDir = null;
@@ -76,7 +69,7 @@ function parseArgs(argv) {
       i++;
     }
   }
-  return { cacheDir };
+  return { cacheDir, keepTranslations: argv.includes("--keep-translations") };
 }
 
 function parseSpawn(spawn, ensureMonster, ensureStage, ensureItem, chance = normalizeChance) {
@@ -232,7 +225,7 @@ function packMapSpawns(payload, spots) {
   };
 }
 
-function packLegacyMapSpawns(payload, spots, labelKey) {
+function packLegacyMapSpawns(payload, spots, labelKey, questKeys) {
   const spawns = [];
   for (const [i, spawn] of payload.spawns.entries()) {
     const { x, z } = spawn.Position || {};
@@ -241,212 +234,10 @@ function packLegacyMapSpawns(payload, spots, labelKey) {
     spawns.push([
       mid, sid, lv, dropId, Math.round(x), Math.round(z),
       spawn.IsBossGauge ? 1 : 0, spawn[labelKey] || "",
-      ...(labelKey === "questTitle" ? [spawn.questId ?? null, spawn.areaId || ""] : []),
+      ...(questKeys ? [spawn.questId ?? null, spawn.areaId || "", questKeys[i]] : []),
     ]);
   }
   return { spawns };
-}
-
-function buildCraftData(craftRaw, gradeRaw, capturedAt, allItems = new Map()) {
-  const craft = [];
-  const craftMade = new Set();
-  const craftMats = new Set();
-  for (const cat of craftRaw || []) {
-    const cid = cat.Category;
-    for (const r of cat.RecipeList || []) {
-      const iid = String(r.ItemID);
-      const mats = (r.CraftMaterialList || []).map((m) => [String(m.ItemId), m.Num || 1]);
-      craft.push({
-        c: cid,
-        id: iid,
-        n: r.Num || 1,
-        t: r.Time,
-        cost: r.Cost,
-        r: r.NeedRank,
-        m: mats,
-      });
-      craftMade.add(iid);
-      for (const m of mats) craftMats.add(m[0]);
-    }
-  }
-
-  const gradeup = [];
-  const baseOf = {};
-  const starOf = {};
-  let chains = 0;
-
-  for (const cat of gradeRaw || []) {
-    const cid = cat.Category;
-    const rl = cat.RecipeList || [];
-    const byItem = new Map();
-    const targets = new Set();
-    for (const r of rl) {
-      byItem.set(String(r.ItemID), r);
-      targets.add(String(r.GradeupItemID));
-    }
-    for (const start of byItem.keys()) {
-      if (targets.has(start)) continue;
-      const chain = [];
-      const seen = new Set();
-      let cur = start;
-      while (cur && !seen.has(cur)) {
-        seen.add(cur);
-        chain.push(cur);
-        const nxt = byItem.get(cur);
-        cur = nxt ? String(nxt.GradeupItemID) : null;
-      }
-      chains++;
-      // Only treat steps sharing the same base Japanese item name (or unnamed upgrade tiers)
-      // as star-upgrade chains; cross-item conversions (e.g. color swaps) keep independent names/groups.
-      const jaOf = (id) => allItems.get(id)?.ja || "";
-      let curBase = chain[0];
-      let curStar = 0;
-      for (let i = 0; i < chain.length; i++) {
-        if (i > 0) {
-          const prevJa = jaOf(chain[i - 1]);
-          const nextJa = jaOf(chain[i]);
-          if (prevJa && nextJa && prevJa !== nextJa) {
-            curBase = chain[i];
-            curStar = 0;
-          } else {
-            curStar++;
-          }
-        }
-        baseOf[chain[i]] = curBase;
-        starOf[chain[i]] = curStar;
-      }
-      for (let i = 0; i < chain.length - 1; i++) {
-        const src = chain[i];
-        const dst = chain[i + 1];
-        const r = byItem.get(src);
-        const mats = (r.CraftMaterialList || []).map((m) => [String(m.ItemId), m.Num || 1]);
-        gradeup.push({
-          c: cid,
-          f: src,
-          t: dst,
-          star: starOf[dst] || 0,
-          cost: r.Cost,
-          m: mats,
-        });
-      }
-    }
-  }
-
-  const starBaseOut = {};
-  const starOfOut = {};
-  for (const [k, v] of Object.entries(starOf)) {
-    if (v > 0) {
-      starOfOut[k] = v;
-      starBaseOut[k] = baseOf[k];
-    }
-  }
-
-  return {
-    capturedAt,
-    source: {
-      craft: `${REVIVAL_BASE}CraftingRecipes.json`,
-      gradeup: `${REVIVAL_BASE}CraftingRecipesGradeUp.json`,
-      legacyCraft: `${LEGACY_BASE}recipes`,
-    },
-    legend:
-      "Revival 合成与强化来自 Revival 官方 Wiki，Legacy 原生合成来自 LegacyDDON 配方接口。强化的星级按 Revival 强化链位置推导（基础 → ★ → ★★ → ★★★ → ★★★★）。Rising 合成与强化及 Legacy 强化使用 Revival 参考表。",
-    categoryNames: CRAFT_CATEGORY_NAMES,
-    craft,
-    gradeup,
-    starBase: starBaseOut,
-    starOf: starOfOut,
-    stats: {
-      craftCategories: (craftRaw || []).length,
-      recipes: craft.length,
-      madeItems: craftMade.size,
-      materialItems: craftMats.size,
-      gradeupCategories: (gradeRaw || []).length,
-      chains,
-      gradeupSteps: gradeup.length,
-    },
-  };
-}
-
-async function fetchLegacyCraft(craft, fetchOpts) {
-  const productIds = new Set(craft.map((r) => r.id));
-  productIds.add("34");
-  const ids = [...productIds];
-  const batches = [];
-  for (let i = 0; i < ids.length; i += 100) {
-    batches.push(ids.slice(i, i + 100));
-  }
-
-  const payloads = await mapConcurrent(batches, 4, async (batch, index) => {
-    const query = batch.join(",");
-    const hash = createHash("sha256").update(query).digest("hex");
-    try {
-      return await fetchJson(`${LEGACY_BASE}recipes?ids=${query}`, fetchOpts(`legacy-recipes-${hash}.json`, { optional: true }));
-    } catch (err) {
-      console.warn(`[warn] Legacy recipes batch ${index + 1} failed: ${err.message}`);
-      return null;
-    }
-  });
-
-  const recipes = [];
-  const seen = new Set();
-  for (const payload of payloads) {
-    if (!payload) continue;
-    const entries = Object.values(payload.recipes ?? payload.byItem ?? payload.items ?? payload);
-    for (const r of entries.flatMap((entry) => entry?.recipes ?? entry)) {
-      if (r?.type !== "craft" || r.isHide || r.itemId == null) continue;
-      const recipe = {
-        c: r.category,
-        id: String(r.itemId),
-        n: r.num || 1,
-        t: r.time,
-        cost: r.cost,
-        r: r.needRank,
-        m: (Array.isArray(r.materials) ? r.materials : []).map((m) => [String(m.itemId), m.num || 1]),
-      };
-      const key = r.recipeId == null || r.recipeId === "" ? JSON.stringify(recipe) : `id:${r.recipeId}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      recipes.push(recipe);
-    }
-  }
-  return recipes;
-}
-
-function buildShopOwnership(shopsFunc, npcIdMap, npcEn2Ja, zhNpc, mapParams, blocks) {
-  const npcLabel = (nid) => {
-    const en = npcIdMap.get(String(nid));
-    if (!en) return `NPC #${nid}`;
-    const ja = npcEn2Ja.get(en);
-    if (!ja) return en;
-    return zhNpc[ja] || ja;
-  };
-
-  const shopOwner = new Map();
-  const shops = [];
-  for (const entries of Object.values(shopsFunc || {})) {
-    if (!Array.isArray(entries)) continue;
-    for (const e of entries) {
-      const sid = e.ShopId;
-      const nid = String(e.NpcId);
-      const pos = e.Position || {};
-      const wx = Number(pos.x || 0);
-      const wz = Number(pos.z || 0);
-      const field = findContainingField(wx, wz, mapParams);
-      const v = field ? mapParams[field] : null;
-      const item = { npc: npcLabel(nid) };
-      if (v) {
-        item.xy = toGrid(wx, wz, v);
-        item.conti = continentOfArea(v.quest_area_id);
-      }
-      if (Number.isFinite(pos.x) && Number.isFinite(pos.z)) {
-        const block = Object.hasOwn(blocks, field) ? field : findContainingField(wx, wz, blocks);
-        if (block) shops.push([block, wx, wz, item.npc, sid]);
-      }
-      if (!shopOwner.has(sid)) shopOwner.set(sid, []);
-      shopOwner.get(sid).push(item);
-    }
-  }
-  return { shopOwner, shops };
 }
 
 function mapStageNumber(stageKey) {
@@ -734,7 +525,7 @@ async function detectRevivalParallelMaps(mapMeta, revMapSpawns, stageNames, zhDi
 }
 
 async function main() {
-  const { cacheDir } = parseArgs(process.argv.slice(2));
+  const { cacheDir, keepTranslations } = parseArgs(process.argv.slice(2));
   const capturedAt = new Date().toISOString().slice(0, 10);
 
   if (!fs.existsSync(ZH_DICT_PATH)) {
@@ -768,9 +559,9 @@ async function main() {
     ["legGather", () => fetchJson(`${LEGACY_BASE}gathering`, fetchOpts("legacy-gather.json"))],
     ["legShops", () => fetchJson(`${LEGACY_BASE}shops`, fetchOpts("legacy-shops.json"))],
     ["legSpecShops", () => fetchJson(`${LEGACY_BASE}specialshops`, fetchOpts("legacy-specshops.json"))],
-    ["legItems", () => fetchJson(`${LEGACY_BASE}items`, fetchOpts("legacy-items.json", { optional: true }))],
+    ["legItems", () => fetchJson(`${LEGACY_BASE}items`, fetchOpts("legacy-items.json"))],
     ["catalogues", () => fetchReferenceArchive(fetchOpts("ddon-reference.tar.gz"))],
-    ["translations", () => fetchTranslations(fetchOpts)],
+    ["translations", () => keepTranslations ? null : fetchTranslations(fetchOpts)],
     ["assetTree", () => fetchMapAssetTree(fetchOpts)],
     ["revLightQuests", () => fetchJson(`${REVIVAL_BASE}LightQuests.json`, fetchOpts("revival-light-quests.json"))],
     ["revivalEvents", () => fetchRevivalEvents(fetchOpts)],
@@ -783,7 +574,11 @@ async function main() {
     ["specialConnections", () => fetchJson(`${MAP_BASE}specialConnections.json`, fetchOpts("map-special-connections.json", { optional: true }))],
     ["landmarks", () => fetchJson(`${MAP_BASE}landmarks.json`, fetchOpts("map-landmarks.json", { optional: true }))],
     ["gatherPoints", () => fetchJson(`${MAP_BASE}gatherPoints.json`, fetchOpts("map-gather-points.json"))],
-    ["npcIdRaw", () => fetchJson(`${MAP_BASE}npc_id.json`, fetchOpts("map-npc-id.json"))],
+    ["revShopPins", () => fetchJson(`${REVIVAL_BASE}npcShops.json`, fetchOpts("revival-npc-shops.json"))],
+    ["risingShopPins", () => fetchJson(`${MAP_BASE}npcShops.json`, fetchOpts("rising-npc-shops.json"))],
+    ["risingSpecialPins", () => fetchJson(`${MAP_BASE}npcSpecialShops.json`, fetchOpts("rising-npc-special.json"))],
+    ["legacyShopPins", () => fetchJson("https://legacyddon.com/map/resources/npcShops.json", fetchOpts("legacy-npc-shops.json"))],
+    ["legacySpecialPins", () => fetchJson("https://legacyddon.com/map/resources/npcSpecialShops.json", fetchOpts("legacy-npc-special.json"))],
     ["risingItemNames", () => fetchJson(`${MAP_BASE}itemNames.json`, fetchOpts("map-item-names.json", { optional: true }))],
     ["agItemListCsv", () => fetchText(ARROWGENE_ITEMLIST, fetchOpts("ag-itemlist.csv", { optional: true }))],
     ["agSkillData", () => fetchJson(ARROWGENE_SKILL_DATA, fetchOpts("ag-skill-data.json", { optional: true }))],
@@ -795,8 +590,9 @@ async function main() {
     return [name, val];
   });
   const data = Object.fromEntries(fetchedEntries);
-  const translationIndex = data.translations.complete ? buildTranslationIndex(data.translations, previousDict) : null;
-  if (!translationIndex) console.warn("[warn] incomplete online translations; using data/zh-dict.json and data/zh-quests.json");
+  const translationIndex = data.translations?.complete ? buildTranslationIndex(data.translations, previousDict) : null;
+  if (keepTranslations) console.log("[sync] Retaining local translation snapshots unchanged");
+  else if (!translationIndex) console.warn("[warn] incomplete online translations; using data/zh-dict.json and data/zh-quests.json");
   const zhDict = translationIndex?.dict || previousDict;
   if (!zhDict.terms?.jobs) throw new Error("An online translation sync is required to initialize the glossary snapshot");
 
@@ -868,12 +664,16 @@ async function main() {
   console.log(`[sync] Revival active channels (${revChannels.length}): ${revChannels.map((c) => `${c.slug}(${c.spawnFile})`).join(", ")}`);
   const revFetched = new Map();
   await mapConcurrent(revChannels, 4, async (ch) => {
-    const isReq = ch.slug === "normal";
+    const isReq = DEFAULT_REVIVAL_CHANNELS.some(({ slug }) => slug === ch.slug);
     const [spawn, gatherCsv, shops] = await Promise.all([
       fetchJson(`${REVIVAL_BASE}${ch.spawnFile}`, fetchOpts(`revival-spawn-${ch.slug}.json`, { optional: !isReq })),
       fetchText(`${REVIVAL_BASE}${ch.gatherFile}`, fetchOpts(`revival-gather-${ch.slug}.csv`, { optional: !isReq })),
       fetchJson(`${REVIVAL_BASE}${ch.shopFile}`, fetchOpts(`revival-shops-${ch.slug}.json`, { optional: !isReq })),
     ]);
+    if (isReq && (!spawn?.enemies?.length || !gatherCsv?.trim() ||
+        !Array.isArray(shops) || !shops.some(s => s.Data?.GoodsParamList?.length))) {
+      throw new Error(`Incomplete published Revival channel: ${ch.slug}`);
+    }
     if (spawn) revFetched.set(ch.slug, { ch, spawn, gatherCsv, shops });
   });
   const activeRevChannels = revChannels.filter((c) => revFetched.has(c.slug));
@@ -961,44 +761,30 @@ async function main() {
 
   // Craft & gradeup
   const craftPayload = buildCraftData(data.craftRaw, data.gradeRaw, capturedAt, allItems);
-  const legacyCraft = await fetchLegacyCraft(craftPayload.craft, fetchOpts);
+  const legacyCraft = await fetchLegacyCraft(craftPayload.craft, data.legItems, fetchOpts);
+  if (legacyCraft.length < 1000) throw new Error(`Legacy recipe data incomplete: ${legacyCraft.length}`);
   craftPayload.legacyCraft = legacyCraft;
   craftPayload.stats.legacyRecipes = legacyCraft.length;
   const starIds = new Set(Object.keys(craftPayload.starOf));
 
   // NPC mapping & shop ownership
-  const npcIdMap = new Map();
-  for (const [nm, id] of Object.entries(data.npcIdRaw || {})) {
-    if (nm && nm !== "None" && !npcIdMap.has(String(id))) {
-      npcIdMap.set(String(id), nm);
-    }
-  }
-  const npcEn2Ja = new Map();
-  const npcNames = parseCsvObjects(data.npcNamesCsv);
-  for (const row of npcNames) {
-    const en = String(row.en || "").trim();
-    const ja = String(row.ja || "").trim();
-    if (en && ja && !npcEn2Ja.has(en)) npcEn2Ja.set(en, ja);
-  }
   const mapMeta = buildMapMeta(data.mapParams, data.connections, data.gatherPoints, data.stageNames, zhDict);
-  const { shopOwner, shops } = buildShopOwnership(
-    data.shopsFunc,
-    npcIdMap,
-    npcEn2Ja,
-    zhDict.npc || {},
-    data.mapParams,
-    mapMeta.blocks
-  );
-  mapMeta.shops = shops;
+  const shopSources = buildShopSources(mapMeta, zhDict.npc || {}, data,
+    activeRevChannels.map(({ slug }) => [slug, revFetched.get(slug)?.shops]).filter(([, shops]) => shops));
+  mapMeta.shops = shopSources.shops;
 
   const revGatherParsed = new Map();
   for (const ch of activeRevChannels) {
     const rec = revFetched.get(ch.slug);
-    revGatherParsed.set(ch.slug, rec.gatherCsv ? parseGatherCsv(rec.gatherCsv) : { sources: new Map(), gather: {} });
+    const parsed = rec.gatherCsv ? parseGatherCsv(rec.gatherCsv, mapMeta) : { sources: new Map(), gather: {} };
+    if (DEFAULT_REVIVAL_CHANNELS.some(({ slug }) => slug === ch.slug) && !parsed.sources.size) {
+      throw new Error(`No gathering rows for Revival ${ch.slug}`);
+    }
+    revGatherParsed.set(ch.slug, parsed);
   }
-  const risGatherNormal = parseGatherCsv(data.rising.normal.gather);
-  const risGatherCh4 = parseGatherCsv(data.rising.channel4.gather);
-  const legGather = parseLegacyGatherJson(data.legGather);
+  const risGatherNormal = parseGatherCsv(data.rising.normal.gather, mapMeta);
+  const risGatherCh4 = parseGatherCsv(data.rising.channel4.gather, mapMeta);
+  const legGather = parseLegacyGatherJson(data.legGather, mapMeta);
 
   // Build per-server item sources (drop, gather, shop, exchange)
   const assembleServerSources = (label, craftMode, maps) => {
@@ -1006,7 +792,7 @@ async function main() {
     const counts = { drop: 0, gather: 0, shop: 0, exchange: 0 };
     for (const map of maps) {
       for (const [iid, entries] of map.entries()) {
-        if (!allItems.has(iid) && !itemEnFallback.has(iid) && !starIds.has(iid)) continue;
+        // A missing shared name must not erase a server's own source.
         if (!items[iid]) items[iid] = [];
         for (const e of entries) {
           items[iid].push(e);
@@ -1025,18 +811,14 @@ async function main() {
   };
 
   const revGatherMaps = [];
-  const revShopMaps = [];
   for (const ch of activeRevChannels) {
     const gp = revGatherParsed.get(ch.slug);
     if (gp?.sources?.size > 0) revGatherMaps.push([ch.slug, gp.sources]);
-    const rec = revFetched.get(ch.slug);
-    if (rec?.shops) revShopMaps.push([ch.slug, parseShopsJson(rec.shops, shopOwner)]);
   }
   const revSources = assembleServerSources("DDON Revival", "native", [
     collectDropsForServer(serversOut.revival),
     mergeVariantMaps(revGatherMaps),
-    mergeVariantMaps(revShopMaps),
-    parseSpecialShopsJson(data.revSpecShops),
+    shopSources.revival.shop, shopSources.revival.exchange,
   ]);
 
   const risSources = assembleServerSources("DDO Rising", "reference-revival", [
@@ -1045,22 +827,14 @@ async function main() {
       ["normal", risGatherNormal.sources],
       ["channel4", risGatherCh4.sources],
     ]),
-    mergeVariantMaps([
-      ["normal", parseShopsJson(data.rising.normal.shops, shopOwner)],
-      ["channel4", parseShopsJson(data.rising.channel4.shops, shopOwner)],
-    ]),
-    mergeVariantMaps([
-      ["normal", parseSpecialShopsJson(data.rising.normal.spec)],
-      ["channel4", parseSpecialShopsJson(data.rising.channel4.spec)],
-    ]),
+    shopSources.rising.shop, shopSources.rising.exchange,
   ]);
 
   const legacyCraftMode = legacyCraft.length >= 500 ? "native-craft-ref-gradeup" : "reference-revival";
   const legSources = assembleServerSources("LegacyDDON", legacyCraftMode, [
     collectDropsForServer(serversOut.legacy),
     legGather.sources,
-    parseShopsJson(data.legShops, shopOwner),
-    parseSpecialShopsJson(data.legSpecShops),
+    shopSources.legacy.shop, shopSources.legacy.exchange,
   ]);
 
   // Also ensure craft items (non-star) exist in itemsDict
@@ -1079,6 +853,7 @@ async function main() {
   }
 
   const equipment = buildEquipment(data.catalogues, data.legItems, craftPayload, capturedAt, data.assetTree, zhDict.terms.jobs);
+  attachItemQuality(craftPayload, equipment);
   const quests = buildQuests(data.catalogues, zhDict, data.npcNamesCsv, capturedAt);
   const gearNames = new Map(allItems);
   for (const item of equipment.items) {
@@ -1088,7 +863,7 @@ async function main() {
     }
   }
   const translations = translationIndex
-    ? extractTranslations(translationIndex, quests.quests, gearNames, npcNames)
+    ? extractTranslations(translationIndex, quests.quests, gearNames, parseCsvObjects(data.npcNamesCsv))
     : JSON.parse(fs.readFileSync(ZH_QUESTS_PATH, "utf8"));
   zhDict.charMap = { ...zhDict.charMap, ...translations.charMap };
   const canonicalize = (value) => localizeTerms(value, zhDict.terms);
@@ -1154,6 +929,7 @@ async function main() {
     Object.entries(itemsDict).filter(([, v]) => v.ja || v.zh || v.en)
   );
 
+  craftPayload.legacyNames = legacyItemNames(legSources, data.legItems, refItems);
   const indexPayload = {
     capturedAt,
     defaultServer: "revival",
@@ -1196,6 +972,7 @@ async function main() {
   if (autoParallelMaps.length) {
     console.log(`[sync] Auto-detected Revival parallel maps: ${autoParallelMaps.join(", ")}`);
   }
+  const legacyRecords = legacyQuestRecords(data.legQuestSpawns);
   const mapSpawns = {
     servers: {
       revival: {
@@ -1212,7 +989,7 @@ async function main() {
       legacy: {
         variants: {
           normal: packMapSpawns(data.legSpawn, legVariants.normal.spots),
-          quest: packLegacyMapSpawns(data.legQuestSpawns, legVariants.quest.spots, "questTitle"),
+          quest: packLegacyMapSpawns(data.legQuestSpawns, legVariants.quest.spots, "questTitle", legacyRecords.keys),
           caution: packLegacyMapSpawns(data.legCautionSpawns, legVariants.caution.spots, "spotName"),
         },
         gather: legGather.gather,
@@ -1233,6 +1010,8 @@ async function main() {
     data, quests, translations, mapMeta, mapSpawns.servers.legacy.variants.quest.spawns,
     { monsters: refMonsters, items: refItems, stages: stagesDict }, canonicalize, capturedAt
   );
+
+  quests.serverData.legacy.spawnQuests = legacyRecords.records;
 
   // Sanity checks before writing (cover all servers, all variants, and all source kinds)
   for (const [k, s] of Object.entries(serversOut)) {

@@ -1,4 +1,4 @@
-import { recipeSearch, recipeSource } from "./recipes.js";
+import { legacyUpgradeLink, recipeFlags, recipeSearch, recipeSource } from "./recipes.js";
 import { buildHash, equipIconHtml, equipmentAttributeLink, esc, foldText, itemDisplay, loadCraft, loadEquipment } from "./store.js";
 
 export async function renderCraftView(root, meta, serverKey, query, navigate) {
@@ -8,22 +8,23 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
     return;
   }
 
-  const [craft, equipment] = await Promise.all([loadCraft(), loadEquipment()]);
+  const [craft, equipment] = await Promise.all([loadCraft(serverKey), loadEquipment()]);
   if (!root.isConnected) return;
   const gearIcon = (id) => equipment.byId.has(String(id)) ? equipIconHtml(equipment.byId.get(String(id)), 24) : "";
   const catNames = craft.categoryNames || {};
-  const { rows: activeCraft, legacy: hasLegacyCraft } = recipeSource(craft, serverKey);
+  const { rows: activeCraft, legacy: hasLegacyCraft, craftRefTag, gradeRefTag } = recipeSource(craft, serverKey);
   const craftNote = hasLegacyCraft
-    ? `当前显示 <b>LegacyDDON 原生合成配方</b>（${activeCraft.length} 条）；强化链以 Revival 数据作参考。`
+    ? `当前显示 <b>LegacyDDON 原生合成配方</b>（${activeCraft.length} 条）。强化链、材料及费用来自 Revival，仅供参考。点击起始物品下方的链接可核对 Legacy 官网数据。`
     : serverKey === "revival"
       ? `当前显示 <b>DDON Revival 原生合成与强化配方</b>（${activeCraft.length} 条合成 / ${craft.gradeup?.length || 0} 步强化）。`
-      : `当前显示 <b>DDON Revival 参考合成与强化配方</b>（${esc(srvInfo.label)} 未公开独立配方表，仅供参考）。`;
+      : `本站暂未收录 ${esc(srvInfo.label)} 的独立配方表。合成与强化均来自 DDON Revival，仅供参考。`;
 
   const state = {
     tab: query.get("tab") === "gradeup" ? "gradeup" : "craft",
     cat: "all",
     q: query.get("q") || "",
     open: query.get("open") || "",
+    from: query.get("from") || "",
     recipe: Number(query.get("recipe")) || 0,
     limit: 260,
   };
@@ -41,8 +42,8 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
         <div style="font-size:17px;font-weight:700">${esc(srvInfo.label)} · 合成与强化配方</div>
         <span class="spacer"></span>
         <div class="pills" style="margin:0" id="crTabs">
-          <button type="button" class="pill ${state.tab === "craft" ? "on" : ""}" data-ctab="craft">合成配方 (${activeCraft.length})</button>
-          <button type="button" class="pill ${state.tab === "gradeup" ? "on" : ""}" data-ctab="gradeup">强化配方 (${craft.gradeup?.length || 0})</button>
+          <button type="button" class="pill ${state.tab === "craft" ? "on" : ""}" data-ctab="craft">合成配方 (${activeCraft.length})${craftRefTag}</button>
+          <button type="button" class="pill ${state.tab === "gradeup" ? "on" : ""}" data-ctab="gradeup">强化配方 (${craft.gradeup?.length || 0})${gradeRefTag}</button>
         </div>
       </div>
       <div class="cardSub" style="margin-top:6px">${craftNote}</div>
@@ -76,6 +77,7 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
   function clearRecipeTarget() {
     if (state.open) input.value = state.q;
     state.open = "";
+    state.from = "";
     state.recipe = 0;
   }
 
@@ -129,6 +131,7 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
         if (state.tab === "craft" ? String(r.id) !== state.open : String(r.f) !== state.open && String(r.t) !== state.open) continue;
         // The material detail numbers alternate recipes in source order for each product.
         if (state.tab === "craft" && state.recipe > 0 && ++recipeNumber !== state.recipe) continue;
+        if (state.tab === "gradeup" && state.from && (String(r.f) !== state.from || String(r.t) !== state.open)) continue;
       }
       if (state.cat !== "all" && String(r.c) !== state.cat) continue;
       if (q && !searchText(r, state.tab).includes(q)) continue;
@@ -146,15 +149,16 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
           : shown
               .map((r) => {
                 const it = getItem(r.id);
+                const flags = recipeFlags(r);
                 return `
                   <tr>
                     <td><span class="tag">${esc(catNames[r.c] || r.c)}</span></td>
                     <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: it.label, open: r.id }))}">${gearIcon(r.id)}<b>${esc(it.label)}</b></a>${gearLink(r.id)}</td>
-                    <td class="num">${r.n || 1}</td>
+                    <td class="num">${r.n ?? 1}</td>
                     <td><div class="chipRow" style="margin:0">${matLinks(r.m)}</div></td>
                     <td class="num">${r.t == null ? "—" : `${r.t}s`}</td>
                     <td class="num">${r.cost == null ? "—" : r.cost}</td>
-                    <td class="num">${r.r == null ? "—" : r.r}</td>
+                    <td class="num">${r.r == null ? "—" : r.r}${flags ? `<div class="cardSub">${esc(flags)}</div>` : ""}</td>
                   </tr>`;
               })
               .join("");
@@ -170,7 +174,7 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
                 return `
                   <tr>
                     <td><span class="tag">${esc(catNames[r.c] || r.c)}</span></td>
-                    <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: fromIt.label, open: r.f }))}">${gearIcon(r.f)}<span>${esc(fromIt.label)}</span></a></td>
+                    <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: fromIt.label, open: r.f }))}">${gearIcon(r.f)}<span>${esc(fromIt.label)}</span></a>${legacyUpgradeLink(serverKey, r.f)}</td>
                     <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: toIt.label, open: r.t }))}">${gearIcon(r.t)}<b>${esc(toIt.label)}</b></a>${gearLink(r.t)}</td>
                     <td><div class="chipRow" style="margin:0">${matLinks(r.m)}</div></td>
                     <td class="num">${r.cost == null ? "—" : r.cost}</td>

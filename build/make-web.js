@@ -59,7 +59,7 @@ function readJson(name) {
 
 function serverMeta({ label, declaredIn, source, defaultVariant, stats, variants }) {
   return {
-    label, declaredIn, source, defaultVariant, stats,
+    label, declaredIn, source, defaultVariant, stats: { ...stats },
     variants: Object.fromEntries(Object.entries(variants).map(([key, variant]) => {
       const { slug, label, source, stats } = variant
       return [key, { slug, label, source, stats }]
@@ -91,17 +91,21 @@ function printFiles(dir) {
   }
 }
 
-function main() {
+async function main() {
+  const { CRAFT_WEAPON_MAP, recipeIndex } = await import('../web/js/recipes.js')
   const index = readJson('index.json')
   const sources = readJson('item-sources.json')
   const mapSpawns = readJson('map-spawns.json')
   const shared = new Map(['map-meta.json', 'craft.json', 'equipment.json', 'quests.json', 'builder.json']
     .map(name => [name, readSnapshot(name)]))
   // Validate even byte-for-byte transfers before replacing a known good site.
-  for (const name of ['map-meta.json', 'craft.json', 'builder.json']) JSON.parse(shared.get(name))
+  const mapMeta = JSON.parse(shared.get('map-meta.json'))
+  const craft = JSON.parse(shared.get('craft.json'))
+  JSON.parse(shared.get('builder.json'))
   const { items } = JSON.parse(shared.get('equipment.json'))
   const { quests } = JSON.parse(shared.get('quests.json'))
   const weapons = items.filter((item) => item.kind === 'weapon').length
+  const gearIds = new Set(items.flatMap(item => [item.id, ...item.tiers.map(tier => tier.id)]))
   if (sources.schemaVersion !== 2) throw new Error('Expected per-server item source schema v2')
 
   const { capturedAt, defaultServer, charMap, terms, monsters, stages, itemNames } = index
@@ -110,6 +114,29 @@ function main() {
     links: LINKS, news,
     phase2Counts: { weapons, armors: items.length - weapons, quests: quests.length },
     servers: Object.fromEntries(SERVERS.map((key) => [key, serverMeta(index.servers[key])])),
+  }
+  // Server.stats describes the default feed. Home and the module cards lead
+  // to the combined catalogues, so count the same records those views use.
+  for (const key of SERVERS) {
+    const monsters = new Set(), locations = new Set()
+    let spawns = 0
+    for (const feed of Object.values(index.servers[key].variants)) {
+      spawns += feed.spots.length
+      for (const [mid, stage] of feed.spots) {
+        monsters.add(mid)
+        const block = mapMeta.blocks[mapMeta.stageToBlock[stage]?.block]
+        if (block && (!block.serverOnly || block.serverOnly === key)) locations.add(stage)
+      }
+    }
+    const gear = items.filter(item => key === 'legacy' || !item.legacyOnly)
+    const { rows, products, gradeTargets } = recipeIndex(craft, key)
+    const extra = new Set(rows.filter(r => key === 'revival' && CRAFT_WEAPON_MAP[r.c] && !gearIds.has(r.id)).map(r => r.id))
+    const materials = new Set([...Object.keys(sources.servers[key].items), ...products.keys(), ...gradeTargets.keys()])
+    meta.servers[key].stats.catalogue = {
+      monsters: monsters.size, locations: locations.size, spots: spawns, items: materials.size,
+      weapons: gear.filter(item => item.kind === 'weapon').length + extra.size,
+      armors: gear.filter(item => item.kind === 'armor').length,
+    }
   }
   const dataDir = path.join(OUT_DIR, 'data')
   const writeJson = (name, value) => fs.writeFileSync(path.join(dataDir, name), JSON.stringify(value))
@@ -241,9 +268,7 @@ function main() {
   printFiles(OUT_DIR)
 }
 
-try {
-  main()
-} catch (error) {
+main().catch(error => {
   console.error('make-web failed:', error && error.stack ? error.stack : error)
   process.exit(1)
-}
+})

@@ -37,13 +37,13 @@ test("repeated tables count each stage once and never spread probability across 
   ]);
 });
 
-test("gathering preserves every position, counts CSV groups once with last quantity, and counts all Legacy rows", () => {
+test("gathering preserves every position, counts CSV groups once across all quantities, and counts all Legacy rows", () => {
   const csv = "#ItemId,StageId,GroupId,PosId,ItemNum,MaxItemNum,DropChance\n" +
     "7,2,1,4,1,99,0.851\n7,2,1,5,3,4,0.111\n7,2,2,5,2,5,0.233";
   const { sources, gather } = parseGatherCsv(csv);
   assert.deepEqual(Object.keys(gather["2"]), ["1:4", "1:5", "2:5"]);
   assert.deepEqual(gather["2"]["1:4"], [["7", 1, 99, 0.85]]);
-  assert.deepEqual(sources.get("7"), [{ k: "gather", s: "2", n: 2, q: [2, 5] }]);
+  assert.deepEqual(sources.get("7"), [{ k: "gather", s: "2", n: 2, q: [1, 99] }]);
   const legacy = parseLegacyGatherJson({ byStage: { 2: [
     { item_id: 7, min_amount: 2, max_amount: 1 }, { item_id: 7, min_amount: 0, max_amount: 5 },
   ] } });

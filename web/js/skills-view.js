@@ -47,6 +47,9 @@ function pickDetail(candidates, row, requireStats = false) {
 }
 
 const skillName = (name) => (name || "").normalize("NFKC").trim().replace(/\s*New$/, "").trim();
+// The source occasionally inserts spaces beside a form marker. Keep this
+// exact comparison separate from annotations, derived forms and note keys.
+const formTitle = (name) => (name || "").replace(/\s*(【[技剛]】)\s*/g, "$1");
 const hasAnnotation = (name, base) => Boolean(base && name.startsWith(base) &&
   /^(?:\([^()]+\)|[近中遠]距離|\s)+$/.test(name.slice(base.length).trim()));
 
@@ -54,6 +57,10 @@ export function skillDetailFor(job, row) {
   const details = job.details || [];
   const exact = details.filter((detail) => detail.ja === row.ja);
   if (exact.length) return pickDetail(exact, row);
+
+  const title = formTitle(row.ja);
+  const spaced = details.filter(detail => title && formTitle(detail.ja) === title);
+  if (spaced.length) return pickDetail(spaced, row);
 
   const name = skillName(row.ja);
   const sameName = details.filter((detail) => name && skillName(detail.ja) === name);
@@ -174,6 +181,7 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate, s
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <div style="font-size:17px;font-weight:700">职业技能表 · ${esc(srvInfo.label)}</div>
         <span class="tag">${jobs.length} 职业 · 抓取于 ${esc(skillsData.capturedAt || "")}</span>
+        <a class="chip" href="${esc(skillsData.source)}" target="_blank" rel="noreferrer">技能研究 Wiki · 三服共用参考</a>
         <span class="spacer"></span>
         <button type="button" id="skExportBtn">导出本地备注</button>
         <label class="pill" style="margin:0;cursor:pointer">

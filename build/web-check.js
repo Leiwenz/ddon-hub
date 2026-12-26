@@ -91,9 +91,15 @@ function checkServers(meta, packs) {
     for (const kind of ['drop', 'gather', 'shop', 'exchange']) {
       assert(itemSources.stats[kind] > 100, `Too few ${kind} sources for ${key}`)
     }
-    const requiredGather = key === 'legacy' ? [mapGather] :
-      (key === 'rising' ? ['normal', 'channel4'] : ['normal']).map((variant) => mapGather?.[variant])
+    const knownFeeds = key === 'rising' ? ['normal', 'channel4'] :
+      ['normal', 'br', 'custom'].filter(v => Object.hasOwn(info.variants, v))
+    const requiredGather = key === 'legacy' ? [mapGather] : knownFeeds.map(variant => mapGather?.[variant])
     assert(requiredGather.every((stages) => count(stages) > 0), `Missing map gather for ${key}`)
+    if (key !== 'legacy') {
+      const shops = new Set(Object.values(itemSources.items).flatMap(rows =>
+        rows.flatMap(row => row.k === 'shop' ? row.v || [] : [])))
+      for (const variant of knownFeeds) assert(shops.has(variant), `Missing shop feed for ${key}:${variant}`)
+    }
 
     // Verify per-variant drop isolation, normalized drop chances (0..1), and declared variant order.
     const variantOrder = Object.keys(info.variants)

@@ -35,16 +35,24 @@ export function nativeQuestSearchText(row, charMap) {
   return foldText([...Object.values(row), questKindLabel(row.quest_type ?? row.type)].join(" "), charMap);
 }
 
+// A direct link puts its record first without mutating cached order for another visit.
+function linkedFirst(rows, field, id) {
+  if (!id) return rows;
+  const index = rows.findIndex(row => String(row[field]) === id);
+  return index > 0 ? [rows[index], ...rows.slice(0, index), ...rows.slice(index + 1)] : rows;
+}
+
 export function questHash(serverKey, quest) {
   return buildHash(`/s/${serverKey}/quests`, { open: quest.id, group: quest.group });
 }
 
-function rewardDisplay(meta, craft, equipment, reward) {
+function rewardDisplay(meta, craft, equipment, reward, serverKey) {
   const id = reward.id;
   if (!id) return { label: reward.name || "—", aliases: [] };
   const item = itemDisplay(meta, craft, id);
-  const gear = equipment?.byId.get(id);
-  const names = gear ? equipmentDisplay(meta, gear, id) : {};
+  const record = equipment?.byId.get(id);
+  const gear = record?.legacyOnly && serverKey !== "legacy" ? null : record;
+  const names = gear ? equipmentDisplay(meta, gear, id, serverKey) : {};
   const label = names.label || (item.label === id ? reward.name || id : item.label);
   return { gear, label, aliases: [item.zh, item.ja, item.en, names.zh, names.ja, names.en] };
 }
@@ -110,7 +118,7 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
   if (revival) {
     const events = native.events || [];
     const customQuests = native.customQuests || [];
-    const boards = native.lightQuests || [];
+    const boards = linkedFirst(native.lightQuests || [], "name", query.get("rule"));
     let subTab = query.get("tab") === "boards" && !requestedCustom ? "boards" : "events";
     let customCat = "all";
     let boardShown = 36;
@@ -224,6 +232,7 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
           : row.min_level == null ? `≤${row.max_level}` : `${row.min_level}–${row.max_level}`;
         return `<article class="serverQuestCard">
           <header>${primaryText(row.boardZh, row.board_id)}</header>
+          <div class="cardSub">${esc(row.name)}</div>
           <div class="serverQuestArea">${primaryText(row.areaZh, row.area)}</div>
           <div class="chipRow"><span class="tag">${esc(questKindLabel(row.type))}</span>
             ${row.allow_area_orders ? '<span class="tag">区域指令</span>' : ""}
@@ -231,6 +240,8 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
           <div class="serverQuestRewards">
             <span>等级 <b>${esc(levels)}</b></span>
             <span>生成 <b>${esc(row.min_quests)}–${esc(row.max_quests)}</b></span>
+            ${row.min_count != null || row.max_count != null
+              ? `<span>目标数量 <b>${esc(row.min_count ?? "—")}–${esc(row.max_count ?? "—")}</b></span>` : ""}
             <span>敌人节点 <b>${esc(row.enemyNodes ?? "—")}</b></span>
             <span>采集节点 <b>${esc(row.gatherNodes ?? "—")}</b></span>
           </div>
@@ -274,7 +285,7 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
     return () => {};
   }
 
-  let rows = native.boardQuests || native.worldFlags;
+  let rows = legacy ? native.boardQuests : linkedFirst(native.worldFlags, "flagNo", query.get("flag"));
   let shown = 36;
   let sourceTime = native.capturedAt;
   let sourceLabel = "同步快照";
@@ -310,16 +321,18 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
       return `<article class="serverQuestCard">
         <header>${primaryText(row.nameZh, row.quest_name)}</header>
         <div class="serverQuestArea">${primaryText(row.areaZh, row.area_name)}</div>
+        <div class="cardSub">布告栏 ${esc(row.board_name || "—")} · 变体 #${esc(row.variant_id)}</div>
         <div class="chipRow"><span class="tag">${esc(questKindLabel(row.quest_type))}</span>
           <span class="tag">Lv. ${esc(row.level ?? "—")}</span><span class="tag">#${esc(row.quest_id)}</span></div>
         <div class="serverQuestTarget">${primaryText(row.targetZh, row.target_name)} <span>×${esc(row.count)}</span></div>
+        ${row.distribution_end ? `<div class="cardSub">本条到期 ${esc(formatDate(row.distribution_end))}</div>` : ""}
         <div class="serverQuestRewards">${[["XP", row.reward_xp], [walletLabel(1), row.reward_g], [walletLabel(2), row.reward_r], ["AP", row.reward_ap]]
           .map(([key, value]) => `<span>${key} <b>${esc(value ?? "—")}</b></span>`).join("")}</div>
       </article>`;
     }
     const related = row.questId
       ? `<a class="chip" href="${esc(questHash(serverKey, { id: row.questId, group: row.questGroup }))}">任务 #${esc(row.questId)}</a>`
-      : row.chapter ? `<a class="chip" href="${esc(buildHash(`/s/${serverKey}/quests`, { group: row.chapter }))}">${esc(data.groupLabels[row.chapter])}主线</a>` : "";
+      : row.chapter ? `<a class="chip" href="${esc(buildHash(`/s/${serverKey}/quests`, { group: row.chapter }))}">同赛季参考 · ${esc(data.groupLabels[row.chapter])}主线</a>` : "";
     return `<article class="serverQuestCard">
       <header>${primaryText(row.nameZh, row.name)}</header>
       <div class="serverQuestArea">${primaryText(row.areaZh, row.area)}</div>
@@ -378,6 +391,96 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
   return () => { if (legacy && !fetched) void refreshBoard(); };
 }
 
+// Legacy quest-spawn records are server data. Never join their reward pools to
+// the shared quest catalogue by title, level, or quest number alone.
+const LEGACY_TYPES = { World: "世界任务", Tutorial: "教程", ExtremeMission: "极限任务", Substory: "支线任务" };
+const LEGACY_REWARDS = { fixed: "固定", select: "选择", random: "随机" };
+
+const legacyRecordText = snapshotIndex((meta, craft, equipment, records) => records.map(r =>
+  foldText([
+    r.questId, r.questTitle, r.areaId, r.baseLevel, r.questType, LEGACY_TYPES[r.questType],
+    ...Object.keys(r.stages).map(id => stageDisplayName(meta, id).label),
+    ...r.rewards.flatMap(([id, name]) => {
+      const { label, aliases } = rewardDisplay(meta, craft, equipment, { id, name }, "legacy");
+      return [id, name, label, ...aliases];
+    }),
+  ].join(" "), meta.charMap)
+));
+
+export function serverQuestHits(meta, craft, equipment, data, serverKey) {
+  const server = data.serverData?.[serverKey];
+  const hit = (id, label, hay, params) => ({
+    label: "📜 " + label, href: buildHash(`/s/${serverKey}/quests`, params), hay, ids: new Set([String(id)]),
+  });
+  if (serverKey === "legacy") {
+    const rows = server?.spawnQuests || [];
+    const texts = legacyRecordText(meta, craft, equipment, rows);
+    return rows.map((r, i) => hit(r.questId, `${r.questTitle} · Legacy Lv.${r.baseLevel ?? "—"}`, texts[i],
+      { tab: "spawns", record: r.key }));
+  }
+  if (serverKey === "rising") return (server?.worldFlags || []).map(r =>
+    hit(r.flagNo, `${r.nameZh || r.name} · Flag ${r.flagNo}`, nativeQuestSearchText(r, meta.charMap), { flag: r.flagNo }));
+  return (server?.lightQuests || []).map(r =>
+    hit(r.name, `${r.boardZh || r.board_id} · ${r.name}`, nativeQuestSearchText(r, meta.charMap), { tab: "boards", rule: r.name }));
+}
+
+export function mountLegacyRecords(panel, records, meta, mapMeta, rewardLink, query, craft, equipment) {
+  const types = [...new Set(records.map(row => row.questType))];
+  const focus = query.get("record");
+  const target = records.find(r => r.key === focus);
+  const texts = legacyRecordText(meta, craft, equipment, records);
+  panel.innerHTML = `<p class="cardSub">来源为 <a href="https://legacyddon.com/api/quest-spawns" target="_blank" rel="noreferrer">Legacy 任务怪表</a>。只列出表内任务和奖励，地图仅定位本条记录的任务怪。选择、随机奖励保留各自的表内比例。</p>
+    <form class="catalogueFilters">
+      <label class="catalogueQuery">关键词<input name="q" type="search" placeholder="名称、区域、任务编号或奖励物品"></label>
+      <label>类型<select name="kind"><option value="">全部类型</option>${types.map(k => catalogueOption(k, LEGACY_TYPES[k] || k)).join("")}</select></label>
+    </form>
+    <p class="cardSub" data-record-summary aria-live="polite"></p>
+    <div class="nativeQuestGrid"></div><button type="button" class="nativeQuestMore">显示更多</button>`;
+  const form = panel.querySelector("form");
+  const status = panel.querySelector("[data-record-summary]");
+  const grid = panel.querySelector(".nativeQuestGrid");
+  const more = panel.querySelector(".nativeQuestMore");
+  let limit = 36;
+  let pinned = target;
+
+  function card(r) {
+    const places = Object.entries(r.stages).map(([stage, [total, mapped]]) => {
+      const name = stageDisplayName(meta, stage).label;
+      if (!mapped || !mapMeta.stageToBlock[stage]) return `<span class="chip">${esc(name)} · ${total} 条暂无定位</span>`;
+      return questMapLink("legacy", `📍 ${name}（${mapped}/${total}）`, {
+        variant: "quest", stage, quest: r.questId, area: r.areaId, record: r.key,
+      });
+    }).join("");
+    const rewards = r.rewards.map(([id, name, amount, rate, type]) => {
+      const value = rewardLink({ id: /^[1-9]\d*$/.test(id) ? id : null, name, amount });
+      return `<div class="chipRow"><span class="tag">${esc(LEGACY_REWARDS[type] || type)}</span>${value}${rate != null ? `<small>${esc(rate)}%</small>` : ""}</div>`;
+    }).join("");
+    return `<article class="serverQuestCard" data-record="${esc(r.key)}">
+      <header>${esc(r.questTitle)}</header>
+      <div class="chipRow"><span class="tag">${esc(LEGACY_TYPES[r.questType] || r.questType)}</span>
+        <span class="tag">#${esc(r.questId)}</span><span class="tag">Lv. ${esc(r.baseLevel ?? "—")}</span>
+        <span class="tag">变体 ${esc(r.variantIndex ?? "—")}</span></div>
+      <div class="cardSub">${esc(r.areaId)}</div>
+      <div class="chipRow">${places}</div>
+      ${rewards || '<span class="cardSub">本条未列出任务奖励</span>'}
+    </article>`;
+  }
+  function render() {
+    const term = foldText(form.elements.q.value.trim(), meta.charMap);
+    const type = form.elements.kind.value;
+    const rows = records.filter((row, i) => (!type || row.questType === type) && (!term || texts[i].includes(term)));
+    const offset = pinned ? rows.indexOf(pinned) : -1;
+    if (offset > 0) rows.unshift(...rows.splice(offset, 1));
+    status.textContent = `${focus && !target ? "原记录已更新，未自动匹配。 " : ""}${rows.length} / ${records.length} 条任务变体`;
+    grid.innerHTML = rows.slice(0, limit).map(card).join("") || '<p class="cardSub">没有匹配的任务</p>';
+    more.hidden = rows.length <= limit;
+  }
+  form.addEventListener("submit", event => event.preventDefault());
+  form.addEventListener("input", () => { pinned = null; limit = 36; render(); });
+  more.addEventListener("click", () => { limit += 36; render(); });
+  render();
+}
+
 // Both the global search and the quest catalogue use the same folded rows.
 // Duplicate quest IDs keep all candidates, in source order.
 export const questIndex = snapshotIndex((meta, craft, data, equipment) => {
@@ -392,18 +495,20 @@ export const questIndex = snapshotIndex((meta, craft, data, equipment) => {
 });
 
 export async function renderQuestsView(root, meta, serverKey, query) {
-  const [data, equipment, craft, mapMeta] = await Promise.all([loadQuests(), loadEquipment(), loadCraft(), loadMapMeta()]);
+  const [data, equipment, craft, mapMeta] = await Promise.all([loadQuests(), loadEquipment(), loadCraft(serverKey), loadMapMeta()]);
   if (!root.isConnected) return;
   const { typeLabels, groupLabels, areaLabels, quests } = data;
-  const types = { native: NATIVE_TABS[serverKey], ...typeLabels, all: "全部" };
+  const legacyRecords = serverKey === "legacy" && data.serverData.legacy.spawnQuests;
+  const types = { native: NATIVE_TABS[serverKey], ...(legacyRecords ? { spawns: "本服任务怪与奖励" } : {}), ...typeLabels, all: "全部" };
   const { entries, questById } = questIndex(meta, craft, data, equipment);
   const keyOf = ({ quest }) => `${quest.type}:${quest.group}:${quest.id}`;
 
   const candidates = questById.get(query.get("open")) || [];
   const target = candidates.find((quest) => quest.group === query.get("group")) || candidates[0];
   const startingGroup = query.get("group");
-  const withLegacySpawns = serverKey === "legacy" && query.get("variant") === "quest";
-  let type = query.get("custom") && serverKey === "revival"
+  const withLegacySpawns = serverKey === "legacy" && query.get("variant") === "quest" && query.get("tab") !== "spawns";
+  let type = legacyRecords && query.get("tab") === "spawns" ? "spawns"
+    : query.get("custom") && serverKey === "revival"
     ? "native"
     : target?.type || quests.find((quest) => quest.group === startingGroup)?.type ||
       (withLegacySpawns ? "world" : query.get("q") ? "all" : "native");
@@ -413,6 +518,7 @@ export async function renderQuestsView(root, meta, serverKey, query) {
       `<button type="button" class="pill ${key === type ? "on" : ""}" data-type="${key}" aria-pressed="${key === type}">${label}</button>`
     ).join("")}</div>
     <section data-native-quests></section>
+    ${legacyRecords ? '<section data-legacy-records hidden></section>' : ""}
     <section data-shared-quests>
     <p class="cardSub">主线、世界与个人任务（含 25 个原版官服历史季节活动）取自全季解包资料，三服共用参考，不代表各服当前实时开放状态；本服专属与限时活动请看上方「${esc(NATIVE_TABS[serverKey])}」。</p>
     <form class="catalogueFilters">
@@ -444,7 +550,7 @@ export async function renderQuestsView(root, meta, serverKey, query) {
   }
 
   function rewardHtml(reward) {
-    const { gear, label } = rewardDisplay(meta, craft, equipment, reward);
+    const { gear, label } = rewardDisplay(meta, craft, equipment, reward, serverKey);
     const href = gear ? equipmentHash(serverKey, gear, reward.id)
       : reward.id ? buildHash(`/s/${serverKey}/materials`, { q: label, open: reward.id }) : "";
     const content = `${esc(label)}${reward.amount != null ? ` <b>×${esc(reward.amount)}</b>` : ""}`;
@@ -503,6 +609,8 @@ export async function renderQuestsView(root, meta, serverKey, query) {
   }
 
   const nativePanel = root.querySelector("[data-native-quests]");
+  const recordPanel = legacyRecords && root.querySelector("[data-legacy-records]");
+  let recordsReady = false;
   const sharedPanel = root.querySelector("[data-shared-quests]");
   const openNative = mountNativeQuests(nativePanel, meta, serverKey, data, query);
   const form = sharedPanel.querySelector("form");
@@ -538,7 +646,12 @@ export async function renderQuestsView(root, meta, serverKey, query) {
   const tabs = root.querySelector(".catalogueTabs");
   function showTab() {
     nativePanel.hidden = type !== "native";
-    sharedPanel.hidden = type === "native";
+    sharedPanel.hidden = type === "native" || type === "spawns";
+    if (recordPanel) recordPanel.hidden = type !== "spawns";
+    if (type === "spawns" && !recordsReady) {
+      mountLegacyRecords(recordPanel, legacyRecords, meta, mapMeta, rewardHtml, query, craft, equipment);
+      recordsReady = true;
+    }
     if (type === "native") openNative();
   }
   tabs.addEventListener("click", (event) => {
@@ -550,7 +663,7 @@ export async function renderQuestsView(root, meta, serverKey, query) {
       tab.setAttribute("aria-pressed", String(tab === button));
     }
     showTab();
-    if (type !== "native") {
+    if (!sharedPanel.hidden) {
       updateGroups();
       filter();
     }
@@ -562,5 +675,5 @@ export async function renderQuestsView(root, meta, serverKey, query) {
   form.addEventListener("submit", (event) => event.preventDefault());
   form.addEventListener("input", () => filter());
   showTab();
-  if (type !== "native") filter(target ? keyOf({ quest: target }) : "");
+  if (!sharedPanel.hidden) filter(target ? keyOf({ quest: target }) : "");
 }

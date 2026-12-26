@@ -2,6 +2,19 @@
 
 2026-12-26，以 `f94e5ea` 的三服数据为基线。这里区分由算法给出的等式、有限输入检查、离线界面替身与待真机验证的行为。所有自动测试均可使用本仓快照运行。
 
+## 2026-12-26 采集、交易、制作、任务与装备
+
+本次以实际下载的公开表为输入。下列数字只适用于这次快照。服务器没有公开相应数据时，页面标出参考来源，不能据此判断当前服是否开放或推算实战数值。
+
+- **采集**　Revival 三个频道和 [Rising 两个频道](https://github.com/edelarrow/map-spawns/tree/e84b693534adb503dcfb0ca252556d5555a742e6)共 23,711 行。每个舞台的数量下限取全部行最小值，上限取全部行最大值，分组编号去重计数。旧算法只留每组最后一行的数量，1,144 个频道、舞台与物品组合受影响。例 Rising 舞台 1 的物品 7961 在普通和第 4 频道分别为 0–4、0–20。保留原表 Quality 和隐藏标记，不推断其游戏规则。[Legacy 采集](https://legacyddon.com/api/gathering)按[官方地图](https://legacyddon.com/map/map.js)区分指定点、区域参考和未定位，保留区域等级下限。没有位置时仍可查图鉴。
+- **商店与兑换**　核对原始商品 9,518 行和兑换候选 7,359 行。按服务器、频道、交易类型、店号和 NPC 定位，共 327 处。四个原点记录注明未经实测。Revival 以[地图店铺清单](https://live.ddon.org/datas/npcShops.json)交叉确认，不能仅按坐标范围猜大陆。保留零库存、售期、购买条件、多候选和产量。没有公开位置的特殊兑换只显示来源。
+- **制作与强化**　[Revival 合成](https://live.ddon.org/datas/CraftingRecipes.json)2,809 条、[强化](https://live.ddon.org/datas/CraftingRecipesGradeUp.json)11,093 步。Legacy 以[本服物品目录](https://legacyddon.com/api/items)和 Revival 成品 ID 的并集核对 21,548 个 ID，44 批共 2,478 条配方，涉及 2,451 个成品。原有 2,386 条保留同一成品内的顺序，新增 92 条。例物品 17959 有五种配方。Rising 使用 Revival 参考，Legacy 的强化也标注参考，可在本服官网逐件核对。例[青铜剑](https://legacyddon.com/api/item-detail/62)的 62 → 1674 费用在 Legacy 为 5，在 Revival 为 10。
+- **任务**　[Revival 布告栏](https://live.ddon.org/datas/LightQuests.json)96 条生成配置中有 46 条指定目标数量。[Rising](https://github.com/edelarrow/ddo-map-viewer-normal-channels/blob/041f692247981fa3af67598831eaf65edda56c8f/resources/worldQuestFlags.json)提供 63 条 Flag，其中 31 条指定舞台。赛季链接只作章节参考。[Legacy 布告栏](https://legacyddon.com/rpc/light-quests)473 条，另按[本服任务怪表](https://legacyddon.com/api/quest-spawns)的 4,873 行汇总出 763 条任务变体、2,266 条奖励，保留没有直接位置的 209 行。每个记录键同时区分任务类型、ID、区域、变体号、等级、标题及原始奖励，重复出现的怪物不重复计算任务奖励。20995011 的两条变体 0 同区域同舞台而等级和奖励不同，必须分开定位。原有按 ID 和区域核对的 362 条世界任务绑定不变。
+- **装备与配装**　共用数据来自 [ddon-reference](https://github.com/pacampbell/ddon-reference/tree/ede8450e09d5178a5a303deee0822ebd905c8b92)。16,066 个装备档位和 6 个 Legacy 独有档位分别校验。强化顺序用于串联配方，星数取装备品质，允许明确的零值。Legacy 有 116 档附加参数和 22 档品质与参考不同。旧方案的独有物品仍可恢复。另两服不以 Legacy 的攻防数值补全空白首饰。
+- **技能与首页**　11 职业、307 行技能摘要、275 张详表及 3,064 个单元按已有 Wiki 快照核对。8 条仅因名称中标记两侧的空格而失联的详表已恢复，48 条没有唯一匹配，不推测数值。Wiki 本次返回 403。首页计数按各服所有频道去重统计怪物和地点，刷怪记录保留每行。各服的素材与装备数量须能从实际目录复算。
+
+主要回归见 [server-records](../test/server-records.test.mjs)、[gathering-raw](../test/gathering-raw.test.mjs)、[shops-raw](../test/shops-raw.test.mjs)、[craft-raw](../test/craft-raw.test.mjs)、[equipment-raw](../test/equipment-raw.test.mjs) 和 [builder-server-stats](../test/builder-server-stats.test.mjs)。使用 Node 模拟 DOM 和 Leaflet。未进行游戏内测试。用 `node scripts/sync-data.mjs --keep-translations` 可以重新同步服务器表，不请求或回写翻译。
+
 ## 2026-12-26 三服频道与地图
 
 按 [Revival 频道声明](https://live.ddon.org/js/v2.js)、[Rising 两份同版本原表](https://github.com/edelarrow/map-spawns/tree/e84b693534adb503dcfb0ca252556d5555a742e6)及 Legacy 的[普通](https://legacyddon.com/api/enemyspawn)、[任务](https://legacyddon.com/api/quest-spawns)、[警戒](https://legacyddon.com/api/caution-spawns)数据核对。下表是此次公开配置的快照，后续同步可变化。敌人按各表内编号去重，地点按舞台编号统计，刷怪记录包含重复出现的同种敌人。

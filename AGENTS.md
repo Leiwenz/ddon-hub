@@ -29,11 +29,11 @@
    - 公告：`discord-live-news` 是第三方 WidgetBot 嵌入，无静态 HTML 流，公告栏提供直达卡片
 3. **LegacyDDON** (`https://legacyddon.com/api/`):
    - 3 个玩法变体：`enemyspawn`（普通）、`quest-spawns`（任务怪，4,873 条，自带 `enemyDrops` 与坐标）、`caution-spawns`（警戒怪，602 条，自带 `drops` 与坐标）
-   - 独立表：`gathering`（JSON `byStage`）、`shops`、`specialshops`、`recipes?ids=...`（每批 100 ID 批量拉取 **2,386 条 Legacy 原生合成配方** `legacyCraft`）
+   - 独立表包括 `gathering`（JSON `byStage`）、`shops`、`specialshops` 和 `recipes?ids=...`。用本服物品 ID 与 Revival 成品 ID 并集，每批至多 499 个待查 ID 加一个已知对照项。缺批或对照变化时中止。
    - 实时状态：`https://legacyddon.com/rpc/status`（**仅支持 GET，发 HEAD 会 404**，走 Worker `/api/legacy`）
 4. **合成与强化**：
-   - `craft.json` 同时包含 Revival `craft`（2,809 条）、Legacy `legacyCraft`（2,386 条）、`gradeup`（11,093 步）及 28 个中文分类名 `categoryNames`。
-   - 前端按所选服务器动态切换合成表：Revival 与 Legacy 均使用各自原生合成表，Rising 标注 `［Revival 参考］`；强化目前仅 Revival 公开，Rising / Legacy 标注 `［Revival 参考］`。
+   - `craft.json` 同时包含 Revival `craft`（2,809 条）、Legacy `legacyCraft`（2,478 条）、`gradeup`（11,093 步）及 28 个中文分类名 `categoryNames`。
+   - Revival 与 Legacy 使用各自原生合成表，Rising 标注 `［Revival 参考］`。批量强化表来自 Revival，Rising 和 Legacy 显示参考标记。Legacy 物品官网可逐件核对，不据此推断整表相同。
 5. **互动地图**：`src/servers/map-meta.json` 保存共享地图分区、舞台映射、入口、NPC 和采集位置。`src/servers/map-spawns.json` 按 `servers[sk].variants[vk].spawns` 及 `servers[sk].gather` 保存各服数据。Leaflet 在每个服务器路由独立加载对应的刷点、采集、掉落和频道，支持时段筛选及地图内坐标。坐标校验快照 `coords.json` 当前覆盖 456 个地点。
 
 ## Phase 2.5 图鉴数据与交互
@@ -53,7 +53,7 @@
    - 地点译名必须 `spot_name.gmd` 优先、`stage_list.gmd` 兜底，保留 5 个正式区域名覆写（200/201/202/203/307）。
    - **严禁擅自拼接「区域·地点」或添加「開發區」标注**；查不到中文就保留日文原名。
    - `charMap` 必须同时覆盖繁→简与 11 个日文新字体（`黒/霊/獣/呪/徳/実/戦/剣/恵/悪/竜`），且不做反向简→繁映射。
-   - 商店归属以 NPC 名为准（`shops_function.json` 的外层 key 不是地点）。
+   - 商店位置按各服地图原表的 st 舞台编号、商店类型、编号和 NPC 核对。Revival 将 `shops_function.json` 的外层舞台号与 `npcShops.json` 的商店号及位置交叉确认。不要用 NPC 同名或坐标落入某底图作为归属证据。
 2. **UI 与交互红线**：
    - 服务器按钮固定顺序：**DDON Revival → DDO Rising → LegacyDDON**；图鉴标题为「资料图鉴 · 怪物 / 地点 / 物品」。
    - 星级统一用 `★`~`★★★★`（不用数字），星级物品在「日文原名」列需同步拼出 `基础日文名 + ★`。
@@ -107,6 +107,13 @@
 - 三服八份公开数据各自统计。允许有相同怪物、相同地点及相同掉落。跨频道比较按舞台内怪物编号、精确等级和实际掉落内容的多重集合计算，保留重复次数。表号只在所属频道内定位。相同的地点仍可展开。Boss Rush 不按等级或地点类型裁剪。Legacy 任务卡直达有绑定的世界任务。
 - 地图切换只清除旧链接带入的筛选。未提供位置的刷怪仍计入图鉴，只有同频道、同舞台、同怪、同级、同掉落表存在可用点位才给定位入口。Legacy 直传表以实际位置行为准。其余按地图文件版本和请求的位置键集合复用已核对结果，变动才重新检查。详见 `scripts/lib/position-coverage.mjs`、`test/channel-guides.test.mjs` 与[频道回归](docs/INVARIANTS.md)。
 - Legacy 普通表的 `DropChance` 按比例，任务和警戒的 `Rate` 按百分数，界面按 100% 封顶并注明超范围值的局限。不要把两种单位混用。
+
+## 2026-12-26 非刷怪模块原表复核
+
+- 采集按全部原始点位求数量区间，零下限有效。Legacy 指定点按组和位置号，区域参考按原站物品类型与区域筛选。见 `web/js/gathering.js`。商店和兑换以本服实际出售清单过滤，地图点保留服务器、频道、舞台和 NPC。缺名称不能删除物品来源，缺位置不制造链接。
+- Legacy 任务怪表单独保存实际奖励和变体，不能用共用图鉴奖励代替。地图行第 11 项为站内记录键，旧任务链接仍按 ID 和区域匹配。旧入口继续筛世界任务，新入口 `?tab=spawns` 展示本服任务怪表。两套筛选独立。
+- 共用装备和 Legacy 的星级、属性、附加参数与售价分别处理。强化链顺序不能代替品质。配装器保留旧物品 ID，不用 Legacy 的数值填充另两服空字段。技能倍率保留 Wiki 参考口径。见[复测记录](docs/INVARIANTS.md)。
+- 只更新服务器资料时可用 `node scripts/sync-data.mjs --keep-translations`。该模式跳过全部在线翻译请求，仅读现有词库且不回写。自动任务的默认入口保持不变。
 
 ## 常用验收命令
 ```powershell

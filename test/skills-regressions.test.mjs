@@ -21,7 +21,29 @@ test("skill details prefer the original skill, not another skill's prefix or Chi
   const sage = job("shield_sage");
   assert.equal(skillDetailFor(sage, skill(sage, "アースシェイク【剛】(ゲージ有)")).ja, "アースシェイク【剛】");
   const hunter = job("hunter");
-  assert.equal(skillDetailFor(hunter, skill(hunter, "渦巻き射ち【剛】New")), undefined);
+  assert.equal(skillDetailFor(hunter, skill(hunter, "渦巻き射ち【剛】New")).ja, "渦巻き射ち 【剛】New");
+  assert.equal(skillDetailFor(hunter, skill(hunter, "渦巻き射ち【剛】+紅蓮New")), undefined);
+});
+
+test("source spaces beside 技 and 剛 markers do not alter skill identities or combine variants", () => {
+  const before = JSON.stringify(skills.jobs);
+  const matched = [];
+  for (const j of skills.jobs) for (const row of j.summaryRows) {
+    const sameLetters = j.details.filter(d => d.ja.replace(/\s/g, "") === row.ja.replace(/\s/g, ""));
+    if (sameLetters.length !== 1 || row.ja === sameLetters[0].ja) continue;
+    assert.equal(skillDetailFor(j, row), sameLetters[0], row.ja);
+    matched.push(row.ja);
+  }
+  assert.equal(matched.length, 9);
+  assert.equal(JSON.stringify(skills.jobs), before);
+  const row = { ja: "爆炎刃【技】New", zh: "A" };
+  for (const ja of ["爆炎刃 【剛】New", "爆炎刃", "爆炎刃 【技】+紅蓮New", "爆 炎刃【技】New"]) {
+    assert.equal(skillDetailFor({ details: [{ ja, zh: "A" }] }, row), undefined, ja);
+  }
+  const spaced = { ja: "爆炎刃　【技】 New" };
+  const exact = { ja: row.ja };
+  assert.equal(skillDetailFor({ details: [spaced, exact] }, row), exact);
+  assert.equal(skillDetailFor({ details: [spaced, { ...spaced }] }, row), undefined);
 });
 
 test("same-name detail tables stay distinct when their measured stats identify the source", () => {

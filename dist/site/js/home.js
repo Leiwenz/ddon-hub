@@ -119,7 +119,7 @@ export function renderHome(root, meta, navigate) {
       <div class="serverGrid" id="homeServers">
         ${SERVER_CARDS.map((card) => {
           const info = srvMeta[card.id] || {};
-          const st = info.stats || {};
+          const st = info.stats?.catalogue || info.stats || {};
           const varCount = info.variants ? Object.keys(info.variants).length : 1;
           const cardLinks = card
             .links(links)
@@ -144,7 +144,7 @@ export function renderHome(root, meta, navigate) {
                 <span class="tag accent">${varCount} 个玩法/频道</span>
                 <span>怪物 ${st.monsters || 0}</span>
                 <span>地点 ${st.locations || 0}</span>
-                <span>生成点 ${st.spots || 0}</span>
+                <span>刷怪记录 ${st.spots || 0}</span>
               </div>
               <div class="chipRow" data-ext-row="1">${cardLinks}</div>
               <div class="serverCardEnter">

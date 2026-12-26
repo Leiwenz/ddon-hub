@@ -141,7 +141,7 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
     return;
   }
 
-  const [pack, craft] = await Promise.all([loadServerPack(serverKey), loadCraft()]);
+  const [pack, craft] = await Promise.all([loadServerPack(serverKey), loadCraft(serverKey)]);
   if (!root.isConnected) return;
   const variants = pack.server?.variants || {};
   const variantEntries = Object.entries(variants);

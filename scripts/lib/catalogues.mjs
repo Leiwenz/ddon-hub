@@ -102,6 +102,19 @@ function legacyStats(record) {
   return { ir: record.rank, atk: attack, matk: magicAttack, def: defense, mdef: magicDefense, w: weight };
 }
 
+function legacyParams(record) {
+  const aliases = { BLOW_POWER_S: "BLOW_POWER_SLASHING", BLOW_POWER_B: "BLOW_POWER_BBLUNT" };
+  return record.equipParams.map(({ KindTypeName, KindType, Parameter }) => [
+    aliases[KindTypeName] || KindTypeName || String(KindType), Parameter,
+  ]);
+}
+
+// Parameter order differs between sources. Compare as multisets, retaining
+// duplicates and the source order whenever we store a Legacy override.
+function parameterSignature(params) {
+  return JSON.stringify(params.map(pair => JSON.stringify(pair)).sort());
+}
+
 export function buildEquipment(entries, legacy, craft, capturedAt, assetTree, jobLabels) {
   if (assetTree?.truncated || !Array.isArray(assetTree?.tree)) throw new Error("Incomplete map asset tree");
   const paths = new Set(assetTree.tree.map(({ path }) => path));
@@ -124,11 +137,18 @@ export function buildEquipment(entries, legacy, craft, capturedAt, assetTree, jo
     const record = legacyRows.find((row) => ["Weapon", "Armor", "Jewelry"].includes(row.type));
     const info = base?.equipment;
     const tier = tierFor(item);
+    if (!Object.keys(item.stats).length) tier.missingStats = true;
     // The archive's jewelry crest_slots values encode other data (e.g. 32 on item 8928).
     if (slot === "jewelry") tier.crest = record?.attributes.crestSlot ?? null;
     if (record) {
-      const changed = Object.entries(legacyStats(record)).filter(([key, value]) => value != null && tier[key] !== value);
-      if (changed.length) tier.legacy = Object.fromEntries(changed);
+      const values = { ...legacyStats(record), q: record.attributes.qualityStars };
+      const changed = Object.fromEntries(Object.entries(values).filter(([key, value]) =>
+        value != null && (tier[key] !== value || (tier.missingStats && ["atk", "matk", "def", "mdef"].includes(key)))));
+      if (Array.isArray(record.equipParams)) {
+        const params = legacyParams(record);
+        if (parameterSignature(params) !== parameterSignature(tier.params)) changed.params = params;
+      }
+      if (Object.keys(changed).length) tier.legacy = changed;
     }
     const icon = [item.icon.icon_id, item.icon.color_id];
     const sameIcon = base?.icon.iconNo === icon[0] && base?.icon.iconColNo === icon[1];
@@ -136,6 +156,7 @@ export function buildEquipment(entries, legacy, craft, capturedAt, assetTree, jo
     const row = {
       kind, slot, cat: weaponCategoryFor(kind, jobs, slot, WEAPON_KEYS[cat] || cat), jobs,
       genders: item.genders || [], sell: item.sell_price, bazaar: item.can_bazaar,
+      ...(record?.price != null && record.price !== item.sell_price ? { legacySell: record.price } : {}),
       ele: sameIcon ? info.elementType ?? null : null,
       phys: kind === "weapon" && sameIcon ? (info.physicalType === "Blunt" ? "Strike" : info.physicalType) : undefined,
       icon, nameEn: item.name, tier,
@@ -183,6 +204,11 @@ export function buildEquipment(entries, legacy, craft, capturedAt, assetTree, jo
   for (const [id, group] of groups) {
     group.sort((a, b) => a.tier.q - b.tier.q || Number(a.tier.id) - Number(b.tier.id));
     const { tier, ...entry } = group[0];
+    for (const row of group) {
+      if (row.sell !== entry.sell) row.tier.sell = row.sell;
+      const price = row.legacySell ?? row.sell;
+      if (price !== (entry.legacySell ?? entry.sell)) row.tier.legacySell = price;
+    }
     const iconId = entry.icon[0];
     items.push({
       id, ...entry, ...(hasIcon(iconId) ? { iconId, ...(hasIcon(iconId, "small") ? { smallIcon: true } : {}) } : {}),
@@ -399,7 +425,7 @@ export function buildServerQuestData(data, quests, translations, mapMeta, legacy
     const [nameZh, descZh] = FLAG_ZH[name] ||
       (name.endsWith("AreaInfo") ? ["区域情报", "开放对应 NPC 的区域情报选项。"] : []);
     return {
-      season, questNo, flagNo, stageNo, name, description, nameZh: canonicalize(nameZh), descZh: canonicalize(descZh), stageId, block,
+      season, questNo, flagNo, stageNo, className, name, description, nameZh: canonicalize(nameZh), descZh: canonicalize(descZh), stageId, block,
       area: className === "NpcFunctions" ? "NPC functions" : spaced(className),
       areaZh: FLAG_AREA_ZH[className] || areaNames[AREA_KEYS.indexOf(className) + 1] ||
         names.stages[stageId]?.zh || areaNames[location?.quest_area_id] || "",
@@ -413,14 +439,14 @@ export function buildServerQuestData(data, quests, translations, mapMeta, legacy
   const targetTitles = { ...LEGACY_TARGET_ZH, ...translations.enemyAliases };
   const boardQuests = legBoardQuests.map((row) => {
     const {
-      variant_id, quest_id, quest_name, quest_type, board_name, area_id, area_name, target,
+      variant_id, quest_schedule_id, quest_id, quest_name, quest_type, board_id, board_name, area_id, area_name, target,
       target_name, level, count, reward_xp, reward_g, reward_r, reward_ap, distribution_end,
     } = row;
     const targetKey = textKey(target_name);
     const targetZh = quest_type === "Hunt" ? translations.enemyAliases?.[targetKey] || enemyZh(target_name) || targetTitles[targetKey]
       : names.items[target]?.zh || itemZh(target_name);
     return {
-      variant_id, quest_id, quest_name, quest_type, board_name, area_id, area_name, target,
+      variant_id, quest_schedule_id, quest_id, quest_name, quest_type, board_id, board_name, area_id, area_name, target,
       target_name, level, count, reward_xp, reward_g, reward_r, reward_ap, distribution_end,
       nameZh: translations.boardTitles[quest_id] || "", areaZh: areaNames[area_id] || "",
       targetZh: targetZh || "",
