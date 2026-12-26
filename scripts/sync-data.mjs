@@ -764,6 +764,8 @@ async function main() {
   const legacyCraft = await fetchLegacyCraft(craftPayload.craft, data.legItems, fetchOpts);
   if (legacyCraft.length < 1000) throw new Error(`Legacy recipe data incomplete: ${legacyCraft.length}`);
   craftPayload.legacyCraft = legacyCraft;
+  // Dated item-detail records retain their own observation date across daily syncs.
+  craftPayload.legacyGradeChecks = JSON.parse(fs.readFileSync(path.join(ROOT, "src", "legacy-gradeup.json"), "utf8"));
   craftPayload.stats.legacyRecipes = legacyCraft.length;
   const starIds = new Set(Object.keys(craftPayload.starOf));
 

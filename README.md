@@ -11,7 +11,7 @@ DDON 资料站 v3.0 Phase 2.5 整合龙之信条 Online（Dragon's Dogma Online�
 |---|---|---|---|---|
 | **DDON Revival** | `live.ddon.org/datas/EnemySpawn{,BR,Custom}.json`（3 玩法变体 + 专属「虛空雷斯塔尼亞」`#4697`） | `live.ddon.org/datas/`（含 `BR` / `Custom` 分频道采集与商店） | 原生合成（2,809 条）+ 强化 | Worker `/api/revival`、`/api/news` |
 | **DDO Rising** | `edelarrow/map-spawns`（`Normal Channels` & `Channel 4`） | 两个频道各自的 `GatheringItem.csv` / `Shop.json` / `SpecialShops.json` | 合成/强化（标注 Revival 参考） | Worker `/api/rising` + Discord Live News 入口 |
-| **LegacyDDON** | `legacyddon.com/api/{enemyspawn,quest-spawns,caution-spawns}`（普通 / 任务怪 / 警戒怪） | `legacyddon.com/api/{gathering,shops,specialshops}` | **原生合成（2,478 条）** + 强化（Revival 参考，可跳至 Legacy 官网核对单件） | Worker `/api/legacy`、`/api/news` |
+| **LegacyDDON** | `legacyddon.com/api/{enemyspawn,quest-spawns,caution-spawns}`（普通 / 任务怪 / 警戒怪） | `legacyddon.com/api/{gathering,shops,specialshops}` | **原生合成（2,478 条）** + 强化（带日期的步骤取本服单件详情，其余为 Revival 参考） | Worker `/api/legacy`、`/api/news` |
 
 * **合成与强化分类**：28 个武器 / 防具 / 消耗品 / 加工素材 / 家具等中文分类名。
 * **地图坐标**：快照覆盖 456 个地点，支持 238 个拼接地下城（`pd_pieces` 分段投影），整合 `edelarrow/ddo-map-viewer-normal-channels` 地图入口/地标/采集点、Legacy 任务/警戒怪坐标与游戏实测核对点。

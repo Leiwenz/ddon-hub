@@ -1,0 +1,10 @@
+{
+  "62:1674": {
+    "sourceItem": 62, "field": "usage.upgradesInto", "recipeId": 1,
+    "checkedAt": "2026-12-26", "cost": 5, "m": [["7858", 1]]
+  },
+  "21814:21815": {
+    "sourceItem": 21815, "field": "acquisition.gradeupFrom", "recipeId": 9524,
+    "checkedAt": "2026-12-26", "cost": 2000, "m": [["21623", 600]]
+  }
+}

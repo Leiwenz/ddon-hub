@@ -25,7 +25,16 @@ export function recipeFlags(row) {
     .filter(Boolean).join(" · ");
 }
 
-// The Legacy item page is authoritative for this item, not the shared costs.
+// Only attach a dated cost to the exact step and material list we checked.
+// A different branch or an upstream material change keeps the reference label.
+export function checkedGrade(craft, serverKey, row) {
+  if (serverKey !== "legacy" || !row) return null;
+  const check = craft.legacyGradeChecks?.[row.f + ":" + row.t];
+  return check && JSON.stringify(row.m) === JSON.stringify(check.m) ? check : null;
+}
+
+export const gradeStamp = check => ` ［Legacy 核对 ${check.checkedAt}］`;
+
 export function legacyUpgradeLink(serverKey, id) {
   return serverKey === "legacy" && /^\d+$/.test(id)
     ? `<a class="chip" href="https://legacyddon.com/itemsearch/${id}" target="_blank" rel="noopener noreferrer">本服官网核对强化 ↗</a>` : "";

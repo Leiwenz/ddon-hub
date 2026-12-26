@@ -1,6 +1,6 @@
 import { exchangeText, offerConditions, shopLinks, shopText } from "./shop-offers.js";
 import { buildMaterialDrops } from "./material-drops.js";
-import { legacyUpgradeLink, recipeFlags, recipeIndex } from "./recipes.js";
+import { checkedGrade, gradeStamp, legacyUpgradeLink, recipeFlags, recipeIndex } from "./recipes.js";
 import {
   buildHash,
   channelHref,
@@ -94,6 +94,7 @@ export const materialIndex = snapshotIndex((meta, pack, craft, serverKey, varian
     const { gather = EMPTY, shop = EMPTY, exchange = EMPTY } = source;
     const recipes = products?.get(id) || EMPTY;
     const gradeup = gradeTargets?.get(id) || EMPTY;
+    const check = gradeup.length === 1 && checkedGrade(craft, serverKey, gradeup[0]);
     const counts = {
       drop: drop.length, gather: gather.length, shop: shop.length, exchange: exchange.length,
       craft: recipes.length, gradeup: gradeup.length,
@@ -105,7 +106,8 @@ export const materialIndex = snapshotIndex((meta, pack, craft, serverKey, varian
     return {
       id, disp, kinds, counts, totalCount: kinds.reduce((sum, k) => sum + counts[k], 0),
       drop, gather, shop, exchange, craft: recipes, usedInCraft: uses?.get(id) || EMPTY,
-      gradeup, usedInGrades: gradeUses?.get(id) || EMPTY, craftRefTag, gradeRefTag, searchText: null,
+      gradeup, usedInGrades: gradeUses?.get(id) || EMPTY, craftRefTag, gradeRefTag,
+      gradeLabel: check ? gradeStamp(check) : gradeRefTag, searchText: null,
     };
   }
   for (const id of ids) {
@@ -407,7 +409,8 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     if (entry.usedInGrades.length) {
       const chips = pagedSources(entry.usedInGrades, ({ row, qty }) => {
         const target = itemDisplay(meta, craft, row.t).label;
-        return `<a class="chip" href="${esc(gradeHref(row))}">${esc(target)}（需×${esc(qty)}）</a>`;
+        const check = checkedGrade(craft, serverKey, row);
+        return `<a class="chip" href="${esc(gradeHref(row))}">${esc(target)}（需×${esc(qty)}）${check ? esc(gradeStamp(check)) : ""}</a>`;
       }, { key: "usedInGrades", label: "强化配方" });
       sections.push(
         `<div class="itemSourceGroup"><span class="itemSourceKind">用途：可强化 (${entry.usedInGrades.length})${esc(entry.gradeRefTag)}</span>${chips}</div>`
@@ -421,7 +424,9 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
             .map((m) => `${itemDisplay(meta, craft, m[0]).label}×${m[1]}`)
             .join(" + ");
           const from = itemDisplay(meta, craft, rg.f).label;
-          return `<a class="chip" href="${esc(gradeHref(rg))}">由 ${esc(from)} 强化而来${mats ? ` ← ${esc(mats)}` : ""}${rg.cost != null ? `（${rg.cost} ${walletLabel(1)}）` : ""}${esc(entry.gradeRefTag)}</a>${legacyUpgradeLink(serverKey, rg.f)}`;
+          const check = checkedGrade(craft, serverKey, rg);
+          const cost = check?.cost ?? rg.cost;
+          return `<a class="chip" href="${esc(gradeHref(rg))}">由 ${esc(from)} 强化而来${mats ? ` ← ${esc(mats)}` : ""}${cost != null ? `（${cost} ${walletLabel(1)}）` : ""}${esc(check ? gradeStamp(check) : entry.gradeRefTag)}</a>${legacyUpgradeLink(serverKey, check?.sourceItem ?? rg.f)}`;
         })
         .join("");
       sections.push(
@@ -474,7 +479,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
       const open = state.open === e.id;
       const activeCount = want === "all" ? e.totalCount : e.counts[want] || 0;
       const kindTags = (want === "all" ? e.kinds : [want])
-        .map((k) => `${KIND_LABELS[k]} ${e.counts[k]}${k === "craft" ? e.craftRefTag : k === "gradeup" ? e.gradeRefTag : ""}`)
+        .map((k) => `${KIND_LABELS[k]} ${e.counts[k]}${k === "craft" ? e.craftRefTag : k === "gradeup" ? e.gradeLabel : ""}`)
         .join(" · ");
 
       let preview = "";
@@ -495,7 +500,7 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
       } else if ((want === "all" || want === "craft") && e.craft[0]) {
         preview = "合成配方" + e.craftRefTag;
       } else if ((want === "all" || want === "gradeup") && e.gradeup[0]) {
-        preview = "强化升级" + e.gradeRefTag;
+        preview = "强化升级" + e.gradeLabel;
       }
 
       html += `

@@ -13,6 +13,8 @@
 - **装备与配装**　共用数据来自 [ddon-reference](https://github.com/pacampbell/ddon-reference/tree/ede8450e09d5178a5a303deee0822ebd905c8b92)。16,066 个装备档位和 6 个 Legacy 独有档位分别校验。强化顺序用于串联配方，星数取装备品质，允许明确的零值。Legacy 有 116 档附加参数和 22 档品质与参考不同。旧方案的独有物品仍可恢复。另两服不以 Legacy 的攻防数值补全空白首饰。
 - **技能与首页**　11 职业、307 行技能摘要、275 张详表及 3,064 个单元按已有 Wiki 快照核对。8 条仅因名称中标记两侧的空格而失联的详表已恢复，48 条没有唯一匹配，不推测数值。Wiki 本次返回 403。首页计数按各服所有频道去重统计怪物和地点，刷怪记录保留每行。各服的素材与装备数量须能从实际目录复算。
 
+Legacy 单件强化的[核对记录](../src/legacy-gradeup.json)来自两个方向。[物品 62](https://legacyddon.com/api/item-detail/62) 的 `usage.upgradesInto` 给出 62 → 1674，费用 5，材料 7858 ×1。[物品 21815](https://legacyddon.com/api/item-detail/21815) 的 `acquisition.gradeupFrom` 给出 21814 → 21815，费用 2,000，材料 21623 ×600。对应 Revival 费用为 10 和 4,000。只在两端 ID 和材料清单都相同时显示已核费用。不能据此给其他步骤套用折扣。资料站跨域读取 Legacy 详情返回 403，保留单件官网链接。
+
 主要回归见 [server-records](../test/server-records.test.mjs)、[gathering-raw](../test/gathering-raw.test.mjs)、[shops-raw](../test/shops-raw.test.mjs)、[craft-raw](../test/craft-raw.test.mjs)、[equipment-raw](../test/equipment-raw.test.mjs) 和 [builder-server-stats](../test/builder-server-stats.test.mjs)。使用 Node 模拟 DOM 和 Leaflet。未进行游戏内测试。用 `node scripts/sync-data.mjs --keep-translations` 可以重新同步服务器表，不请求或回写翻译。
 
 ## 2026-12-26 三服频道与地图

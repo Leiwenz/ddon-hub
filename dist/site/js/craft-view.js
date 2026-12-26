@@ -1,4 +1,4 @@
-import { legacyUpgradeLink, recipeFlags, recipeSearch, recipeSource } from "./recipes.js";
+import { checkedGrade, gradeStamp, legacyUpgradeLink, recipeFlags, recipeSearch, recipeSource } from "./recipes.js";
 import { buildHash, equipIconHtml, equipmentAttributeLink, esc, foldText, itemDisplay, loadCraft, loadEquipment } from "./store.js";
 
 export async function renderCraftView(root, meta, serverKey, query, navigate) {
@@ -14,7 +14,7 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
   const catNames = craft.categoryNames || {};
   const { rows: activeCraft, legacy: hasLegacyCraft, craftRefTag, gradeRefTag } = recipeSource(craft, serverKey);
   const craftNote = hasLegacyCraft
-    ? `当前显示 <b>LegacyDDON 原生合成配方</b>（${activeCraft.length} 条）。强化链、材料及费用来自 Revival，仅供参考。点击起始物品下方的链接可核对 Legacy 官网数据。`
+    ? `当前显示 <b>LegacyDDON 原生合成配方</b>（${activeCraft.length} 条）。强化表以 Revival 为参考，带日期的费用和材料已按 Legacy 物品详情核对。可点击官网链接复查。`
     : serverKey === "revival"
       ? `当前显示 <b>DDON Revival 原生合成与强化配方</b>（${activeCraft.length} 条合成 / ${craft.gradeup?.length || 0} 步强化）。`
       : `本站暂未收录 ${esc(srvInfo.label)} 的独立配方表。合成与强化均来自 DDON Revival，仅供参考。`;
@@ -171,13 +171,15 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
               .map((r) => {
                 const fromIt = getItem(r.f);
                 const toIt = getItem(r.t);
+                const check = checkedGrade(craft, serverKey, r);
+                const tag = check ? gradeStamp(check) : gradeRefTag;
                 return `
                   <tr>
                     <td><span class="tag">${esc(catNames[r.c] || r.c)}</span></td>
-                    <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: fromIt.label, open: r.f }))}">${gearIcon(r.f)}<span>${esc(fromIt.label)}</span></a>${legacyUpgradeLink(serverKey, r.f)}</td>
+                    <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: fromIt.label, open: r.f }))}">${gearIcon(r.f)}<span>${esc(fromIt.label)}</span></a>${legacyUpgradeLink(serverKey, check?.sourceItem ?? r.f)}</td>
                     <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: toIt.label, open: r.t }))}">${gearIcon(r.t)}<b>${esc(toIt.label)}</b></a>${gearLink(r.t)}</td>
                     <td><div class="chipRow" style="margin:0">${matLinks(r.m)}</div></td>
-                    <td class="num">${r.cost == null ? "—" : r.cost}</td>
+                    <td class="num">${check?.cost ?? r.cost ?? "—"}${tag ? `<div class="cardSub">${esc(tag)}</div>` : ""}</td>
                   </tr>`;
               })
               .join("");

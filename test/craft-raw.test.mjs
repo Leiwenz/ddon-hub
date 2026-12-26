@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { buildCraftData, fetchLegacyCraft } from "../scripts/lib/craft.mjs";
-import { recipeIndex } from "../web/js/recipes.js";
+import { checkedGrade, recipeIndex } from "../web/js/recipes.js";
 import { renderCraftView } from "../web/js/craft-view.js";
 import { renderMaterialsView } from "../web/js/materials-view.js";
 import { clearDataCache } from "../web/js/store.js";
@@ -107,4 +108,38 @@ test("reference tags, filtered previews, alternate numbers, zero cost, unlock an
   assert.match(legacy, /产出×1，0 /);
   assert.match(legacy, /解锁编号 77/);
   assert.match(await view(renderCraftView, "revival", "open=20"), /原表标记隐藏/);
+});
+
+test("Legacy dated grade costs match both item-detail directions and never leak into the common table", async t => {
+  const { view, craft } = renderFixture(t);
+  const load = path => JSON.parse(readFileSync(new URL(path, import.meta.url)));
+  const live = load("../dist/site/data/craft.json");
+  const checks = load("../src/legacy-gradeup.json");
+  assert.deepEqual(live.legacyGradeChecks, checks);
+  craft.legacyGradeChecks = checks;
+  craft.gradeup = live.gradeup.filter(row => checks[row.f + ":" + row.t]);
+  for (const [from, to, price, source, material, qty] of [
+    ["62", "1674", 5, 62, "7858", 1], ["21814", "21815", 2000, 21815, "21623", 600],
+  ]) {
+    const row = craft.gradeup.find(r => r.f === from && r.t === to);
+    const evidence = checkedGrade(craft, "legacy", row);
+    assert.equal(evidence.cost, price);
+    assert.equal(evidence.sourceItem, source);
+    assert.deepEqual(evidence.m, [[material, qty]]);
+    assert.equal(checkedGrade(craft, "legacy", { ...row, m: [[material, qty + 1]] }), null);
+    assert.equal(checkedGrade(craft, "legacy", { ...row, t: "999999" }), null);
+    const query = `tab=gradeup&from=${from}&open=${to}`;
+    const page = await view(renderCraftView, "legacy", query);
+    assert.ok(page.includes(`<td class="num">${price}<div class="cardSub"> ［Legacy 核对 ${evidence.checkedAt}］`));
+    assert.ok(page.includes("itemsearch/" + source + '"'));
+    const detail = await view(renderMaterialsView, "legacy", "kind=gradeup&open=" + to);
+    assert.ok(detail.includes("（" + price + " "));
+    assert.ok(detail.includes("Legacy 核对 " + evidence.checkedAt));
+    for (const server of ["revival", "rising"]) {
+      assert.equal(checkedGrade(craft, server, row), null);
+      const other = await view(renderCraftView, server, query);
+      assert.ok(other.includes(`<td class="num">${row.cost}<`));
+      assert.doesNotMatch(other, /Legacy 核对/);
+    }
+  }
 });
