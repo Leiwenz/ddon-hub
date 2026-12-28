@@ -124,6 +124,9 @@
 - 「条目浏览排行」按详情打开计数。怪物和素材使用图鉴编号，技能使用职业键和技能表的日文原名。同名测量行合并计数，原有备注仍独立。怪物和素材的 `?open=` 仅在实际展开有效条目时计数。禁止在筛选、重绘或编辑备注时上报。
 - `build/make-web.js` 生成 `dist/site/assets/entry-labels.json`，只含公开目录标识和名称。Worker 用它校验 `entry`，在认证后通过 `GET /api/admin/stats?entries=1&server=&days=0` 返回每类前 10。时间和服务器筛选共用，详情不可用时仍显示原模块榜。
 - `worker/entry-views.js` 使用 `wrangler.jsonc` 的 SQLite Durable Object 绑定 `ENTRY_VIEWS`（类 `EntryViews`，实例 `catalogue`，首个迁移 `entry-views-v1`）。按 UTC 日和累计分别聚合，同一次 SQL 写入更新两者。仅保留最近 14 天明细和累计，不存访客 ID。后续迁移在现有记录后追加。原有 KV 的站点与配装统计保持独立。回归见 `test/entry-views.test.mjs`，内置 SQLite 用例在 Node 22 及以上运行。
+- `web/js/entry-keys.js` 统一 11 个排行类别和条目标识。保留最初三榜的键。装备按图鉴基础编号聚合，`accessory` 和 `jewelry` 由 Worker 归入首饰，其余非武器归入防具。任务保留类型、分组和编号，Revival 专属任务和 Legacy 任务怪使用各自的条目键。地图按底图和实际选择的舞台去重，忽略被动加载的默认图。
+- 合成配方链接仍按成品的原表顺序编号。排行标识使用来源表、成品、材料用量、产出、解锁编号及相同组合的序号。强化按起点和终点区分。自动筛出多个结果不计。明确展开和单条定位才计数，禁止将整张表的渲染计入排行。
+- 公开配装只在广场成功返回 `?view=1` 时计入新榜，`?verify=1`、私有分享码与客户端伪造的配装上报不计。排行只记录服与发布编号，查看时查当前公开名称，下架后清除此项。保留原有广场 KV 累计查看数与管理功能。
 
 ## 常用验收命令
 ```powershell

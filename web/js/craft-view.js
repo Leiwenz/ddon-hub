@@ -1,7 +1,8 @@
-import { checkedGrade, gradeStamp, legacyUpgradeLink, recipeFlags, recipeSearch, recipeSource } from "./recipes.js";
-import { buildHash, equipIconHtml, equipmentAttributeLink, esc, foldText, itemDisplay, loadCraft, loadEquipment } from "./store.js";
+import { checkedGrade, gradeStamp, legacyUpgradeLink, recipeFlags, recipeIndex, recipeSearch } from "./recipes.js";
+import { gradeEntryId, recipeEntryId } from "./entry-keys.js";
+import { buildHash, equipIconHtml, equipmentAttributeLink, esc, foldText, itemDisplay, loadCraft, loadEquipment, renderAnchored } from "./store.js";
 
-export async function renderCraftView(root, meta, serverKey, query, navigate) {
+export async function renderCraftView(root, meta, serverKey, query, navigate, signal, onEntry) {
   const srvInfo = meta.servers?.[serverKey];
   if (!srvInfo) {
     navigate("#/");
@@ -12,7 +13,7 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
   if (!root.isConnected) return;
   const gearIcon = (id) => equipment.byId.has(String(id)) ? equipIconHtml(equipment.byId.get(String(id)), 24) : "";
   const catNames = craft.categoryNames || {};
-  const { rows: activeCraft, legacy: hasLegacyCraft, craftRefTag, gradeRefTag } = recipeSource(craft, serverKey);
+  const { rows: activeCraft, products, legacy: hasLegacyCraft, craftRefTag, gradeRefTag } = recipeIndex(craft, serverKey);
   const craftNote = hasLegacyCraft
     ? `当前显示 <b>LegacyDDON 原生合成配方</b>（${activeCraft.length} 条）。强化表以 Revival 为参考，带日期的费用和材料已按 Legacy 物品详情核对。可点击官网链接复查。`
     : serverKey === "revival"
@@ -119,7 +120,37 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
     return link ? `<div class="chipRow">${link}</div>` : "";
   }
 
-  function renderTable() {
+  let shown = [];
+  let selected = null;
+  const siblings = row => products.get(String(row.id));
+  const report = row => onEntry?.(state.tab === "craft" ? recipeEntryId(row, siblings(row), hasLegacyCraft) : gradeEntryId(row));
+
+  function categoryCell(row) {
+    const list = state.tab === "craft" && siblings(row);
+    const number = list?.length > 1 ? " " + (list.indexOf(row) + 1) : "";
+    return `<td><span class="tag">${esc(catNames[row.c] || row.c)}</span>
+      <div><button type="button" class="catalogueToggle" data-recipe-toggle aria-expanded="${selected === row}">${selected === row ? "收起" : "查看配方"}${number}</button></div></td>`;
+  }
+
+  function detail(row) {
+    if (row !== selected) return "";
+    const grade = state.tab === "gradeup";
+    const list = !grade && siblings(row);
+    const params = grade ? { tab: "gradeup", open: row.t, from: row.f }
+      : { open: row.id, recipe: list.indexOf(row) + 1 };
+    const title = grade ? getItem(row.f).label + " → " + getItem(row.t).label
+      : getItem(row.id).label + " ×" + (row.n ?? 1);
+    const quantities = new Map();
+    for (const [id, n] of row.m || []) quantities.set(id, (quantities.get(id) || 0) + Number(n));
+    const cost = (grade ? checkedGrade(craft, serverKey, row)?.cost : null) ?? row.cost;
+    return `<tr class="detailRow"><td colspan="${grade ? 5 : 7}"><div class="detailBox">
+      <div class="detailHeadBar"><b>${esc(title)}</b><span>${cost == null ? "" : Number(cost).toLocaleString() + " G"}</span>
+      <a class="chip" href="${esc(buildHash(`/s/${serverKey}/craft`, params))}">此配方链接</a></div>
+      <div class="chipRow">材料合计 ${matLinks([...quantities])}</div>
+    </div></td></tr>`;
+  }
+
+  function renderTable(initial = false) {
     const list = state.tab === "craft" ? activeCraft : craft.gradeup || [];
     renderCategories(list);
 
@@ -138,53 +169,13 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
       filtered.push(r);
     }
 
-    const shown = filtered.slice(0, state.limit);
+    shown = filtered.slice(0, state.limit);
+    // A product with several alternatives is still a list until one is opened.
+    selected = initial && state.open && filtered.length === 1 ? shown[0] : null;
     metaEl.textContent = `筛出 ${filtered.length} / 共 ${list.length} 条记录（点击成品或材料可跳回素材来源定位地图）`;
 
-    if (state.tab === "craft") {
-      thead.innerHTML = `<tr><th>分类</th><th>成品</th><th class="num">产出</th><th>材料</th><th class="num">耗时</th><th class="num">花费</th><th class="num">需等级</th></tr>`;
-      tbody.innerHTML =
-        shown.length === 0
-          ? `<tr><td colspan="7" class="empty">没有匹配的合成配方</td></tr>`
-          : shown
-              .map((r) => {
-                const it = getItem(r.id);
-                const flags = recipeFlags(r);
-                return `
-                  <tr>
-                    <td><span class="tag">${esc(catNames[r.c] || r.c)}</span></td>
-                    <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: it.label, open: r.id }))}">${gearIcon(r.id)}<b>${esc(it.label)}</b></a>${gearLink(r.id)}</td>
-                    <td class="num">${r.n ?? 1}</td>
-                    <td><div class="chipRow" style="margin:0">${matLinks(r.m)}</div></td>
-                    <td class="num">${r.t == null ? "—" : `${r.t}s`}</td>
-                    <td class="num">${r.cost == null ? "—" : r.cost}</td>
-                    <td class="num">${r.r == null ? "—" : r.r}${flags ? `<div class="cardSub">${esc(flags)}</div>` : ""}</td>
-                  </tr>`;
-              })
-              .join("");
-    } else {
-      thead.innerHTML = `<tr><th>分类</th><th>起始物品</th><th>强化目标</th><th>材料</th><th class="num">花费</th></tr>`;
-      tbody.innerHTML =
-        shown.length === 0
-          ? `<tr><td colspan="5" class="empty">没有匹配的强化配方</td></tr>`
-          : shown
-              .map((r) => {
-                const fromIt = getItem(r.f);
-                const toIt = getItem(r.t);
-                const check = checkedGrade(craft, serverKey, r);
-                const tag = check ? gradeStamp(check) : gradeRefTag;
-                return `
-                  <tr>
-                    <td><span class="tag">${esc(catNames[r.c] || r.c)}</span></td>
-                    <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: fromIt.label, open: r.f }))}">${gearIcon(r.f)}<span>${esc(fromIt.label)}</span></a>${legacyUpgradeLink(serverKey, check?.sourceItem ?? r.f)}</td>
-                    <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: toIt.label, open: r.t }))}">${gearIcon(r.t)}<b>${esc(toIt.label)}</b></a>${gearLink(r.t)}</td>
-                    <td><div class="chipRow" style="margin:0">${matLinks(r.m)}</div></td>
-                    <td class="num">${check?.cost ?? r.cost ?? "—"}${tag ? `<div class="cardSub">${esc(tag)}</div>` : ""}</td>
-                  </tr>`;
-              })
-              .join("");
-    }
-
+    renderRows();
+    if (selected) report(selected);
     if (filtered.length > state.limit) {
       moreEl.innerHTML = `<button type="button" id="crMoreBtn">显示更多（已展示 ${shown.length} / ${filtered.length}）</button>`;
       moreEl.querySelector("#crMoreBtn")?.addEventListener("click", () => {
@@ -195,6 +186,66 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
       moreEl.innerHTML = "";
     }
   }
+
+  function renderRows() {
+    if (state.tab === "craft") {
+      thead.innerHTML = `<tr><th>分类</th><th>成品</th><th class="num">产出</th><th>材料</th><th class="num">耗时</th><th class="num">花费</th><th class="num">需等级</th></tr>`;
+      tbody.innerHTML =
+        shown.length === 0
+          ? `<tr><td colspan="7" class="empty">没有匹配的合成配方</td></tr>`
+          : shown
+              .map((r, index) => {
+                const it = getItem(r.id);
+                const flags = recipeFlags(r);
+                return `
+                  <tr data-recipe-row="${index}" class="${r === selected ? "on" : ""}">
+                    ${categoryCell(r)}
+                    <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: it.label, open: r.id }))}">${gearIcon(r.id)}<b>${esc(it.label)}</b></a>${gearLink(r.id)}</td>
+                    <td class="num">${r.n ?? 1}</td>
+                    <td><div class="chipRow" style="margin:0">${matLinks(r.m)}</div></td>
+                    <td class="num">${r.t == null ? "—" : `${r.t}s`}</td>
+                    <td class="num">${r.cost == null ? "—" : r.cost}</td>
+                    <td class="num">${r.r == null ? "—" : r.r}${flags ? `<div class="cardSub">${esc(flags)}</div>` : ""}</td>
+                  </tr>${detail(r)}`;
+              })
+              .join("");
+    } else {
+      thead.innerHTML = `<tr><th>分类</th><th>起始物品</th><th>强化目标</th><th>材料</th><th class="num">花费</th></tr>`;
+      tbody.innerHTML =
+        shown.length === 0
+          ? `<tr><td colspan="5" class="empty">没有匹配的强化配方</td></tr>`
+          : shown
+              .map((r, index) => {
+                const fromIt = getItem(r.f);
+                const toIt = getItem(r.t);
+                const check = checkedGrade(craft, serverKey, r);
+                const tag = check ? gradeStamp(check) : gradeRefTag;
+                return `
+                  <tr data-recipe-row="${index}" class="${r === selected ? "on" : ""}">
+                    ${categoryCell(r)}
+                    <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: fromIt.label, open: r.f }))}">${gearIcon(r.f)}<span>${esc(fromIt.label)}</span></a>${legacyUpgradeLink(serverKey, check?.sourceItem ?? r.f)}</td>
+                    <td><a class="iconLabel" href="${esc(buildHash(`/s/${serverKey}/materials`, { q: toIt.label, open: r.t }))}">${gearIcon(r.t)}<b>${esc(toIt.label)}</b></a>${gearLink(r.t)}</td>
+                    <td><div class="chipRow" style="margin:0">${matLinks(r.m)}</div></td>
+                    <td class="num">${check?.cost ?? r.cost ?? "—"}${tag ? `<div class="cardSub">${esc(tag)}</div>` : ""}</td>
+                  </tr>${detail(r)}`;
+              })
+              .join("");
+    }
+  }
+
+  tbody.addEventListener("click", ({ target }) => {
+    if (target.closest("a, input, select")) return;
+    const tr = target.closest("[data-recipe-row]") || target.closest(".detailRow")?.previousElementSibling;
+    if (!tr) return;
+    const index = Number(tr.dataset.recipeRow);
+    const row = shown[index];
+    if (!row) return;
+    const restore = target.closest("[data-recipe-toggle]");
+    selected = selected === row ? null : row;
+    renderAnchored(tr, renderRows);
+    if (restore) tbody.querySelector(`[data-recipe-row="${index}"] button`)?.focus({ preventScroll: true });
+    if (selected) report(selected);
+  });
 
   root.querySelector("#crTabs")?.addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-ctab]");
@@ -226,5 +277,5 @@ export async function renderCraftView(root, meta, serverKey, query, navigate) {
     renderTable();
   });
 
-  renderTable();
+  renderTable(true);
 }

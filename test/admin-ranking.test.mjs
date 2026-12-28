@@ -58,6 +58,7 @@ async function mountDashboard(t, fetchStats) {
   const control = () => ({
     addEventListener(type, fn) { this[type] = fn; },
     setAttribute(name, value) { this[name] = value; },
+    classList: { toggle(name, value) { this[name] = value; } },
   });
   const nodes = new Map();
   const root = {
@@ -118,6 +119,10 @@ test("entry charts show names, jobs and ties, isolate failures and ignore delaye
     } });
   });
   const chart = nodes.get("#adminEntryResults");
+  assert.match(root.markup, /id="adminLeadersOnly" checked/);
+  assert.match(chart.innerHTML, /武器[\s\S]+防具[\s\S]+首饰[\s\S]+任务[\s\S]+合成配方[\s\S]+强化配方/);
+  nodes.get("#adminLeadersOnly").change({ target: { checked: false } });
+  assert.equal(chart.classList.leadersOnly, false);
   assert.match(chart.innerHTML, /哥布林[\s\S]+0x010100/);
   assert.match(chart.innerHTML, /&lt;另一个&gt;/);
   assert.equal((chart.innerHTML.match(/class="leader"/g) || []).length, 3);

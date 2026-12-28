@@ -1,5 +1,6 @@
 import { matchesShopTarget, shopPinNote, shopPinVisible } from "./shop-offers.js";
 import { fromPx, toPx } from "./map-projection.js";
+import { mapEntryId } from "./entry-keys.js";
 import { gatherNodes } from "./gathering.js";
 import { bindSpotList, indexSpots } from "./map-spots.js";
 import {
@@ -189,7 +190,7 @@ export async function collectEnemyPins(rows, stages, block, drops, state, direct
   return { enemyPins, unmappedEnemyCount };
 }
 
-export async function renderMapView(root, meta, serverKey, query, navigate, signal) {
+export async function renderMapView(root, meta, serverKey, query, navigate, signal, onEntry) {
   const srvInfo = meta.servers?.[serverKey];
   if (!srvInfo) {
     navigate("#/");
@@ -443,6 +444,8 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
   };
 
   let renderVersion = 0;
+  // Opening the map without a destination should not favor the default region.
+  let lastPlace = qBlock || targetStage ? "" : mapEntryId(initBlock, state.stageFilter);
   let overlayBlockId = "";
   const spots = bindSpotList(root.querySelector("#spotListHost"), state, meta, focusMarker);
 
@@ -788,6 +791,11 @@ export async function renderMapView(root, meta, serverKey, query, navigate, sign
     }
 
     spots.reset(indexSpots(meta, craft, state, enemyPins, gatheredPins, vDrops));
+    const place = mapEntryId(state.blockId, state.stageFilter);
+    if (lastPlace !== place) {
+      lastPlace = place;
+      onEntry?.(place);
+    }
     summaryEl.textContent = `当前地图：怪物 ${enemyPins.length} 处${unmappedEnemyCount ? `（另有 ${unmappedEnemyCount} 处无坐标）` : ""} · 采集/宝箱 ${gatheredPins.length} 处${legacy && gatheredPins.some(pin => pin.items.some(row => !row[4])) ? "（含区域参考）" : ""}`;
 
     if (autoFocusTarget) {

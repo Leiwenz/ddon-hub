@@ -120,11 +120,11 @@ export const equipmentIndex = snapshotIndex((meta, equipment, pack, craft, serve
   return entries.sort(byEquipment("irDesc"));
 }, 2);
 
-export function renderWeaponsView(root, meta, serverKey, query) {
-  return renderEquipmentView(root, meta, serverKey, query, "weapon");
+export function renderWeaponsView(root, meta, serverKey, query, navigate, signal, onEntry) {
+  return renderEquipmentView(root, meta, serverKey, query, "weapon", onEntry);
 }
 
-export async function renderEquipmentView(root, meta, serverKey, query, kind) {
+export async function renderEquipmentView(root, meta, serverKey, query, kind, onEntry) {
   const [equipment, pack, craft, mapMeta] = await Promise.all([
     loadEquipment(), loadServerPack(serverKey), loadCraft(serverKey), loadMapMeta(),
   ]);
@@ -291,7 +291,7 @@ export async function renderEquipmentView(root, meta, serverKey, query, kind) {
   const selected = equipment.byId.get(requestedId);
   const selectedCraft = !selected ? entries.find((e) => e.item.id === requestedId) : null;
   const show = bindCatalogueTable(root, {
-    columns: 7, detailHtml, keyOf: ({ item }) => item.id, emptyLabel: "没有匹配的装备",
+    columns: 7, detailHtml, keyOf: ({ item }) => item.id, emptyLabel: "没有匹配的装备", onEntry,
     rowHtml({ item, names, sources, madeId, upgradeId, top }, open) {
       const tagNames = [...new Set(sources.map((source) => SOURCE_LABELS[source.k]).filter(Boolean))];
       if (madeId) tagNames.push(craftRefTag ? "制作参考" : "制作");

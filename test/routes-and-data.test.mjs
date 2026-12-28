@@ -51,6 +51,7 @@ test("the Void map selects its parent row, ordinary subregions select only their
   t.after(() => { clearDataCache(); delete globalThis.window; delete globalThis.document; });
   t.mock.method(globalThis, "fetch", async url => url.startsWith("/api/") ? Response.json({}) : new Response(data(url)));
   const meta = await loadMeta();
+  const visits = [];
   async function open(stage) {
     const nodes = new Map();
     const get = key => {
@@ -58,7 +59,8 @@ test("the Void map selects its parent row, ordinary subregions select only their
       return nodes.get(key);
     };
     const root = { isConnected: true, querySelector: get, querySelectorAll: () => [] };
-    await renderMapView(root, meta, "revival", new URLSearchParams({ variant: "normal", stage }), assert.fail);
+    await renderMapView(root, meta, "revival", new URLSearchParams({ variant: "normal", stage }), assert.fail,
+      undefined, place => visits.push(place));
     assert.equal(get("#mapTitleBadge").textContent, get("#mobBlockTag").textContent);
     return { title: get("#mapTitleBadge").textContent, tree: get("#continentTreeHost").innerHTML };
   }
@@ -69,6 +71,7 @@ test("the Void map selects its parent row, ordinary subregions select only their
   const region = await open("1");
   assert.match(region.tree, /class="treeSubItem on" data-select-block="field000_m00" data-select-stage="1"/);
   assert.doesNotMatch(region.tree, /class="treeItem on"/);
+  assert.deepEqual(visits, ["field000_void:4697", "field000_m00:1"]);
 });
 
 test("all three hubs and nine lazy views keep server IDs and deep-link parameters", async () => {

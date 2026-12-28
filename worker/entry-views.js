@@ -1,19 +1,66 @@
 import labels from '../dist/site/assets/entry-labels.json' with { type: 'json' }
+import { entryCategories } from '../web/js/entry-keys.js'
 import { failure, reply } from './api.js'
 import { BUILD_SERVERS } from './builds.js'
 
-const CATEGORIES = ['enemies', 'materials', 'skills']
+const CATEGORIES = Object.keys(entryCategories)
 const DAY_MS = 86400000
 const object = env => env.ENTRY_VIEWS.getByName('catalogue')
 
-export async function recordEntry(env, { route, server, entry, isNav }) {
-  if (!env.ENTRY_VIEWS || isNav !== false || !BUILD_SERVERS.has(server) ||
-      !CATEGORIES.includes(route) || typeof entry !== 'string' || !Object.hasOwn(labels[route], entry)) return
-  // The counter never receives the visitor ID, URL, notes or user-provided aliases.
+async function updateEntry(env, route, server, entry, method = 'POST') {
   const response = await object(env).fetch('https://entries.internal/', {
-    method: 'POST', body: JSON.stringify({ route, server, entry }),
+    method, body: JSON.stringify({ route, server, entry }),
   })
   if (!response.ok) throw new Error('Entry counter unavailable')
+}
+
+export async function recordEntry(env, { route, server, entry, isNav }) {
+  if (!env.ENTRY_VIEWS || isNav !== false || !BUILD_SERVERS.has(server) ||
+      !CATEGORIES.includes(route) || typeof entry !== 'string' || route === 'builder') return
+  // The category is derived from the real catalogue, not a client-supplied slot.
+  if (route === 'armors' && Object.hasOwn(labels.accessories, entry)) route = 'accessories'
+  if (route === 'craft' && Object.hasOwn(labels.gradeup, entry)) route = 'gradeup'
+  if (!Object.hasOwn(labels[route], entry)) return
+  const owner = labels.serverOnly[route + '/' + entry]
+  if (owner && server !== owner) return
+  if (route === 'craft' && entry.startsWith('l:') !== (server === 'legacy')) return
+  return updateEntry(env, route, server, entry)
+}
+
+// Called only by the gallery after a successful public view or unpublication.
+export function recordPublication(env, server, id, method) {
+  return updateEntry(env, 'builder', server, server + '/' + id, method)
+}
+
+function itemName(id, server) {
+  const name = labels.materials[id]
+  const override = (server === 'legacy' || (!server && name === id)) && labels.legacyMaterials[id]
+  return override || name || id
+}
+
+async function describeEntry(env, route, entry, server) {
+  if (route === 'builder') {
+    const [scope, id] = entry.split('/')
+    // Resolve live names, so edits are reflected and deleted builds stay hidden.
+    const raw = await env.BUILDS.get('pub:' + scope + ':' + id)
+    const meta = raw && JSON.parse(raw)?.meta
+    return meta?.id === id && meta.s === scope ? { name: meta.n || id, scope } : null
+  }
+  const label = labels[route]?.[entry]
+  if (route === 'materials') return { name: itemName(entry, server) }
+  if (route === 'skills') return { name: label?.[1] || entry, job: label?.[0] }
+  if (route === 'quests' || route === 'map') return { name: label?.[0] || entry, detail: label?.[1] }
+  if (route === 'craft') {
+    const [source, id] = entry.split(':')
+    const origin = source === 'l' ? 'Legacy' : server === 'rising' ? 'Revival 参考' : 'Revival'
+    const number = label == null ? ' · 旧配方' : label ? ' · 配方 ' + label : ''
+    return { name: itemName(id, source === 'l' ? 'legacy' : 'revival'), detail: origin + ' · #' + id + number }
+  }
+  if (route === 'gradeup') {
+    const [from, to] = entry.split('>')
+    return { name: itemName(to, server), detail: '#' + from + ' → #' + to }
+  }
+  return { name: label || entry }
 }
 
 // Called only after /api/admin/stats has authenticated the request.
@@ -28,13 +75,11 @@ export async function entryStats(env, params) {
     if (!response.ok) return failure('entry_stats_unavailable', 503)
     const { since, rows } = await response.json()
     const rankings = Object.fromEntries(CATEGORIES.map(route => [route, []]))
-    for (const { route, entry, views } of rows) {
-      const label = labels[route][entry]
-      const [job, name] = route === 'skills' ? (label || []) : ['', label]
-      const override = route === 'materials' && (server === 'legacy' || (!server && name === entry))
-        && labels.legacyMaterials[entry]
-      rankings[route].push({ id: entry, name: override || name || entry, job, views })
-    }
+    const entries = await Promise.all(rows.map(({ route, entry }) =>
+      describeEntry(env, route, entry, server).catch(() => null)))
+    rows.forEach(({ route, entry, views }, i) => {
+      if (entries[i]) rankings[route].push({ id: entry, views, ...entries[i] })
+    })
     return reply({ ok: true, since, rankings })
   } catch {
     return failure('entry_stats_unavailable', 503)
@@ -58,7 +103,7 @@ export class EntryViews {
   }
 
   async fetch(request) {
-    const data = request.method === 'POST' ? await request.json() : null
+    const data = request.method !== 'GET' ? await request.json() : null
     const now = Date.now()
     const today = Math.floor(now / DAY_MS)
     if (this.day !== today) {
@@ -68,6 +113,11 @@ export class EntryViews {
     }
     if (data) {
       const { route, server, entry } = data
+      if (request.method === 'DELETE') {
+        this.sql.exec('DELETE FROM entry_views WHERE route = ? AND server = ? AND entry = ?', route, server, entry)
+        this.cache.clear()
+        return new Response(null, { status: 204 })
+      }
       this.sql.exec(`INSERT INTO entry_views (day, route, server, entry, views)
         VALUES (0, ?, ?, ?, 1), (?, ?, ?, ?, 1)
         ON CONFLICT (day, route, server, entry) DO UPDATE SET views = views + 1`,

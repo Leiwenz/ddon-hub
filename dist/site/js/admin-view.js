@@ -1,5 +1,6 @@
 import { esc, toast } from "./ui.js";
 import { sections } from "./routes.js";
+import { entryCategories } from "./entry-keys.js";
 
 const ROUTE_LABELS = {
   home: "首页", hub: "服务器总览",
@@ -42,25 +43,24 @@ export function rankContent(stats, { days = 0, server = "", includeEntry = false
   return { total, rows };
 }
 
-const ENTRY_LABELS = { enemies: "怪物", materials: "素材与物品", skills: "职业技能" };
-
 function entryResults({ rankings, since }) {
-  const start = since ? `自 ${esc(since.slice(0, 16).replace("T", " "))} UTC 起统计 · ` : "";
-  return `<div class="adminRankNote">${start}按详情展开次数排名，沿用上方的时间和服务器筛选。</div>
-    <div class="adminEntryGrid">${Object.entries(ENTRY_LABELS).map(([category, label]) => {
-      const rows = rankings[category];
+  const start = since ? `最早记录 ${esc(since.slice(0, 16).replace("T", " "))} UTC · ` : "";
+  return `<div class="adminRankNote">${start}各类从启用时开始计数，沿用上方时间和服务器筛选。</div>
+    <div class="adminEntryGrid">${Object.entries(entryCategories).map(([category, label]) => {
+      const rows = rankings[category] || [];
       let rank = 0;
       return `<section class="adminEntryList">
         <h4>${label}<span>查看次数</span></h4>
-        ${rows.length ? `<ol>${rows.map(({ id, name, job, views }, index) => {
+        ${rows.length ? `<ol>${rows.map(({ id, name, job, views, detail, scope }, index) => {
           if (views !== rows[index - 1]?.views) rank = index + 1;
           const skill = category === "skills";
           const sameName = skill && rows.some(row => row.id !== id && row.job === job && row.name === name);
-          const detail = skill ? (sameName ? job + " · " + id.slice(id.indexOf(":") + 1) : job) : id;
-          const title = name !== id || skill ? name : (category === "materials" ? "未命名物品" : "未命名怪物");
+          const info = skill ? (sameName ? job + " · " + id.slice(id.indexOf(":") + 1) : job)
+            : scope ? SERVER_LABELS[scope] : detail || id;
+          const title = name !== id || skill ? name : (category === "enemies" ? "未命名怪物" : "未命名条目");
           return `<li${rank === 1 ? ' class="leader"' : ""}>
             <span class="adminEntryRank">${rank}</span>
-            <span class="adminEntryName" title="${esc(id)}">${esc(title)} <small>${esc(detail)}</small></span>
+            <span class="adminEntryName" title="${esc(skill ? id : title)}">${esc(title)} <small>${esc(info)}</small></span>
             <b>${Number(views).toLocaleString("zh-CN")}</b>
           </li>`;
         }).join("")}</ol>` : '<p class="adminRankEmpty">暂无查看记录</p>'}
@@ -106,6 +106,7 @@ export function renderAdminView(root, meta, signal) {
   let stats = null;
   let entryVersion = 0;
   let lastEntries = null;
+  let leadersOnly = true;
 
   const paintAuth = () => {
     entryVersion++;
@@ -214,8 +215,11 @@ export function renderAdminView(root, meta, signal) {
             <label><input type="checkbox" id="adminRankEntry"${filters.includeEntry ? " checked" : ""}> 含首页和总览</label>
           </div>
           <div id="adminRankResults">${rankingResults(s, filters)}</div>
-          <h3 class="adminEntryTitle">条目浏览排行 · 各类前 10</h3>
-          <div id="adminEntryResults">${s.entryRanking ? "" : '<p class="adminRankEmpty">条目统计尚未启用</p>'}</div>
+          <div class="adminRankHead adminEntryTitle">
+            <h3>条目浏览排行 · 各类前 10</h3>
+            <label><input type="checkbox" id="adminLeadersOnly"${leadersOnly ? " checked" : ""}> 只看第一名</label>
+          </div>
+          <div id="adminEntryResults" class="${leadersOnly ? "leadersOnly" : ""}">${s.entryRanking ? "" : '<p class="adminRankEmpty">条目统计尚未启用</p>'}</div>
         </section>
 
         <div class="card adminCard" style="margin-top:12px">
@@ -267,6 +271,10 @@ export function renderAdminView(root, meta, signal) {
       </div>`;
 
     refreshEntries();
+    root.querySelector("#adminLeadersOnly")?.addEventListener("change", event => {
+      leadersOnly = event.target.checked;
+      root.querySelector("#adminEntryResults").classList.toggle("leadersOnly", leadersOnly);
+    });
     const updateRanking = () => {
       root.querySelector("#adminRankResults").innerHTML = rankingResults(s, filters);
     };

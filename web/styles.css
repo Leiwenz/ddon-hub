@@ -1832,6 +1832,8 @@ td.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color
   padding: 7px 12px 7px 8px;
 }
 .adminEntryList li + li { border-top: 1px solid var(--line); }
+.leadersOnly .adminEntryList li:not(.leader) { display: none; }
+.leadersOnly .adminRankEmpty { padding: 8px 0; }
 .adminEntryList h4 span, .adminEntryName small { font-size: 11px; font-weight: 400; color: var(--dim); }
 .adminEntryName { overflow-wrap: anywhere; }
 .adminEntryName small { display: inline-block; margin-left: 3px; }

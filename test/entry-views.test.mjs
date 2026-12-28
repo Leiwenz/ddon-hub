@@ -3,6 +3,9 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import worker, { EntryViews } from "../worker/index.js";
 import { skillEntryId } from "../web/js/skills-view.js";
+import { entryCategories, gradeEntryId, questEntryId, recipeEntryId } from "../web/js/entry-keys.js";
+import { recipeIndex } from "../web/js/recipes.js";
+import { sections } from "../web/js/routes.js";
 
 const read = path => JSON.parse(readFileSync(new URL("../dist/site/" + path, import.meta.url)));
 const labels = read("assets/entry-labels.json");
@@ -30,6 +33,35 @@ test("the entry allowlist matches the current catalogues, including skill forms 
   }
 });
 
+test("all modules have a leaderboard, and gear, region-specific quests and alternative recipes stay distinct", () => {
+  for (const key of Object.keys(sections)) assert.ok(entryCategories[key]);
+  const equipment = read("data/equipment.json");
+  for (const item of equipment.items) {
+    const category = item.kind === "weapon" ? "weapons" :
+      ["accessory", "jewelry"].includes(item.slot) ? "accessories" : "armors";
+    assert.ok(labels[category][item.id], item.id);
+    assert.equal(["weapons", "armors", "accessories"].filter(k => labels[k][item.id]).length, 1);
+  }
+  assert.equal(labels.serverOnly["weapons/25778"], "revival");
+  const { quests } = read("data/quests.json");
+  const keys = new Set(quests.map(questEntryId));
+  assert.equal(keys.size, quests.length);
+  for (const key of keys) assert.ok(labels.quests[key], key);
+  const craft = read("data/craft.json");
+  const ids = new Set();
+  for (const server of ["revival", "legacy"]) {
+    const { legacy, products } = recipeIndex(craft, server);
+    for (const rows of products.values()) rows.forEach((row, i) => {
+      const key = recipeEntryId(row, rows, legacy);
+      assert.equal(labels.craft[key], rows.length > 1 ? i + 1 : 0);
+      assert.ok(!ids.has(key), key);
+      ids.add(key);
+    });
+  }
+  assert.equal(ids.size, craft.craft.length + craft.legacyCraft.length);
+  for (const row of craft.gradeup) assert.ok(labels.gradeup[gradeEntryId(row)]);
+});
+
 test("invalid entries are ignored, valid events pass only the catalogue identity and readings require admin", async () => {
   const sent = [];
   const env = { ADMIN_KEY: "test", ENTRY_VIEWS: { getByName: () => ({
@@ -50,7 +82,7 @@ test("invalid entries are ignored, valid events pass only the catalogue identity
 
 // Node 20 has no built-in SQLite. The production SQL also runs in CI on Node 22.
 const sqlite = await import("node:sqlite").catch(() => null);
-test("three independent top tens aggregate before limiting, refresh on writes and roll over at UTC midnight",
+test("independent top tens aggregate before limiting, refresh on writes and roll over at UTC midnight",
   { skip: !sqlite }, async t => {
     const db = new sqlite.DatabaseSync(":memory:");
     t.after(() => db.close());
@@ -85,6 +117,31 @@ test("three independent top tens aggregate before limiting, refresh on writes an
     await ping(env, "materials", "34", "legacy");
     assert.equal((await stats()).rankings.materials[0].views, 2);
     assert.equal((await stats("server=legacy")).rankings.materials[0].views, 1);
+    const firstId = category => Object.keys(labels[category]).find(key => !labels.serverOnly[category + "/" + key]);
+    await ping(env, "armors", firstId("accessories"));
+    await ping(env, "armors", firstId("armors"));
+    await ping(env, "weapons", "25778");
+    await ping(env, "weapons", "25778", "rising");
+    await ping(env, "quests", firstId("quests"));
+    await ping(env, "map", "field000_void:4697");
+    await ping(env, "map", "field000_void:4697", "legacy");
+    await ping(env, "craft", "62>1674");
+    const recipes = Object.keys(labels.craft).filter(key => key.startsWith("r:358:"));
+    for (const key of recipes) await ping(env, "craft", key);
+    await ping(env, "craft", recipes[1], "rising");
+    await ping(env, "craft", recipes[1], "legacy");
+    const { rankings } = await stats();
+    assert.equal(rankings.accessories[0].id, firstId("accessories"));
+    assert.equal(rankings.armors[0].id, firstId("armors"));
+    assert.equal(rankings.weapons[0].views, 1);
+    assert.equal(rankings.map[0].views, 1);
+    assert.equal(rankings.map[0].name, "虛空雷斯塔尼亞");
+    assert.equal(rankings.quests[0].name, labels.quests[firstId("quests")][0]);
+    assert.equal(rankings.gradeup[0].detail, "#62 → #1674");
+    assert.deepEqual(rankings.craft.map(r => r.views), [2, 1]);
+    assert.match(rankings.craft[0].detail, /配方 2/);
+    assert.match((await stats("server=rising")).rankings.craft[0].detail, /Revival 参考/);
+    assert.deepEqual((await stats("server=legacy")).rankings.craft, []);
     now += 1000;
     assert.deepEqual((await stats("days=1")).rankings.enemies, []);
     await ping(env, "enemies", "0x010100", "rising");

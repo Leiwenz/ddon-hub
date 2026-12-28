@@ -93,7 +93,8 @@ function printFiles(dir) {
 
 async function main() {
   const { CRAFT_WEAPON_MAP, recipeIndex } = await import('../web/js/recipes.js')
-  const { itemDisplay, monsterDisplayName } = await import('../web/js/store.js')
+  const { itemDisplay, monsterDisplayName, equipmentDisplay, stageDisplayName } = await import('../web/js/store.js')
+  const { equipmentCategory, questEntryId, mapEntryId, recipeEntryId, gradeEntryId } = await import('../web/js/entry-keys.js')
   const { skillEntryId } = await import('../web/js/skills-view.js')
   const index = readJson('index.json')
   const sources = readJson('item-sources.json')
@@ -105,7 +106,7 @@ async function main() {
   const craft = JSON.parse(shared.get('craft.json'))
   JSON.parse(shared.get('builder.json'))
   const { items } = JSON.parse(shared.get('equipment.json'))
-  const { quests } = JSON.parse(shared.get('quests.json'))
+  const { quests, serverData } = JSON.parse(shared.get('quests.json'))
   const weapons = items.filter((item) => item.kind === 'weapon').length
   const gearIds = new Set(items.flatMap(item => [item.id, ...item.tiers.map(tier => tier.id)]))
   if (sources.schemaVersion !== 2) throw new Error('Expected per-server item source schema v2')
@@ -118,6 +119,10 @@ async function main() {
     servers: Object.fromEntries(SERVERS.map((key) => [key, serverMeta(index.servers[key])])),
   }
   const materialIds = new Set([...Object.keys(itemNames), ...Object.keys(craft.starBase)])
+  const labels = {
+    enemies: {}, materials: {}, skills: {}, legacyMaterials: {}, weapons: {}, armors: {}, accessories: {},
+    quests: {}, craft: {}, gradeup: {}, map: {}, serverOnly: {},
+  }
   // Server.stats describes the default feed. Home and the module cards lead
   // to the combined catalogues, so count the same records those views use.
   for (const key of SERVERS) {
@@ -134,6 +139,10 @@ async function main() {
     const gear = items.filter(item => key === 'legacy' || !item.legacyOnly)
     const { rows, products, gradeTargets } = recipeIndex(craft, key)
     const extra = new Set(rows.filter(r => key === 'revival' && CRAFT_WEAPON_MAP[r.c] && !gearIds.has(r.id)).map(r => r.id))
+    for (const id of extra) {
+      labels.weapons[id] = itemDisplay(meta, craft, id).label
+      labels.serverOnly['weapons/' + id] = 'revival'
+    }
     const materials = new Set([...Object.keys(sources.servers[key].items), ...products.keys(), ...gradeTargets.keys()])
     for (const id of materials) materialIds.add(id)
     meta.servers[key].stats.catalogue = {
@@ -271,7 +280,6 @@ async function main() {
   // Only public catalogue identities and labels. The Worker validates events
   // against this build, and never takes a display name from a visitor.
   const legacy = { ...craft, localNames: craft.legacyNames, displayStars: { ...craft.displayStars, ...craft.legacyStars } }
-  const labels = { enemies: {}, materials: {}, skills: {}, legacyMaterials: {} }
   for (const id of Object.keys(monsters)) labels.enemies[id] = monsterDisplayName(meta, id).label
   for (const id of materialIds) {
     const name = itemDisplay(meta, craft, id).label
@@ -281,6 +289,43 @@ async function main() {
   }
   for (const job of skills.jobs) {
     for (const row of job.summaryRows) labels.skills[skillEntryId(job, row)] = [job.zh, row.zh || row.ja]
+  }
+  for (const item of items) {
+    const category = equipmentCategory(item)
+    labels[category][item.id] = equipmentDisplay(meta, item).label
+    if (item.legacyOnly) labels.serverOnly[category + '/' + item.id] = 'legacy'
+  }
+  for (const quest of quests) {
+    labels.quests[questEntryId(quest)] = [quest.nameZh || quest.name, quest.groupLabel + ' · #' + quest.id]
+  }
+  for (const row of serverData.revival.customQuests) {
+    labels.quests['custom:' + row.id] = [row.titleZh || row.titleOrig, 'Revival · #' + row.id]
+    labels.serverOnly['quests/custom:' + row.id] = 'revival'
+  }
+  for (const row of serverData.legacy.spawnQuests) {
+    labels.quests['record:' + row.key] = [row.questTitle, 'Legacy · #' + row.questId + ' · 变体 ' + row.variantIndex]
+    labels.serverOnly['quests/record:' + row.key] = 'legacy'
+  }
+  for (const key of ['revival', 'legacy']) {
+    const { products, legacy } = recipeIndex(craft, key)
+    for (const recipes of products.values()) {
+      recipes.forEach((row, i) => {
+        labels.craft[recipeEntryId(row, recipes, legacy)] = recipes.length > 1 ? i + 1 : 0
+      })
+    }
+  }
+  for (const row of craft.gradeup) labels.gradeup[gradeEntryId(row)] = 1
+  for (const [bid, block] of Object.entries(mapMeta.blocks)) {
+    const title = block.name_zh || block.name_jp || block.name_en || bid
+    const stages = Object.values(block.stage_ids || {}).map(String)
+    const choices = [...stages]
+    if (!stages.length || (stages.length > 1 && /^field/i.test(bid))) choices.push('')
+    for (const sid of choices) {
+      const id = mapEntryId(bid, sid)
+      const name = stages.length > 1 && sid ? stageDisplayName(meta, sid).label : title
+      labels.map[id] = [name, sid ? '#' + sid : '全图']
+      if (block.serverOnly) labels.serverOnly['map/' + id] = block.serverOnly
+    }
   }
   fs.writeFileSync(path.join(OUT_DIR, 'assets', 'entry-labels.json'), JSON.stringify(labels))
 

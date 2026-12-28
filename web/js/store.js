@@ -516,7 +516,7 @@ export function scrollToTableRow(row) {
   }
 }
 
-export function bindCatalogueTable(root, { columns, rowHtml, detailHtml, keyOf, emptyLabel }) {
+export function bindCatalogueTable(root, { columns, rowHtml, detailHtml, keyOf, emptyLabel, onEntry }) {
   const pageSize = 45;
   const wrap = root.querySelector(".tableWrap");
   const tbody = wrap.querySelector("tbody");
@@ -552,6 +552,7 @@ export function bindCatalogueTable(root, { columns, rowHtml, detailHtml, keyOf, 
     const restoreFocus = control === document.activeElement;
     openKey = openKey === key ? "" : key;
     renderAnchored(row, render);
+    if (openKey) onEntry?.(openKey);
     if (restoreFocus) {
       [...tbody.rows].find((entry) => entry.dataset.catalogueRow === key)
         ?.querySelector("[data-catalogue-toggle]")?.focus({ preventScroll: true });
@@ -573,6 +574,9 @@ export function bindCatalogueTable(root, { columns, rowHtml, detailHtml, keyOf, 
     page = index < 0 ? 0 : Math.floor(index / pageSize);
     render();
     wrap.scrollTop = 0;
-    if (index >= 0) scrollToTableRow(tbody.rows[index % pageSize]);
+    if (index >= 0) {
+      onEntry?.(initialOpen);
+      scrollToTableRow(tbody.rows[index % pageSize]);
+    }
   };
 }

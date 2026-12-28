@@ -76,12 +76,31 @@ test("a link to an alternate recipe shows only the selected source-order entry a
     return nodes.get(key);
   };
   const root = { querySelector, isConnected: true };
-  await renderCraftView(root, { servers: { legacy: {} } }, "legacy",
-    new URLSearchParams("open=100&recipe=2"), () => assert.fail("unexpected route"));
+  const viewed = [];
+  const open = query => renderCraftView(root, { servers: { legacy: {} } }, "legacy",
+    new URLSearchParams(query), assert.fail, undefined, entry => viewed.push(entry));
+  await open("open=100");
+  assert.deepEqual(viewed, []);
+  await open("open=100&recipe=2");
   const table = querySelector("#crTbody");
   assert.match(table.innerHTML, /open=300/);
   assert.doesNotMatch(table.innerHTML, /open=200/);
   querySelector("#crQuery").input({ target: { value: "200" } });
   assert.match(table.innerHTML, /open=200/);
   assert.doesNotMatch(table.innerHTML, /open=300/);
+  assert.deepEqual(viewed, ["l:100:300x2:1:0:1"]);
+  const row = {
+    dataset: { recipeRow: "0" }, closest: () => null, classList: { contains: () => false },
+    getBoundingClientRect: () => ({ top: 20, bottom: 30 }),
+  };
+  globalThis.document = { querySelector: () => null };
+  globalThis.window = { innerHeight: 800 };
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  row.parentElement = { rows: [row] };
+  const click = () => table.click({ target: { closest: key => key === "[data-recipe-row]" ? row : null } });
+  click();
+  assert.match(table.innerHTML, /材料合计/);
+  click();
+  assert.doesNotMatch(table.innerHTML, /材料合计/);
+  assert.deepEqual(viewed, ["l:100:300x2:1:0:1", "l:100:200x1:1:0:1"]);
 });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import worker from "../worker/index.js";
 
-function fixture() {
+function fixture(entryViews) {
   const records = new Map();
   const pending = [];
   const ctx = { waitUntil(p) { pending.push(p); } };
@@ -17,7 +17,7 @@ function fixture() {
       return { keys: page, list_complete: start + page.length >= keys.length, cursor: String(start + page.length) };
     },
   };
-  const env = { BUILDS: kv, ADMIN_KEY: "fixture-admin" };
+  const env = { BUILDS: kv, ADMIN_KEY: "fixture-admin", ENTRY_VIEWS: entryViews };
   async function call(path, { method = "GET", body, token, admin, status = 200 } = {}) {
     const headers = {};
     if (token) headers["X-Build-Token"] = token;
@@ -35,6 +35,26 @@ function fixture() {
 
 const build = { server: "revival", name: "配装甲", job: "fighter", code: "2.abc123" };
 const publish = call => call("gallery", { method: "POST", body: build, status: 201 });
+
+test("only successful public views reach the entry ranking and unpublishing clears the entry", async () => {
+  const recorded = [];
+  const { call, flush } = fixture({ getByName: () => ({
+    fetch: async (url, { method, body }) => {
+      recorded.push([method, JSON.parse(body)]);
+      return new Response(null, { status: 204 });
+    },
+  }) });
+  const { id, editToken } = await publish(call);
+  const path = "gallery/revival/" + id;
+  await call(path);
+  await call(path + "?verify=1&view=1", { token: editToken });
+  await call(path + "?view=1");
+  await call(path, { method: "DELETE", token: editToken });
+  await call(path + "?view=1", { status: 404 });
+  await flush();
+  const key = { route: "builder", server: "revival", entry: "revival/" + id };
+  assert.deepEqual(recorded, [["POST", key], ["DELETE", key]]);
+});
 
 test("an older view finishing after an author edit cannot roll back the build", async () => {
   const { kv, call, flush } = fixture();

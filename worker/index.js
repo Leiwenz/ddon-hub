@@ -23,6 +23,7 @@ import { handleBuildCreate, handleBuildGet, handleGallery, handleGalleryItem } f
 import { handleAdminStats, handleMetricsPing } from './metrics.js'
 import { normalizeStatus, STATUS_URLS } from '../web/js/status.js'
 export { EntryViews } from './entry-views.js'
+import { recordPublication } from './entry-views.js'
 
 const LEGACY_BOARD_URL = 'https://legacyddon.com/rpc/light-quests'
 const MAP_ASSET_RAW_BASE = 'https://raw.githubusercontent.com/edelarrow/ddo-map-viewer-normal-channels/main/'
@@ -156,7 +157,15 @@ export default {
     if (url.pathname.startsWith('/api/gallery/')) {
       const rest = url.pathname.slice('/api/gallery/'.length).split('/')
       if (rest.length !== 2) return failure('invalid_params')
-      return handleGalleryItem(request, rest[0], rest[1], env, url, ctx)
+      const result = await handleGalleryItem(request, rest[0], rest[1], env, url, ctx)
+      const view = request.method === 'GET' && url.searchParams.get('view') === '1' && url.searchParams.get('verify') !== '1'
+      if (result.ok && env.ENTRY_VIEWS && (view || request.method === 'DELETE')) {
+        const write = recordPublication(env, rest[0], rest[1], view ? 'POST' : 'DELETE')
+          .catch(() => console.warn('Publication count update failed'))
+        if (ctx?.waitUntil) ctx.waitUntil(write)
+        else await write
+      }
+      return result
     }
     if (url.pathname.startsWith('/api/map-asset/')) {
       return handleMapAsset(url.pathname.slice('/api/map-asset/'.length))

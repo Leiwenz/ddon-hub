@@ -67,7 +67,8 @@ test("the selected tier, IR range, native source links and reference labels agre
     return nodes.get(key);
   }
   const root = { isConnected: true, querySelector };
-  await renderEquipmentView(root, meta, "legacy", new URLSearchParams("open=10"), "weapon");
+  const visits = [];
+  await renderEquipmentView(root, meta, "legacy", new URLSearchParams("open=10"), "weapon", id => visits.push(id));
   const table = nodes.get("tbody");
   assert.match(table.innerHTML, /<td>10<\/td><td>★<\/td><td>1<\/td><td>60<\/td><td>0<\/td><td>0<\/td>/);
   assert.match(table.innerHTML, /legacyddon\.com\/itemsearch\/10/);
@@ -78,4 +79,5 @@ test("the selected tier, IR range, native source links and reference labels agre
   nodes.get("form").input();
   assert.match(table.innerHTML, /data-catalogue-row="10"/);
   assert.doesNotMatch(table.innerHTML, /data-catalogue-row="11"/);
+  assert.deepEqual(visits, ["10"]);
 });

@@ -73,13 +73,16 @@ test("a quest map return pins its exact server record; search can still clear it
   const rows = data("quests").serverData.legacy.spawnQuests;
   const target = rows.at(-1);
   const params = new URLSearchParams({ record: target.key });
-  mountLegacyRecords({querySelector: get}, rows, data("meta"), data("map-meta"), () => "", params);
+  const visits = [];
+  mountLegacyRecords({querySelector: get}, rows, data("meta"), data("map-meta"), () => "", params,
+    undefined, undefined, id => visits.push(id));
   const grid = get(".nativeQuestGrid");
   assert.equal(grid.innerHTML.match(/data-record="([^"]+)"/)[1], target.key);
   assert.equal(grid.innerHTML.match(/data-record="/g).length, Math.min(36, rows.length));
   get("form").elements.q.value = "not-a-task-90000000";
   get("form").input();
   assert.doesNotMatch(grid.innerHTML, /data-record=/);
+  assert.deepEqual(visits, ["record:" + target.key]);
 });
 
 test("server totals, equipment labels and material stars agree with the selected catalogues", async t => {

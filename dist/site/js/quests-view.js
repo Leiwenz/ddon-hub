@@ -3,6 +3,7 @@ import {
   foldText, inCatalogueRange, itemDisplay, loadCraft, loadEquipment, loadMapMeta, loadQuests,
   snapshotIndex, stageDisplayName, valueRange, walletLabel,
 } from "./store.js";
+import { questEntryId } from "./entry-keys.js";
 
 const REWARD_LABELS = { Fixed: "固定奖励", Select1: "任选 1 项" };
 const NATIVE_TABS = {
@@ -94,7 +95,7 @@ function lookupEnglish(table) {
   return (key) => exact.get(key) || loose.get(key);
 }
 
-function mountNativeQuests(panel, meta, serverKey, data, query) {
+function mountNativeQuests(panel, meta, serverKey, data, query, onEntry) {
   const native = data.serverData[serverKey];
   const legacy = serverKey === "legacy";
   const revival = serverKey === "revival";
@@ -209,7 +210,7 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
       customGrid.innerHTML = matches.map((row) => {
         const isTarget = requestedCustom && row.id === requestedCustom;
         const stepsHtml = row.stepsZh?.length
-          ? `<details class="questOriginal"${isTarget ? " open" : ""}><summary>任务步骤（${row.stepsZh.length} 步）</summary><ol style="margin:6px 0 0;padding-left:18px">${row.stepsZh.map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>`
+          ? `<details class="questOriginal" data-custom-id="${esc(row.id)}"${isTarget ? " open" : ""}><summary>任务步骤（${row.stepsZh.length} 步）</summary><ol style="margin:6px 0 0;padding-left:18px">${row.stepsZh.map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>`
           : "";
         return `<article class="serverQuestCard"${isTarget ? ' style="border-color:var(--warn)"' : ""}>
           <header>${primaryText(row.titleZh, row.titleOrig && row.titleOrig !== row.titleZh ? row.titleOrig : "")}</header>
@@ -276,12 +277,17 @@ function mountNativeQuests(panel, meta, serverKey, data, query) {
     });
     customForm.addEventListener("submit", (e) => e.preventDefault());
     customForm.addEventListener("input", renderCustomQuests);
+    customGrid.addEventListener("click", event => {
+      const steps = event.target.closest("summary")?.closest("[data-custom-id]");
+      if (steps && !steps.open) onEntry?.("custom:" + steps.dataset.customId);
+    });
     boardForm.addEventListener("submit", (e) => e.preventDefault());
     boardForm.addEventListener("input", () => { boardShown = 36; renderBoards(); });
     boardMore.addEventListener("click", () => { boardShown += 36; renderBoards(); });
     syncSubTab();
     renderCustomQuests();
     renderBoards();
+    if (requestedCustom && customQuests.some(row => row.id === requestedCustom)) onEntry?.("custom:" + requestedCustom);
     return () => {};
   }
 
@@ -424,7 +430,7 @@ export function serverQuestHits(meta, craft, equipment, data, serverKey) {
     hit(r.name, `${r.boardZh || r.board_id} · ${r.name}`, nativeQuestSearchText(r, meta.charMap), { tab: "boards", rule: r.name }));
 }
 
-export function mountLegacyRecords(panel, records, meta, mapMeta, rewardLink, query, craft, equipment) {
+export function mountLegacyRecords(panel, records, meta, mapMeta, rewardLink, query, craft, equipment, onEntry) {
   const types = [...new Set(records.map(row => row.questType))];
   const focus = query.get("record");
   const target = records.find(r => r.key === focus);
@@ -479,6 +485,7 @@ export function mountLegacyRecords(panel, records, meta, mapMeta, rewardLink, qu
   form.addEventListener("input", () => { pinned = null; limit = 36; render(); });
   more.addEventListener("click", () => { limit += 36; render(); });
   render();
+  if (target) onEntry?.("record:" + target.key);
 }
 
 // Both the global search and the quest catalogue use the same folded rows.
@@ -494,14 +501,14 @@ export const questIndex = snapshotIndex((meta, craft, data, equipment) => {
   return { entries, questById };
 });
 
-export async function renderQuestsView(root, meta, serverKey, query) {
+export async function renderQuestsView(root, meta, serverKey, query, navigate, signal, onEntry) {
   const [data, equipment, craft, mapMeta] = await Promise.all([loadQuests(), loadEquipment(), loadCraft(serverKey), loadMapMeta()]);
   if (!root.isConnected) return;
   const { typeLabels, groupLabels, areaLabels, quests } = data;
   const legacyRecords = serverKey === "legacy" && data.serverData.legacy.spawnQuests;
   const types = { native: NATIVE_TABS[serverKey], ...(legacyRecords ? { spawns: "本服任务怪与奖励" } : {}), ...typeLabels, all: "全部" };
   const { entries, questById } = questIndex(meta, craft, data, equipment);
-  const keyOf = ({ quest }) => `${quest.type}:${quest.group}:${quest.id}`;
+  const keyOf = ({ quest }) => questEntryId(quest);
 
   const candidates = questById.get(query.get("open")) || [];
   const target = candidates.find((quest) => quest.group === query.get("group")) || candidates[0];
@@ -612,10 +619,10 @@ export async function renderQuestsView(root, meta, serverKey, query) {
   const recordPanel = legacyRecords && root.querySelector("[data-legacy-records]");
   let recordsReady = false;
   const sharedPanel = root.querySelector("[data-shared-quests]");
-  const openNative = mountNativeQuests(nativePanel, meta, serverKey, data, query);
+  const openNative = mountNativeQuests(nativePanel, meta, serverKey, data, query, onEntry);
   const form = sharedPanel.querySelector("form");
   const show = bindCatalogueTable(sharedPanel, {
-    columns: 5, detailHtml, keyOf, emptyLabel: "没有匹配的任务",
+    columns: 5, detailHtml, keyOf, emptyLabel: "没有匹配的任务", onEntry,
     rowHtml({ quest }, open) {
       const tags = [quest.repeat ? "可重复" : "", quest.variants.some((variant) => variant.bounty) ? "赏金" : ""].filter(Boolean);
       if (serverKey === "legacy" && quest.legacyQuestSpawns.length) tags.push("✓ Legacy 任务怪点位");
@@ -649,7 +656,7 @@ export async function renderQuestsView(root, meta, serverKey, query) {
     sharedPanel.hidden = type === "native" || type === "spawns";
     if (recordPanel) recordPanel.hidden = type !== "spawns";
     if (type === "spawns" && !recordsReady) {
-      mountLegacyRecords(recordPanel, legacyRecords, meta, mapMeta, rewardHtml, query, craft, equipment);
+      mountLegacyRecords(recordPanel, legacyRecords, meta, mapMeta, rewardHtml, query, craft, equipment, onEntry);
       recordsReady = true;
     }
     if (type === "native") openNative();
