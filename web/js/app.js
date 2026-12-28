@@ -25,11 +25,11 @@ function getVisitorSid() {
   }
 }
 
-function sendMetricPing(route, isNav, server) {
+function sendMetricPing(route, isNav, server, entry) {
   if (!route || route === "admin") return;
   const sid = getVisitorSid();
   if (!sid) return;
-  const body = JSON.stringify({ sid, route, isNav: Boolean(isNav), server });
+  const body = JSON.stringify({ sid, route, isNav: Boolean(isNav), server, entry });
   fetch("/api/metrics/ping", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -123,7 +123,9 @@ async function renderRoute() {
     const [render, meta] = await Promise.all([loadView, loadMeta()]);
     if (signal.aborted) return;
     if (!section) await render(root, meta, serverKey, navigate);
-    else await render(root, meta, serverKey, query, navigate, signal);
+    else await render(root, meta, serverKey, query, navigate, signal, entry => {
+      if (!signal.aborted && root.isConnected) sendMetricPing(name, false, serverKey, entry);
+    });
   } catch (err) {
     if (signal.aborted) return;
     routeController.abort();

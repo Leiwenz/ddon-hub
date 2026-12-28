@@ -129,7 +129,7 @@ export const materialIndex = snapshotIndex((meta, pack, craft, serverKey, varian
   };
 }, 2);
 
-export async function renderMaterialsView(root, meta, serverKey, query, navigate) {
+export async function renderMaterialsView(root, meta, serverKey, query, navigate, signal, onEntry) {
   const srvInfo = meta.servers?.[serverKey];
   if (!srvInfo) {
     navigate("#/");
@@ -172,6 +172,12 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
   const buildItemsIndex = () =>
     materialIndex(meta, pack, craft, serverKey, state.variant, stage)(deepLinkId, query.get("q"));
   let index = buildItemsIndex();
+  function reportItem(id) {
+    // A deep link can create a placeholder from user-supplied open/q parameters.
+    if (!onEntry || !/^[1-9]\d{0,7}$/.test(id)) return;
+    if (Object.hasOwn(meta.itemNames || {}, id) || Object.hasOwn(craft.starBase || {}, id) ||
+        index.some(row => row.id === id && row.kinds.length)) onEntry(id);
+  }
 
   root.innerHTML = `
     <div class="wrap">
@@ -569,9 +575,14 @@ export async function renderMaterialsView(root, meta, serverKey, query, navigate
     toggleDetail(ev.target, "data-item-row", state.open, id => {
       state.open = id;
       renderRows();
+      if (id) reportItem(id);
     });
   });
 
   renderRows();
-  if (deepLinkId) scrollToTableRow(tbody.querySelector("tr.on"));
+  if (deepLinkId) {
+    const selected = tbody.querySelector("tr.on");
+    if (selected) reportItem(deepLinkId);
+    scrollToTableRow(selected);
+  }
 }

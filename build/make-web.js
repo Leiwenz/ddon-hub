@@ -93,6 +93,8 @@ function printFiles(dir) {
 
 async function main() {
   const { CRAFT_WEAPON_MAP, recipeIndex } = await import('../web/js/recipes.js')
+  const { itemDisplay, monsterDisplayName } = await import('../web/js/store.js')
+  const { skillEntryId } = await import('../web/js/skills-view.js')
   const index = readJson('index.json')
   const sources = readJson('item-sources.json')
   const mapSpawns = readJson('map-spawns.json')
@@ -115,6 +117,7 @@ async function main() {
     phase2Counts: { weapons, armors: items.length - weapons, quests: quests.length },
     servers: Object.fromEntries(SERVERS.map((key) => [key, serverMeta(index.servers[key])])),
   }
+  const materialIds = new Set([...Object.keys(itemNames), ...Object.keys(craft.starBase)])
   // Server.stats describes the default feed. Home and the module cards lead
   // to the combined catalogues, so count the same records those views use.
   for (const key of SERVERS) {
@@ -132,6 +135,7 @@ async function main() {
     const { rows, products, gradeTargets } = recipeIndex(craft, key)
     const extra = new Set(rows.filter(r => key === 'revival' && CRAFT_WEAPON_MAP[r.c] && !gearIds.has(r.id)).map(r => r.id))
     const materials = new Set([...Object.keys(sources.servers[key].items), ...products.keys(), ...gradeTargets.keys()])
+    for (const id of materials) materialIds.add(id)
     meta.servers[key].stats.catalogue = {
       monsters: monsters.size, locations: locations.size, spots: spawns, items: materials.size,
       weapons: gear.filter(item => item.kind === 'weapon').length + extra.size,
@@ -238,7 +242,7 @@ async function main() {
     エレメントアーチャー: 'element_archer', アルケミスト: 'alchemist',
     スピリットランサー: 'spirit_lancer', ハイセプター: 'high_scepter',
   }
-  writeJson('skills.json', {
+  const skills = {
     capturedAt: manifest.capturedAt,
     source: SNAPSHOT.source,
     legend: LEGEND,
@@ -261,7 +265,24 @@ async function main() {
       }))
       return { ...job, key, zh, summaryRows, details, ...(zh !== job.zh ? { noteJob: job.zh } : {}) }
     }),
-  })
+  }
+  writeJson('skills.json', skills)
+
+  // Only public catalogue identities and labels. The Worker validates events
+  // against this build, and never takes a display name from a visitor.
+  const legacy = { ...craft, localNames: craft.legacyNames, displayStars: { ...craft.displayStars, ...craft.legacyStars } }
+  const labels = { enemies: {}, materials: {}, skills: {}, legacyMaterials: {} }
+  for (const id of Object.keys(monsters)) labels.enemies[id] = monsterDisplayName(meta, id).label
+  for (const id of materialIds) {
+    const name = itemDisplay(meta, craft, id).label
+    const legacyName = itemDisplay(meta, legacy, id).label
+    labels.materials[id] = name
+    if (legacyName !== name) labels.legacyMaterials[id] = legacyName
+  }
+  for (const job of skills.jobs) {
+    for (const row of job.summaryRows) labels.skills[skillEntryId(job, row)] = [job.zh, row.zh || row.ja]
+  }
+  fs.writeFileSync(path.join(OUT_DIR, 'assets', 'entry-labels.json'), JSON.stringify(labels))
 
   fs.writeFileSync(path.join(OUT_DIR, 'robots.txt'), ROBOTS)
   fs.writeFileSync(path.join(OUT_DIR, '_headers'), HEADERS)

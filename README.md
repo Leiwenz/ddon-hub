@@ -117,7 +117,9 @@ npm run snapshots:export -- ./offline-export  # 在空目录中还原九份明�
 * **GitHub Actions**：`.github/workflows/sync-servers.yml` 每天北京时间 08:30（`30 0 * * *`）自动运行 `npm run update`（动态探测 Revival 活跃频道与未知平行大陆地图），也可在 GitHub Actions 页面手动触发。仅当数据有变化且全部校验通过时才会自动提交。
 * **Cloudflare Workers Builds**：仓库根目录 `wrangler.jsonc` 指向 `./dist/site`、`worker/index.js` 以及 KV 绑定 `BUILDS`（`ddon-hub-builds`，用于配装短链、配装广场与访问统计）。静态资源优先，Worker 处理三服状态、公告、地图资源、`/api/legacy-boardquests`、`/api/build`、`/api/gallery`、`/api/metrics/ping` 与 `/api/admin/stats`。提交推送后由 Cloudflare 自动发布（Build command 留空，Deploy command 为 `npx wrangler deploy`）。
 * *站长管理*：在 Cloudflare Worker 后台 `Settings → Variables and Secrets` 配置 Secret `ADMIN_KEY` 后，即可通过隐藏路径 `#/admin` 查看仅站长可见的全站 PV/UV、实时在线人数及管理广场违规方案（勿写入代码仓库）。
-* **内容浏览排行**默认合并三服，按九个内容模块的累计浏览量降序排列，金色行标出第一名。可按服务器筛选，切换今日、近 7 天、近 14 天或累计，并选择是否计入首页和服务器总览。占比按筛选后的浏览总量计算。按 UTC 自然日统计，每次进入模块计一次，页内展开和在线心跳不计。模块明细从功能上线后开始记录，此前只保留全站汇总。
+* **内容浏览排行**默认合并三服，按九个内容模块的累计浏览量降序排列，金色行标出第一名。可按服务器筛选，切换今日、近 7 天、近 14 天或累计，并选择是否计入首页和服务器总览。占比按筛选后的浏览总量计算。按 UTC 自然日统计，每次进入模块计一次，页内展开和在线心跳不计入模块浏览量。模块明细从功能上线后开始记录，此前只保留全站汇总。
+* **条目浏览排行**共用上方的时间和服务器筛选，单独列出怪物、素材与物品、职业技能各自的前 10 名。打开详情计一次，通过链接直接展开有效的怪物或物品也计一次。搜索、排序、收起、修改备注不计。怪物和物品按编号区分，技能按职业和原名区分。详情计数从首次上报开始，无法从旧的模块访问量推算。
+* 条目排行由 `wrangler.jsonc` 中的 SQLite Durable Object `ENTRY_VIEWS` 保存累计和近 14 天的汇总。部署时保留迁移记录。构建生成的 `assets/entry-labels.json` 只含公开的图鉴名称和标识，排行数据仍需站长口令读取。
 
 ## 版权与声明
 

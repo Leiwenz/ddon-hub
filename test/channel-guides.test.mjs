@@ -149,6 +149,43 @@ test("same table number can mean different drops, new numbers may describe ident
   assert.deepEqual(stages(shared), ["1"]);
 });
 
+test("monster and material openings are counted once per deep link or explicit expansion", async t => {
+  fixtures(t);
+  globalThis.window = { innerHeight: 800 };
+  globalThis.document = { querySelector: () => null };
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+  for (const [render, prefix, attr, id] of [
+    [renderEnemiesView, "en", "data-enemy-row", "0x010100"],
+    [renderMaterialsView, "mat", "data-item-row", "34"],
+  ]) {
+    const opened = [];
+    const row = {
+      closest: () => null, getAttribute: () => id, classList: { contains: () => false },
+      getBoundingClientRect: () => ({ top: 40, bottom: 60 }),
+    };
+    row.parentElement = { rows: [row] };
+    const mount = async open => {
+      const root = page();
+      const body = root.querySelector("#" + prefix + "Tbody");
+      body.querySelector = sel => sel === "tr.on" && body.innerHTML.includes('class="on"') ? row : null;
+      await render(root, meta, "revival", new URLSearchParams({ open, q: "alias" }),
+        assert.fail, undefined, entry => opened.push(entry));
+      return { body, query: root.querySelector("#" + prefix + "Query") };
+    };
+    await mount("not-an-id");
+    await mount("99999999");
+    assert.deepEqual(opened, []);
+    const { body, query } = await mount(id);
+    assert.deepEqual(opened, [id]);
+    query.input({ target: { value: id } });
+    const click = () => body.click({ target: { closest: sel => sel === "tr[" + attr + "]" ? row : null } });
+    click();
+    assert.deepEqual(opened, [id]);
+    click();
+    assert.deepEqual(opened, [id, id]);
+  }
+});
+
 test("a shared enemy and item retain the Void scope through detail links, filters and the map shortcut", async t => {
   fixtures(t);
   const server = packs.revival.server.variants.normal;

@@ -99,7 +99,10 @@ function skillRows(job) {
   });
 }
 
-export async function renderSkillsView(root, meta, serverKey, query, navigate, signal) {
+// Measurements sharing the same original skill name count together within a job.
+export const skillEntryId = (job, row) => job.key + ":" + row.ja;
+
+export async function renderSkillsView(root, meta, serverKey, query, navigate, signal, onEntry) {
   const srvInfo = meta.servers?.[serverKey];
   if (!srvInfo) {
     navigate("#/");
@@ -373,6 +376,11 @@ export async function renderSkillsView(root, meta, serverKey, query, navigate, s
     toggleDetail(ev.target, "data-skill-row", String(state.selectedId), renderId => {
       state.selectedId = renderId === "" ? null : Number(renderId);
       renderRows();
+      if (state.selectedId !== null) {
+        const job = currentJobObj();
+        const entry = rowsByJob.get(job.key)[state.selectedId];
+        if (entry) onEntry?.(skillEntryId(job, entry.row));
+      }
     });
   });
 

@@ -1812,6 +1812,35 @@ td.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color
 .adminRankTable .leader { background: rgba(212, 175, 99, .06); }
 .adminRankTable tbody tr.leader > * { color: #f4d68c; font-weight: 600; }
 .adminRankTable .leader .adminRankBar i { background: #d4af63; }
+.adminEntryTitle { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--line); font-size: 15px; }
+.adminEntryGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.adminEntryList { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.adminEntryList h4 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--panel2);
+  margin: 0;
+  padding: 8px 12px;
+}
+.adminEntryList ol { list-style: none; margin: 0; padding: 0; font-variant-numeric: tabular-nums; }
+.adminEntryList li {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 12px 7px 8px;
+}
+.adminEntryList li + li { border-top: 1px solid var(--line); }
+.adminEntryList h4 span, .adminEntryName small { font-size: 11px; font-weight: 400; color: var(--dim); }
+.adminEntryName { overflow-wrap: anywhere; }
+.adminEntryName small { display: inline-block; margin-left: 3px; }
+.adminEntryRank { text-align: center; color: var(--dim); font-size: 12px; }
+.adminEntryList .leader { background: rgba(212, 175, 99, .07); color: #f4d68c; font-weight: 600; }
+.adminEntryList .leader .adminEntryRank { color: inherit; }
+@media (max-width: 860px) {
+  .adminEntryGrid { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 540px) {
   .adminRankHead h3 { width: 100%; }
   .adminRankHead { gap: 8px; }

@@ -42,6 +42,32 @@ export function rankContent(stats, { days = 0, server = "", includeEntry = false
   return { total, rows };
 }
 
+const ENTRY_LABELS = { enemies: "怪物", materials: "素材与物品", skills: "职业技能" };
+
+function entryResults({ rankings, since }) {
+  const start = since ? `自 ${esc(since.slice(0, 16).replace("T", " "))} UTC 起统计 · ` : "";
+  return `<div class="adminRankNote">${start}按详情展开次数排名，沿用上方的时间和服务器筛选。</div>
+    <div class="adminEntryGrid">${Object.entries(ENTRY_LABELS).map(([category, label]) => {
+      const rows = rankings[category];
+      let rank = 0;
+      return `<section class="adminEntryList">
+        <h4>${label}<span>查看次数</span></h4>
+        ${rows.length ? `<ol>${rows.map(({ id, name, job, views }, index) => {
+          if (views !== rows[index - 1]?.views) rank = index + 1;
+          const skill = category === "skills";
+          const sameName = skill && rows.some(row => row.id !== id && row.job === job && row.name === name);
+          const detail = skill ? (sameName ? job + " · " + id.slice(id.indexOf(":") + 1) : job) : id;
+          const title = name !== id || skill ? name : (category === "materials" ? "未命名物品" : "未命名怪物");
+          return `<li${rank === 1 ? ' class="leader"' : ""}>
+            <span class="adminEntryRank">${rank}</span>
+            <span class="adminEntryName" title="${esc(id)}">${esc(title)} <small>${esc(detail)}</small></span>
+            <b>${Number(views).toLocaleString("zh-CN")}</b>
+          </li>`;
+        }).join("")}</ol>` : '<p class="adminRankEmpty">暂无查看记录</p>'}
+      </section>`;
+    }).join("")}</div>`;
+}
+
 function rankingResults(stats, filters) {
   const { total, rows } = rankContent(stats, filters);
   const since = stats.content?.since?.slice(0, 16).replace("T", " ");
@@ -78,8 +104,12 @@ export function renderAdminView(root, meta, signal) {
   let loading = false;
   let errorMsg = "";
   let stats = null;
+  let entryVersion = 0;
+  let lastEntries = null;
 
   const paintAuth = () => {
+    entryVersion++;
+    lastEntries = null;
     clearAdminTimer();
     root.innerHTML = `
       <div class="wrap" style="max-width:460px;margin-top:42px">
@@ -103,6 +133,30 @@ export function renderAdminView(root, meta, signal) {
     });
     root.querySelector('input[name="key"]')?.focus();
   };
+
+  async function refreshEntries() {
+    const host = root.querySelector("#adminEntryResults");
+    if (!host || !adminKey || !stats?.entryRanking) return;
+    const version = ++entryVersion;
+    const expired = () => signal.aborted || !root.isConnected || version !== entryVersion;
+    const query = new URLSearchParams({ entries: "1", server: filters.server, days: filters.days }).toString();
+    host.innerHTML = lastEntries?.query === query ? lastEntries.html : '<p class="adminRankEmpty">正在读取条目排行…</p>';
+    try {
+      const res = await fetch("/api/admin/stats?" + query, {
+        headers: { "x-admin-key": adminKey }, cache: "no-store", signal,
+      });
+      if (!res.ok) throw new Error("entry stats unavailable");
+      const data = await res.json();
+      if (expired()) return;
+      const html = entryResults(data);
+      lastEntries = { query, html };
+      host.innerHTML = html;
+    } catch {
+      if (expired()) return;
+      lastEntries = null;
+      host.innerHTML = '<p class="adminRankEmpty">暂时无法读取条目排行，请稍后刷新。</p>';
+    }
+  }
 
   const paintDashboard = () => {
     const s = stats;
@@ -160,6 +214,8 @@ export function renderAdminView(root, meta, signal) {
             <label><input type="checkbox" id="adminRankEntry"${filters.includeEntry ? " checked" : ""}> 含首页和总览</label>
           </div>
           <div id="adminRankResults">${rankingResults(s, filters)}</div>
+          <h3 class="adminEntryTitle">条目浏览排行 · 各类前 10</h3>
+          <div id="adminEntryResults">${s.entryRanking ? "" : '<p class="adminRankEmpty">条目统计尚未启用</p>'}</div>
         </section>
 
         <div class="card adminCard" style="margin-top:12px">
@@ -210,18 +266,22 @@ export function renderAdminView(root, meta, signal) {
         </div>
       </div>`;
 
+    refreshEntries();
     const updateRanking = () => {
       root.querySelector("#adminRankResults").innerHTML = rankingResults(s, filters);
     };
     const periods = root.querySelectorAll("[data-rank-days]");
     periods.forEach(btn => btn.addEventListener("click", () => {
+      if (filters.days === Number(btn.dataset.rankDays)) return;
       filters.days = Number(btn.dataset.rankDays);
       periods.forEach(b => b.setAttribute("aria-pressed", String(btn === b)));
       updateRanking();
+      refreshEntries();
     }));
     root.querySelector("#adminRankServer")?.addEventListener("change", ev => {
       filters.server = ev.target.value;
       updateRanking();
+      refreshEntries();
     });
     root.querySelector("#adminRankEntry")?.addEventListener("change", ev => {
       filters.includeEntry = ev.target.checked;

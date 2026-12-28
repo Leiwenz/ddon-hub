@@ -84,6 +84,7 @@ test("same-name skill rows expand and save independently, preserving existing no
     document: { getElementById: () => null, querySelector: () => null },
   })) Object.defineProperty(globalThis, key, { configurable: true, value });
 
+  const opened = [];
   async function mount() {
     const host = (selector) => {
       if (!elements.has(selector)) elements.set(selector, {
@@ -95,7 +96,8 @@ test("same-name skill rows expand and save independently, preserving existing no
     const elements = new Map();
     const root = { isConnected: true, querySelector: host, querySelectorAll: () => [] };
     await renderSkillsView(root, { servers: { revival: { label: "Revival" } } }, "revival",
-      new URLSearchParams("job=sorcerer"), () => assert.fail("unexpected navigation"));
+      new URLSearchParams("job=sorcerer"), () => assert.fail("unexpected navigation"), undefined,
+      entry => opened.push(entry));
     const tbody = host("#skTbody");
     function click(selector, id) {
       const row = {
@@ -127,6 +129,8 @@ test("same-name skill rows expand and save independently, preserving existing no
   view.expand(slow);
   assert.equal(view.details(), 1);
   assert.ok(view.open(slow) && !view.open(fast));
+  view.expand(slow);
+  assert.equal(view.details(), 0);
   view.edit(fast, "快速版本");
   assert.equal(view.note(slow), "历史备注");
   view.edit(slow, "唱咒版本");
@@ -139,6 +143,7 @@ test("same-name skill rows expand and save independently, preserving existing no
   assert.equal(view.note(slow), "唱咒版本");
   assert.equal(JSON.parse(raw)[legacyKey], "历史备注");
   assert.equal(writes, 3);
+  assert.deepEqual(opened, ["sorcerer:" + name, "sorcerer:" + name]);
 });
 
 test("note editing and import do not claim success or overwrite data when storage is unavailable", async t => {

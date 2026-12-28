@@ -22,6 +22,7 @@ import { failure } from './api.js'
 import { handleBuildCreate, handleBuildGet, handleGallery, handleGalleryItem } from './builds.js'
 import { handleAdminStats, handleMetricsPing } from './metrics.js'
 import { normalizeStatus, STATUS_URLS } from '../web/js/status.js'
+export { EntryViews } from './entry-views.js'
 
 const LEGACY_BOARD_URL = 'https://legacyddon.com/rpc/light-quests'
 const MAP_ASSET_RAW_BASE = 'https://raw.githubusercontent.com/edelarrow/ddo-map-viewer-normal-channels/main/'

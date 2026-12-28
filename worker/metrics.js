@@ -1,5 +1,6 @@
 import { checkMethod, failure, kvReady, readBody, reply, safeEqual } from './api.js'
 import { BUILD_SERVERS, galleryStats } from './builds.js'
+import { entryStats, recordEntry } from './entry-views.js'
 
 const METRIC_ROUTES = new Set(['home', 'hub', 'map', 'enemies', 'materials', 'craft', 'skills', 'weapons', 'armors', 'quests', 'builder'])
 const METRIC_SID_RE = /^[A-Za-z0-9_-]{8,32}$/
@@ -111,12 +112,19 @@ export async function handleMetricsPing(request, env, ctx) {
       'cache-control': 'no-store',
     },
   })
-  if (request.method !== 'POST' || !kvReady(env)) return ack
+  if (request.method !== 'POST') return ack
   const { body } = await readBody(request, 512)
   const sid = typeof body?.sid === 'string' ? body.sid.trim() : ''
   const route = typeof body?.route === 'string' ? body.route.trim() : ''
   if (!METRIC_SID_RE.test(sid) || !METRIC_ROUTES.has(route)) return ack
   if (body.server !== undefined && !BUILD_SERVERS.has(body.server)) return ack
+  if (Object.hasOwn(body, 'entry')) {
+    const write = recordEntry(env, body).catch(() => console.warn('Entry count write failed'))
+    if (ctx?.waitUntil) ctx.waitUntil(write)
+    else await write
+    return ack
+  }
+  if (!kvReady(env)) return ack
   const now = Date.now()
   const day = utcDayKey(now)
   const rollover = day !== currentDay
@@ -153,6 +161,8 @@ export async function handleAdminStats(request, env) {
   if (!env?.ADMIN_KEY) return failure('admin_key_not_configured', 503, { configured: false })
   const provided = (request.headers.get('x-admin-key') || '').trim()
   if (!provided || !safeEqual(provided, String(env.ADMIN_KEY))) return failure('forbidden', 403)
+  const params = new URL(request.url).searchParams
+  if (params.get('entries') === '1') return entryStats(env, params)
   if (!kvReady(env)) return failure('kv_not_configured', 503)
 
   try {
@@ -185,6 +195,7 @@ export async function handleAdminStats(request, env) {
       today: { date: todayKey, pv: Number(todayStat.pv || 0), uv: Number(todayStat.uv || 0) },
       totalPv: Number(site.totalPv || 0),
       recentDays,
+      entryRanking: Boolean(env.ENTRY_VIEWS),
       content: {
         since: site.pageSince,
         total: site.pages,

@@ -134,7 +134,7 @@ function searchText(meta, craft, entry) {
   ].join(" "), meta.charMap);
 }
 
-export async function renderEnemiesView(root, meta, serverKey, query, navigate) {
+export async function renderEnemiesView(root, meta, serverKey, query, navigate, signal, onEntry) {
   const srvInfo = meta.servers?.[serverKey];
   if (!srvInfo) {
     navigate("#/");
@@ -400,10 +400,15 @@ export async function renderEnemiesView(root, meta, serverKey, query, navigate) 
     toggleDetail(target, "data-enemy-row", state.open, id => {
       state.open = id;
       renderRows();
+      if (id) onEntry?.(id);
     });
   });
 
   renderItemFilterBar();
   renderRows();
-  if (deepLinkOpen) scrollToTableRow(tbody.querySelector("tr.on"));
+  if (deepLinkOpen) {
+    const selected = tbody.querySelector("tr.on");
+    if (selected) onEntry?.(deepLinkOpen);
+    scrollToTableRow(selected);
+  }
 }
