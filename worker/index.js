@@ -12,7 +12,7 @@
  *   - POST /api/gallery    : 发布新配装并返回 10 位 ID 与原作者管理密钥 editToken
  *   - GET/PUT/DELETE /api/gallery/:server/:id : 读取（脱敏，?view=1 计查看数）、凭原作者密钥更新、凭原作者密钥或站长 ADMIN_KEY 下架
  *   - POST /api/metrics/ping : 静默接收访客心跳与页面浏览（返回 204，不泄露统计数据）
- *   - GET /api/admin/stats   : 仅限站长凭 X-Admin-Key（env.ADMIN_KEY）读取全站 PV/UV、实时在线与配装浏览统计
+ *   - GET /api/admin/stats   : 仅限站长凭 X-Admin-Key（env.ADMIN_KEY）读取全站 PV/UV、内容浏览排行、实时在线与配装统计
  *
  * 其余路径由静态资源 assets.directory 直接响应，不会进入此 Worker。
  */

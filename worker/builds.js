@@ -3,7 +3,7 @@ import { checkMethod, failure, kvReady, readBody, reply, safeEqual } from './api
 const BUILD_CACHE_SECONDS = 86400
 const BUILD_ID_RE = /^[A-Za-z0-9_-]{6,16}$/
 const BUILD_CODE_RE = /^[A-Za-z0-9._-]{4,4096}$/
-const BUILD_SERVERS = new Set(['revival', 'rising', 'legacy'])
+export const BUILD_SERVERS = new Set(['revival', 'rising', 'legacy'])
 const GALLERY_JOBS = new Set([
   'fighter', 'seeker', 'hunter', 'priest', 'shield_sage', 'sorcerer',
   'warrior', 'element_archer', 'alchemist', 'spirit_lancer', 'high_scepter',

@@ -1,6 +1,6 @@
 # ddon-hub 项目共享记忆（Antigravity ↔ Codex）
 
-> 最后同步：2026-12-26
+> 最后同步：2026-12-28
 
 ## 项目定位与当前形态
 - **仓库**：`Leiwenz/ddon-hub`（本地 `E:\gemini\ddon-hub`）
@@ -115,6 +115,12 @@
 - 共用装备和 Legacy 的星级、属性、附加参数与售价分别处理。强化链顺序不能代替品质。配装器保留旧物品 ID，不用 Legacy 的数值填充另两服空字段。技能倍率保留 Wiki 参考口径。见[复测记录](docs/INVARIANTS.md)。
 - 只更新服务器资料时可用 `node scripts/sync-data.mjs --keep-translations`。该模式跳过全部在线翻译请求，仅读现有词库且不回写。自动任务的默认入口保持不变。
 - `src/legacy-gradeup.json` 保存已取得的 Legacy 单件强化详情，保留核对日期。只有本服、起始和目标物品、完整材料及数量都匹配时才能标注本服费用。普通同步不刷新核对日期。来自资料站的跨域请求返回 403，不在浏览器发起批量查询。见 `test/craft-raw.test.mjs`。
+
+## 2026-12-28 站长内容浏览排行
+
+- `web/js/app.js` 仅在页面导航时为原有 `/api/metrics/ping` 附上服务器标识。后台、心跳和页内展开不计浏览量。禁传完整链接、搜索词与分享参数。
+- `worker/metrics.js` 在 `stat:site` 同批保存累计和每日的 `pages`、首次记录时间 `pageSince`，沿用近 14 天的 UTC 日统计。旧总量保留，不推算历史排名。无服务器标识的旧前端只计入全部服务器。
+- `#/admin` 的「内容浏览排行」使用受站长口令保护的 `/api/admin/stats` 中的 `content`。默认按九个模块累计浏览量降序排列，首页和服务器总览可选。占比以筛选后的浏览量之和为分母。近 7 天和近 14 天含当天，按日历计算。见 `test/admin-ranking.test.mjs` 与 `test/worker-metrics.test.mjs`。
 
 ## 常用验收命令
 ```powershell

@@ -25,11 +25,11 @@ function getVisitorSid() {
   }
 }
 
-function sendMetricPing(route, isNav) {
+function sendMetricPing(route, isNav, server) {
   if (!route || route === "admin") return;
   const sid = getVisitorSid();
   if (!sid) return;
-  const body = JSON.stringify({ sid, route, isNav: Boolean(isNav) });
+  const body = JSON.stringify({ sid, route, isNav: Boolean(isNav), server });
   fetch("/api/metrics/ping", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -104,7 +104,7 @@ async function renderRoute() {
     const { name, serverKey, section, query, redirect } = resolveRoute(location.hash, snapshot.servers);
     if (redirect) history.replaceState(null, "", `#/s/${serverKey}`);
     activeMetricRoute = name;
-    sendMetricPing(name, true);
+    sendMetricPing(name, true, serverKey);
 
     document.body.classList.toggle("mapRoute", name === "map");
     const footer = name === "map" || name === "admin" ? "" : renderSiteFooter();

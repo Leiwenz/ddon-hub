@@ -5,9 +5,69 @@ const ROUTE_LABELS = {
   home: "首页", hub: "服务器总览",
   ...Object.fromEntries(Object.entries(sections).map(([key, page]) => [key, page.title])),
 };
+const SERVER_LABELS = { revival: "DDON Revival", rising: "DDO Rising", legacy: "LegacyDDON" };
+const PERIODS = [[0, "累计"], [1, "今日"], [7, "近 7 天"], [14, "近 14 天"]];
+
+export function rankContent(stats, { days = 0, server = "", includeEntry = false } = {}) {
+  const { content, today } = stats;
+  let sources = [content?.total];
+  if (days) {
+    // Use calendar days in the Worker's UTC timezone, even on days without traffic.
+    const start = Date.parse(today.date) - (days - 1) * 86400000;
+    sources = Object.entries(content?.days || {})
+      .filter(([date]) => Date.parse(date) >= start && date <= today.date)
+      .map(([, pages]) => pages);
+  }
+  const counts = {};
+  let total = 0;
+  for (const pages of sources) {
+    for (const [key, pv] of Object.entries(pages || {})) {
+      const [scope, route] = key.includes("/") ? key.split("/") : ["", key];
+      if (server && scope !== server) continue;
+      if (!Object.hasOwn(includeEntry ? ROUTE_LABELS : sections, route)) continue;
+      if (!Number.isSafeInteger(pv) || pv <= 0) continue;
+      counts[route] = (counts[route] || 0) + pv;
+      total += pv;
+    }
+  }
+  const rows = Object.keys(ROUTE_LABELS)
+    .filter(route => counts[route])
+    .map(route => ({ route, pv: counts[route] }))
+    .sort((a, b) => b.pv - a.pv);
+  let rank = 0;
+  for (const [index, row] of rows.entries()) {
+    if (row.pv !== rows[index - 1]?.pv) rank = index + 1;
+    row.rank = rank;
+  }
+  return { total, rows };
+}
+
+function rankingResults(stats, filters) {
+  const { total, rows } = rankContent(stats, filters);
+  const since = stats.content?.since?.slice(0, 16).replace("T", " ");
+  const format = n => n.toLocaleString("zh-CN");
+  const note = since ? `自 ${esc(since)} UTC 起统计，按 UTC 自然日汇总` : "从功能上线后开始统计";
+  return `<div class="adminRankNote">
+      <span>共 <b>${format(total)}</b> 次浏览</span>
+      <span>${note} · 仅计页面打开次数，数据为近似值</span>
+    </div>
+    ${rows.length ? `
+      <table class="adminRankTable">
+        <thead><tr><th>排名</th><th colspan="2">内容</th><th>浏览量</th><th>占比</th></tr></thead>
+        <tbody>${rows.map(({ route, pv, rank }) => `
+          <tr${rank === 1 ? ' class="leader"' : ""}>
+            <td>${rank}</td>
+            <th scope="row">${esc(ROUTE_LABELS[route])}</th>
+            <td><div class="adminRankBar"><i style="width:${100 * pv / rows[0].pv}%"></i></div></td>
+            <td>${format(pv)}</td>
+            <td>${(100 * pv / total).toFixed(1)}%</td>
+          </tr>`).join("")}</tbody>
+      </table>` : `<p class="adminRankEmpty">当前范围暂无内容浏览记录</p>`}`;
+}
 
 export function renderAdminView(root, meta, signal) {
   let adminTimer = null;
+  const filters = { days: 0, server: "", includeEntry: false };
   function clearAdminTimer() {
     clearInterval(adminTimer);
     adminTimer = null;
@@ -51,7 +111,6 @@ export function renderAdminView(root, meta, signal) {
     const maxPv = Math.max(1, ...days.map((d) => Number(d.pv || 0)));
     const gal = s.gallery || {};
     const topBuilds = gal.topBuilds || [];
-    const srvLabels = { revival: "DDON Revival", rising: "DDO Rising", legacy: "LegacyDDON" };
     const jobLabels = meta.terms?.jobs || {};
 
     root.innerHTML = `
@@ -88,6 +147,21 @@ export function renderAdminView(root, meta, signal) {
           </div>
         </div>
 
+        <section class="card adminCard adminRanking" aria-labelledby="adminRankTitle">
+          <div class="adminRankHead">
+            <h3 id="adminRankTitle">内容浏览排行</h3>
+            <div role="group" aria-label="统计时间" class="adminPeriods">
+              ${PERIODS.map(([days, label]) => `<button type="button" data-rank-days="${days}" aria-pressed="${days === filters.days}">${label}</button>`).join("")}
+            </div>
+            <select id="adminRankServer" aria-label="按服务器筛选">
+              <option value="">全部服务器</option>
+              ${Object.entries(SERVER_LABELS).map(([key, label]) => `<option value="${key}"${key === filters.server ? " selected" : ""}>${label}</option>`).join("")}
+            </select>
+            <label><input type="checkbox" id="adminRankEntry"${filters.includeEntry ? " checked" : ""}> 含首页和总览</label>
+          </div>
+          <div id="adminRankResults">${rankingResults(s, filters)}</div>
+        </section>
+
         <div class="card adminCard" style="margin-top:12px">
           <h3 style="margin:0 0 8px;font-size:14px">当前在线模块分布</h3>
           <div class="chipRow">
@@ -114,16 +188,16 @@ export function renderAdminView(root, meta, signal) {
         <div class="card adminCard" style="margin-top:12px">
           <h3 style="margin:0 0 8px;font-size:14px">配装广场汇总与浏览 Top 20</h3>
           <div class="chipRow" style="margin-bottom:10px">
-            ${["revival", "rising", "legacy"].map((sk) => {
+            ${Object.keys(SERVER_LABELS).map((sk) => {
               const info = gal.byServer?.[sk] || { count: 0, views: 0 };
-              return `<span class="tag">${esc(srvLabels[sk])}：${info.count} 套 / 👁️ ${info.views}</span>`;
+              return `<span class="tag">${esc(SERVER_LABELS[sk])}：${info.count} 套 / 👁️ ${info.views}</span>`;
             }).join("")}
           </div>
           <div class="builderSourceList" style="max-height:none">
             ${topBuilds.length
               ? topBuilds.map((b) => `
                 <div class="builderSourceRow">
-                  <span class="tag">${esc(srvLabels[b.s] || b.s)}</span>
+                  <span class="tag">${esc(SERVER_LABELS[b.s] || b.s)}</span>
                   <span class="tag">${esc(jobLabels[b.j] || b.j)}</span>
                   <a href="#/s/${esc(b.s)}/builder?pub=${esc(b.id)}"><b>${esc(b.n || b.id)}</b></a>
                   <span class="cardSub">作者：${esc(b.a || "匿名")} · IR.${Number(b.ir || 0)}</span>
@@ -136,6 +210,23 @@ export function renderAdminView(root, meta, signal) {
         </div>
       </div>`;
 
+    const updateRanking = () => {
+      root.querySelector("#adminRankResults").innerHTML = rankingResults(s, filters);
+    };
+    const periods = root.querySelectorAll("[data-rank-days]");
+    periods.forEach(btn => btn.addEventListener("click", () => {
+      filters.days = Number(btn.dataset.rankDays);
+      periods.forEach(b => b.setAttribute("aria-pressed", String(btn === b)));
+      updateRanking();
+    }));
+    root.querySelector("#adminRankServer")?.addEventListener("change", ev => {
+      filters.server = ev.target.value;
+      updateRanking();
+    });
+    root.querySelector("#adminRankEntry")?.addEventListener("change", ev => {
+      filters.includeEntry = ev.target.checked;
+      updateRanking();
+    });
     root.querySelector("#adminRefreshBtn")?.addEventListener("click", () => fetchStats());
     root.querySelector("#adminLogoutBtn")?.addEventListener("click", () => {
       requestVersion++;

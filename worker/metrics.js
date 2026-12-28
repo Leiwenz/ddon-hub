@@ -1,5 +1,5 @@
 import { checkMethod, failure, kvReady, readBody, reply, safeEqual } from './api.js'
-import { galleryStats } from './builds.js'
+import { BUILD_SERVERS, galleryStats } from './builds.js'
 
 const METRIC_ROUTES = new Set(['home', 'hub', 'map', 'enemies', 'materials', 'craft', 'skills', 'weapons', 'armors', 'quests', 'builder'])
 const METRIC_SID_RE = /^[A-Za-z0-9_-]{8,32}$/
@@ -13,23 +13,45 @@ const liveSessions = new Map()
 const seenToday = new Set()
 let currentDay = ''
 let lastFlush = 0
-let pending = { totalPv: 0, days: {} }
+let pending = emptyBatch()
 let flushing = null
+
+function emptyBatch() {
+  return { totalPv: 0, days: {}, pages: {}, pageSince: null }
+}
 
 function utcDayKey(ts) {
   return new Date(ts).toISOString().slice(0, 10)
 }
 
+// One counter per navigation. Unprefixed routes include home and older clients
+// without a server. Never store the full hash, search terms or share parameters.
+function addPages(prev, delta) {
+  const pages = { ...prev }
+  for (const [key, n] of Object.entries(delta || {})) {
+    pages[key] = (pages[key] || 0) + n
+  }
+  return pages
+}
+
 function mergeSite(stored, ...batches) {
-  const site = { totalPv: Number(stored?.totalPv) || 0, days: { ...stored?.days } }
+  const site = {
+    totalPv: Number(stored?.totalPv) || 0, days: { ...stored?.days },
+    pages: { ...stored?.pages }, pageSince: stored?.pageSince || null,
+  }
   for (const batch of batches) {
     if (!batch) continue
     site.totalPv += batch.totalPv
+    site.pages = addPages(site.pages, batch.pages)
+    if (batch.pageSince && (!site.pageSince || batch.pageSince < site.pageSince)) {
+      site.pageSince = batch.pageSince
+    }
     for (const [day, counts] of Object.entries(batch.days)) {
       const prev = site.days[day]
       site.days[day] = {
         pv: (Number(prev?.pv) || 0) + counts.pv,
         uv: (Number(prev?.uv) || 0) + counts.uv,
+        pages: addPages(prev?.pages, counts.pages),
       }
     }
   }
@@ -58,7 +80,7 @@ async function flushMetrics(kv, now) {
   if (flushing) return
   lastFlush = now
   flushing = pending
-  pending = { totalPv: 0, days: {} }
+  pending = emptyBatch()
   try {
     if (flushing.totalPv > 0) {
       const stored = JSON.parse(await kv.get('stat:site'))
@@ -94,6 +116,7 @@ export async function handleMetricsPing(request, env, ctx) {
   const sid = typeof body?.sid === 'string' ? body.sid.trim() : ''
   const route = typeof body?.route === 'string' ? body.route.trim() : ''
   if (!METRIC_SID_RE.test(sid) || !METRIC_ROUTES.has(route)) return ack
+  if (body.server !== undefined && !BUILD_SERVERS.has(body.server)) return ack
   const now = Date.now()
   const day = utcDayKey(now)
   const rollover = day !== currentDay
@@ -103,7 +126,11 @@ export async function handleMetricsPing(request, env, ctx) {
   }
   liveSessions.set(sid, { ts: now, route })
   if (body.isNav === true) {
-    const counts = pending.days[day] ??= { pv: 0, uv: 0 }
+    const counts = pending.days[day] ??= { pv: 0, uv: 0, pages: {} }
+    const page = body.server && route !== 'home' ? body.server + '/' + route : route
+    pending.pageSince ??= new Date(now).toISOString()
+    pending.pages[page] = (pending.pages[page] || 0) + 1
+    counts.pages[page] = (counts.pages[page] || 0) + 1
     pending.totalPv++
     counts.pv++
     if (!seenToday.has(sid)) {
@@ -158,6 +185,11 @@ export async function handleAdminStats(request, env) {
       today: { date: todayKey, pv: Number(todayStat.pv || 0), uv: Number(todayStat.uv || 0) },
       totalPv: Number(site.totalPv || 0),
       recentDays,
+      content: {
+        since: site.pageSince,
+        total: site.pages,
+        days: Object.fromEntries(recentDays.map(({ date }) => [date, site.days[date]?.pages || {}])),
+      },
       gallery,
     })
   } catch {
